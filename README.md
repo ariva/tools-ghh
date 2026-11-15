@@ -1,10 +1,11 @@
 # GIT Handy Helper
 [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
-`ghh` (git handy helper) is a terminal UI for browsing, searching, analyzing and
-rewriting Git history: a commit graph with merged branches you can collapse or drill
-into, the diff of any commit, and the merge (pull request) that brought a
-commit to the main line in one key. It also rewrites history, asking first:
+`ghh` (git handy helper) is like `gitk` for the terminal, with more features:
+a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
+history. It shows a commit graph with merged branches you can collapse or
+drill into, the diff of any commit, and the merge (pull request) that brought
+a commit to the main line in one key. It also rewrites history, asking first:
 edit a commit's message, author or date, squash, move a commit up or
 down; and it stages, commits and browses stashes.
 

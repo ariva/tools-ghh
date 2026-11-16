@@ -403,6 +403,9 @@ fn run_tui(
     let terminal_restore_started = Instant::now();
     restore_guard.restore(&mut terminal)?;
     app.save_settings();
+    // A session-only undo journal ends here, with its hidden refs.
+    let repo_path = app.repo_path.clone();
+    app.undo.end_session(&repo_path);
     tracing::info!(
         "{} v{} exiting",
         env!("CARGO_BIN_NAME"),

@@ -68,14 +68,14 @@ impl App {
         self.nav.push(Mode::Squash);
         self.status_message = Some(format!(
             "Base: {} — Space: toggle squash  Enter: confirm  Esc: cancel",
-            &self.commits[base_idx].hash[..7]
+            self.commits[base_idx].short_hash()
         ));
     }
 
     fn squash_status(&self, base_idx: usize, selected: usize) -> String {
         format!(
             "Base: {}  │  {} commit{} selected for squash",
-            &self.commits[base_idx].hash[..7],
+            self.commits[base_idx].short_hash(),
             selected,
             if selected == 1 { "" } else { "s" }
         )
@@ -110,7 +110,19 @@ impl App {
                 self.move_bottom();
                 self.schedule_selected_stats_load();
             }
+            // p / P page like PgDn / PgUp, as in the commit list.
+            KeyCode::PageDown | KeyCode::Char('p') => {
+                self.move_page_down(self.commit_list_page_size());
+                self.schedule_selected_stats_load();
+            }
+            KeyCode::PageUp | KeyCode::Char('P') => {
+                self.move_page_up(self.commit_list_page_size());
+                self.schedule_selected_stats_load();
+            }
             KeyCode::Char(' ') => self.toggle_squash_mark(),
+            // The diff pane may be open from the commit list; v is the
+            // only key that shows or hides it, here as there.
+            KeyCode::Char('v') => self.toggle_commit_diff(),
             KeyCode::Enter => self.open_squash_message_editor(),
             _ => {}
         }
@@ -179,7 +191,7 @@ impl App {
         let mut lines = vec![self.commits[base_idx].message.clone()];
         for hash in squash_hashes {
             if let Some(c) = self.commit_by_hash(hash) {
-                lines.push(format!("# --- {} ---", &c.hash[..7]));
+                lines.push(format!("# --- {} ---", c.short_hash()));
                 lines.push(c.message.clone());
             }
         }
@@ -360,6 +372,16 @@ mod tests {
         assert_eq!(app.list_state.selected(), Some(1));
         app.enter_squash();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        // The picker pages like the commit list: PgDn / PgUp and p / P.
+        app.handle_squash(key(KeyCode::PageDown));
+        assert_eq!(app.list_state.selected(), Some(4), "last commit");
+        app.handle_squash(key(KeyCode::Char('P')));
+        assert_eq!(app.list_state.selected(), Some(0));
+        app.handle_squash(key(KeyCode::Char('p')));
+        app.handle_squash(key(KeyCode::PageUp));
+        assert_eq!(app.list_state.selected(), Some(0));
+        assert!(matches!(app.mode(), Mode::Squash));
+        app.select_commit_idx(0);
         app.handle_squash(key(KeyCode::Down));
         app.handle_squash(key(KeyCode::Char(' ')));
         let base = app.commits[0].hash.clone();

@@ -79,7 +79,7 @@ pub struct RefLabel {
     pub is_head: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CommitStats {
     pub files_added: usize,
     pub files_modified: usize,

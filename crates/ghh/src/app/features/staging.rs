@@ -8,7 +8,6 @@ use crate::app::models::{ConfirmAction, Mode};
 use crate::events::EventTime;
 use crate::events::{ActionKind, AppEvent};
 use crate::git;
-use crate::git::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
@@ -30,11 +29,30 @@ pub struct StagingState {
     pub commit_msg: String,
     pub focus: StagingFocus,
     pub status_msg: Option<String>,
+    /// Files by kind and lines of what is staged / of what is not.
+    pub staged_stats: git::CommitStats,
+    pub unstaged_stats: git::CommitStats,
+    /// The counters above were read; until then they are not shown.
+    pub stats_known: bool,
+    /// A background reading of the working tree is under way: the list
+    /// is the last known one and may be a few seconds old.
+    pub refreshing: bool,
 }
 
 impl StagingState {
-    pub fn new(repo_path: &std::path::Path) -> Result<Self> {
-        let files = git::load_status(repo_path)?;
+    /// Read from the repository now. The app opens the screen with
+    /// [`Self::from_files`] instead and reads in the background.
+    #[cfg(test)]
+    pub fn new(repo_path: &std::path::Path) -> git::Result<Self> {
+        let mut state = Self::from_files(repo_path, git::load_status(repo_path)?);
+        state.reading_landed(git::change_stats_of(repo_path, &state.files).ok());
+        Ok(state)
+    }
+
+    /// The screen for a file list that is already known (the last reading
+    /// of the repository watch): nothing here walks the working tree, so
+    /// it opens at once on a repository of any size.
+    pub fn from_files(repo_path: &std::path::Path, files: Vec<git::FileStatus>) -> Self {
         let mut list_state = ListState::default();
         if !files.is_empty() {
             list_state.select(Some(0));
@@ -47,9 +65,42 @@ impl StagingState {
             commit_msg: String::new(),
             focus: StagingFocus::FileList,
             status_msg: None,
+            staged_stats: Default::default(),
+            unstaged_stats: Default::default(),
+            stats_known: false,
+            refreshing: false,
         };
         state.refresh_diff(repo_path);
-        Ok(state)
+        state
+    }
+
+    /// A background reading is in: its counters, when it has them, and
+    /// the list on screen is current again.
+    pub(crate) fn reading_landed(&mut self, stats: Option<(git::CommitStats, git::CommitStats)>) {
+        if let Some((staged, unstaged)) = stats {
+            self.staged_stats = staged;
+            self.unstaged_stats = unstaged;
+            self.stats_known = true;
+        }
+        self.refreshing = false;
+    }
+
+    /// Space on `file`: stage or unstage it, and move it to its new group
+    /// in the list right away — the result of the one file is known, the
+    /// background reading confirms it. The selection stays on the file.
+    fn toggle_file(&mut self, repo_path: &std::path::Path, file: &git::FileStatus) -> bool {
+        let result = if file.stage_state == git::StageState::Staged {
+            git::unstage_file(repo_path, file)
+        } else {
+            git::stage_file(repo_path, file)
+        };
+        let done = result.is_ok();
+        self.status_msg = result.err().map(|e| format!("Error: {e}"));
+        if done {
+            self.set_files(files_after_toggle(&self.files, file));
+            self.refresh_diff(repo_path);
+        }
+        done
     }
 
     pub fn refresh_diff(&mut self, repo_path: &std::path::Path) {
@@ -62,16 +113,6 @@ impl StagingState {
         } else {
             self.diff_lines = Vec::new();
         }
-    }
-
-    pub fn reload(&mut self, repo_path: &std::path::Path) {
-        match git::load_status(repo_path) {
-            Ok(files) => self.set_files(files),
-            Err(e) => {
-                self.status_msg = Some(format!("Reload error: {e}"));
-            }
-        }
-        self.refresh_diff(repo_path);
     }
 
     /// Replace the list. The selection goes with the file, not with the
@@ -166,27 +207,95 @@ impl StagingState {
         }
     }
 
-    /// Run a stage/unstage-style git op, surface its error, then reload.
-    fn run_git_op(&mut self, repo_path: &std::path::Path, result: Result<()>) {
-        self.status_msg = result.err().map(|e| format!("Error: {e}"));
-        self.reload(repo_path);
+}
+
+/// The list after `file` was staged or unstaged, without asking git: the
+/// file leaves its group for the other one. Where the same path is in
+/// both groups the two entries become one.
+fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<git::FileStatus> {
+    use git::StageState::{Staged, Unstaged, Untracked};
+    let same_path = |other: &&git::FileStatus| other.path == file.path;
+    let mut out: Vec<git::FileStatus> = files.iter().filter(|f| *f != file).cloned().collect();
+    let entry = |stage_state, status_char| git::FileStatus {
+        path: file.path.clone(),
+        stage_state,
+        status_char,
+    };
+    match (&file.stage_state, file.status_char) {
+        // A new file that is unstaged again is untracked, whatever was
+        // changed in it since.
+        (Staged, 'A') => {
+            // Deleted since it was staged: nothing is left to list.
+            let deleted = files.iter().filter(same_path).any(|f| f.status_char == 'D');
+            out.retain(|other| other.path != file.path);
+            if !deleted {
+                out.push(entry(Untracked, '?'));
+            }
+        }
+        (Staged, status) => {
+            if !out.iter().any(|f| f.path == file.path) {
+                out.push(entry(Unstaged, status));
+            }
+        }
+        (Untracked, _) => out.push(entry(Staged, 'A')),
+        (Unstaged, status) => match files.iter().filter(same_path).find(|f| f.stage_state == Staged) {
+            // Staged as new, deleted since: nothing is left of it.
+            Some(staged) if staged.status_char == 'A' && status == 'D' => {
+                out.retain(|other| other.path != file.path)
+            }
+            // Already staged: that entry now holds this change too.
+            Some(_) => {
+                if status == 'D'
+                    && let Some(staged) = out.iter_mut().find(|f| f.path == file.path)
+                {
+                    staged.status_char = 'D';
+                }
+            }
+            None => out.push(entry(Staged, status)),
+        },
     }
+    let group = |f: &git::FileStatus| match f.stage_state {
+        Staged => 0,
+        Unstaged => 1,
+        Untracked => 2,
+    };
+    out.sort_by(|a, b| (group(a), &a.path).cmp(&(group(b), &b.path)));
+    out
 }
 
 // ── App impl: staging mode ────────────────────────────────────────────────────
 
 impl App {
     pub(crate) fn enter_staging(&mut self) {
-        match StagingState::new(&self.repo_path) {
-            Ok(s) => {
-                self.staging = Some(s);
-                self.nav.push(Mode::Staging);
-                self.status_message = None;
+        // The last reading of the repository watch is shown at once; a
+        // new one corrects it in the background (`Refreshing…`).
+        let files = self.working_tree.files.clone();
+        self.staging = Some(StagingState::from_files(&self.repo_path, files));
+        self.nav.push(Mode::Staging);
+        self.status_message = None;
+        self.refresh_staging();
+    }
+
+    /// Tests: let the background reading of the staging screen land.
+    #[cfg(test)]
+    pub(crate) fn finish_staging_reading(&mut self) {
+        for _ in 0..1000 {
+            if !self.staging.as_ref().is_some_and(|staging| staging.refreshing) {
+                return;
             }
-            Err(e) => {
-                self.status_message = Some(format!("Error loading status: {e}"));
-            }
+            self.maybe_poll_repo();
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        panic!("the staging reading never landed");
+    }
+
+    /// Read the working tree again in the background; the staging screen
+    /// says so until the reading is in.
+    pub(crate) fn refresh_staging(&mut self) {
+        if let Some(staging) = self.staging.as_mut() {
+            staging.refreshing = true;
+        }
+        self.refresh_working_tree();
     }
 
     pub(crate) fn handle_staging(&mut self, key: KeyEvent) -> bool {
@@ -199,16 +308,21 @@ impl App {
                     crate::app::layout::pane_page_step(diff),
                 )
             });
+        if self.handle_view_key(key) {
+            return false;
+        }
         // These keys change or re-read the status themselves: a background
         // reading started before them must not land after them and put the
         // old list back under the cursor.
-        if matches!(key.code, KeyCode::Char(' ' | 'a' | 'u' | 'r')) {
+        if matches!(key.code, KeyCode::Char(' ' | 'a' | 'A' | 'r')) {
             self.repo_watch.discard_pending();
         }
         let Some(staging) = self.staging.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
         };
+        // Set by the keys that change or re-read the status.
+        let mut refresh = false;
 
         match staging.focus {
             StagingFocus::FileList => match key.code {
@@ -240,29 +354,27 @@ impl App {
                         // again takes the next file.
                         let row = staging.list_state.selected().unwrap_or(0);
                         let below = staging.files.get(row + 1).cloned();
-                        let result = if file.stage_state == git::StageState::Staged {
-                            git::unstage_file(&repo_path, &file)
-                        } else {
-                            git::stage_file(&repo_path, &file)
-                        };
-                        let done = result.is_ok();
-                        staging.run_git_op(&repo_path, result);
-                        if done {
+                        if staging.toggle_file(&repo_path, &file) {
                             staging.select_file(&repo_path, below.as_ref());
                         }
+                        refresh = true;
                     }
                 }
                 KeyCode::Char('a') => {
                     let result = git::stage_all(&repo_path);
-                    staging.run_git_op(&repo_path, result);
+                    staging.status_msg = result.err().map(|e| format!("Error: {e}"));
+                    refresh = true;
                 }
-                KeyCode::Char('u') => {
+                // u goes to the Undo view from every view; unstage all is
+                // the capital of stage all.
+                KeyCode::Char('A') => {
                     let result = git::unstage_all(&repo_path);
-                    staging.run_git_op(&repo_path, result);
+                    staging.status_msg = result.err().map(|e| format!("Error: {e}"));
+                    refresh = true;
                 }
                 KeyCode::Char('r') => {
                     staging.status_msg = None;
-                    staging.reload(&repo_path);
+                    refresh = true;
                 }
                 KeyCode::Tab | KeyCode::BackTab => staging.focus = StagingFocus::Diff,
                 _ => {}
@@ -298,6 +410,9 @@ impl App {
                 _ => {}
             },
         }
+        if refresh {
+            self.refresh_staging();
+        }
         false
     }
 
@@ -325,6 +440,15 @@ impl App {
     }
 
     pub(crate) fn execute_commit(&mut self, msg: String) -> bool {
+        // The list may be a reading old: ask the index itself, so nothing
+        // is committed that is not staged and no empty commit is made.
+        if !git::has_staged_changes(&self.repo_path) {
+            if let Some(s) = self.staging.as_mut() {
+                s.status_msg = Some("Nothing staged to commit.".into());
+            }
+            self.refresh_staging();
+            return false;
+        }
         match git::commit_staged(&self.repo_path, &msg) {
             Ok(()) => {
                 if let Ok(commits) = git::load_commits(&self.repo_path, self.commit_sort) {
@@ -503,8 +627,114 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A reload after stage all / unstage all keeps the selection on the
-    /// same file, wherever its group put it.
+    /// The screen opens with the list the app already has, reads nothing
+    /// on the way, and the background reading then puts it right.
+    #[test]
+    fn opens_from_the_last_reading_and_refreshes_in_the_background() {
+        let dir = std::env::temp_dir().join(format!("ghh-staging-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git2::Repository::init(&dir).unwrap();
+        std::fs::write(dir.join("real.txt"), "1\n2\n").unwrap();
+        let mut app = App::new(dir.clone(), true);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        // What the last reading knew: a file that is gone by now.
+        let known = git::FileStatus {
+            path: "old.txt".into(),
+            stage_state: git::StageState::Untracked,
+            status_char: '?',
+        };
+        app.working_tree.files = vec![known.clone()];
+
+        app.enter_staging();
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.files, [known], "the known list, at once");
+        assert!(staging.refreshing && !staging.stats_known);
+
+        app.finish_staging_reading();
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.files, git::load_status(&dir).unwrap());
+        assert_eq!(staging.selected_file().unwrap().path, "real.txt");
+        assert!(!staging.refreshing && staging.stats_known);
+        assert_eq!(staging.unstaged_stats.lines_inserted, 2);
+
+        // r reads again; the commit asks the index, not the list: a list
+        // that says "staged" while nothing is commits nothing.
+        app.handle_staging(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert!(app.staging.as_ref().unwrap().refreshing);
+        app.finish_staging_reading();
+        app.staging.as_mut().unwrap().files[0].stage_state = git::StageState::Staged;
+        app.execute_commit("message".into());
+        let staging = app.staging.as_ref().expect("still on the staging screen");
+        assert_eq!(staging.status_msg.as_deref(), Some("Nothing staged to commit."));
+        assert!(git2::Repository::open(&dir).unwrap().head().is_err(), "no commit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The list moved without a reading is the list git has, for every
+    /// way a file can sit in one group or in both.
+    #[test]
+    fn a_toggled_file_lands_where_git_puts_it() {
+        let dir = std::env::temp_dir().join(format!("ghh-staging-toggle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = git2::Repository::init(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let add = |name: &str| {
+            let mut index = repo.index().unwrap();
+            index.add_path(std::path::Path::new(name)).unwrap();
+            index.write().unwrap();
+        };
+        for name in ["both.txt", "gone.txt", "mod.txt"] {
+            write(name, "1\n");
+            add(name);
+        }
+        let sig = git2::Signature::new("t", "t@t", &git2::Time::new(1_000_000, 0)).unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "c0", &tree, &[])
+            .unwrap();
+        // both.txt: staged and edited again; gone.txt: deleted; mod.txt:
+        // edited; new.txt: staged as new and edited again; fresh.txt: new;
+        // lost.txt: staged as new, then deleted.
+        // Every edit changes the size: an edit of the same size within
+        // one timestamp tick of the file system (a few milliseconds, only
+        // a test is that fast) is one no `git status` can see by stat.
+        write("both.txt", "22\n");
+        add("both.txt");
+        write("both.txt", "333\n");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        write("mod.txt", "22\n");
+        write("new.txt", "1\n");
+        add("new.txt");
+        write("new.txt", "22\n");
+        write("fresh.txt", "1\n");
+        write("lost.txt", "1\n");
+        add("lost.txt");
+        std::fs::remove_file(dir.join("lost.txt")).unwrap();
+
+        let mut staging = StagingState::new(&dir).unwrap();
+        // Every entry there is, toggled and toggled back where it can be.
+        for round in 0..2 {
+            for file in git::load_status(&dir).unwrap() {
+                let Some(now) = staging.files.iter().find(|f| **f == file).cloned() else {
+                    continue; // merged into another entry by an earlier toggle
+                };
+                assert!(staging.toggle_file(&dir, &now), "{now:?}");
+                assert_eq!(
+                    staging.files,
+                    git::load_status(&dir).unwrap(),
+                    "round {round}, after toggling {now:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A staged or unstaged file keeps the selection, wherever its group
+    /// put it; the list is moved without a reading and is what git has.
     #[test]
     fn selection_follows_a_file_into_its_new_group() {
         let dir = std::env::temp_dir().join(format!("ghh-staging-follow-{}", std::process::id()));
@@ -519,14 +749,15 @@ mod tests {
         let file = staging.selected_file().cloned().unwrap();
         assert_eq!(file.path, "c.txt");
 
-        staging.run_git_op(&dir, git::stage_file(&dir, &file));
+        assert!(staging.toggle_file(&dir, &file));
         let order: Vec<&str> = staging.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(order, ["c.txt", "a.txt", "b.txt"], "staged group first");
         let selected = staging.selected_file().cloned().unwrap();
         assert_eq!(selected.path, "c.txt");
         assert_eq!(selected.stage_state, git::StageState::Staged);
 
-        staging.run_git_op(&dir, git::unstage_file(&dir, &selected));
+        assert!(staging.toggle_file(&dir, &selected));
+        assert_eq!(staging.files, git::load_status(&dir).unwrap(), "as git has it");
         assert_eq!(staging.selected_file().unwrap().path, "c.txt");
         assert_eq!(staging.list_state.selected(), Some(2));
         let _ = std::fs::remove_dir_all(&dir);

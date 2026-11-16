@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is like `gitk` for the terminal, with more features:
 a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
@@ -12,8 +12,8 @@ down; and it stages, commits and browses stashes.
 **An investigative tool for complex searches.** When you need to find out
 who changed what, when and where, press `/` and narrow history down by any
 combination of quick text, hash, message, author, date range, file, branch
-and tag. `n` / `N` walk through the matches, `f` leaves only the matches on
-screen, `F` drops the search.
+and tag. `n` / `N` walk through the matches, `z` leaves only the matches on
+screen, `Z` drops the search.
 
 **The fastest Git CLI tool on large repositories.** History streams in while
 you already work, rows are built only when they scroll into view, and
@@ -55,6 +55,48 @@ ghh ~/dev/some-repo
 
 `--path <dir>` (and its alias `--repo`) remain supported for existing scripts;
 passing both the positional path and `--path` is an error.
+
+## Views (`1` … `6`, `0`)
+
+The first line of the screen lists the views; a number goes straight to one,
+from any of the others. `→` and `←` go to the next and the previous one,
+around both ends, and a mouse click on a name in that line goes there too.
+
+```text
+1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  …keys of the view on screen…
+```
+
+| Key | View | Also |
+|---|---|---|
+| `1` | commit list | `Esc` from the others |
+| `2` | local branches | `B` |
+| `3` | remote branches | |
+| `4` | tags | `T` |
+| `5` | staging | `s`; `Enter` on row 0 of the commit list |
+| `6` | stashes | `S` |
+| `0` | undo list: the recorded branch and tag changes | `u` |
+
+- The view on screen is highlighted in that line.
+- The letters work from every view too, not only from the commit list:
+  `B`, `T`, `s`, `S`, and `u` for the undo list. `U` undoes the newest
+  change, `-` switches to the previous branch and `f` fetches, from every
+  view. In staging "unstage all" is `A` (it was `u`).
+- After the views come the keys of the view on screen, most used first.
+  They are shown whole or not at all: on a terminal too narrow for all of
+  them the line ends in `…›`. `>` or a click on it shows the next ones,
+  `<` or a click on `‹…` the ones before. `h` lists every key in any case.
+- Below 100 columns the views are numbers with only the current one named
+  (`1 List 2 3 4 5 6 7`), which leaves the room to the keys. All seven stay
+  clickable.
+- Leaving a view by number is the same as leaving it with `Esc`.
+- A digit is text, not a view, wherever you type: the branches filter, a
+  name or message popup, the message editor, search. Popups, the squash
+  picker and move mode have to be answered or left first; arrows and
+  clicks on the first line do nothing there either.
+- In the commit list `←` / `→` used to collapse and expand a merge; that is
+  `Space` now, the arrows change the view.
+- `5` waits for the history like `s` does: while it is still loading the
+  status line says so and the view stays.
 
 ## Find the PR merge of any commit (`m`)
 
@@ -151,6 +193,20 @@ the diff:
   the border under Commit Info to change the heights. Both are saved on quit
   (`splits.files_pct`, `splits.diff_info_pct`, see
   [settings](docs/SETTINGS.md)).
+- Every view resizes the same way: drag the border between its list and
+  the pane beside it, between two panes on top of each other, or the top
+  of the bottom pane. Each view keeps its own sizes — the commit list (with
+  squash and move), staging, stashes, branches and tags, undo — and they
+  are saved on quit and restored next time (`splits.staging`, `.stashes`,
+  `.refs`, `.undo`).
+- `v` hides and shows the panes beside a list, and each view remembers
+  its own answer: the commit list (`show_details`), local branches, remote
+  branches, tags and undo (`side_panes`). Hiding them in one changes none
+  of the others; the answer is kept while you move between views and
+  saved on quit.
+- One rule for the keys in every view with more than one pane: `j`/`k`,
+  `PgUp`/`PgDn`, `p`/`P`, `g`/`G`, `Home`/`End` act on the pane that has
+  the focus; `Tab` moves the focus. (In stashes `p` is pop.)
 
 ## Uncommitted changes (row 0)
 
@@ -201,12 +257,88 @@ for it.
   and the diff shows the file now there — look before pressing `Space`. `r`
   there reads the status at once. A moved HEAD is not reported in staging; the
   notice is on the commit list when you go back.
+- Staging never waits for the working tree: it opens with the file list of
+  the last check and reads again in the background. While that runs the
+  status line says `Refreshing…` and counters not read yet show `…`. On a
+  large repository this is the difference between a second and nothing.
+  `Space` moves the file to its group at once; `a`, `A` and `r` show their
+  result when the reading is in. A commit asks the index itself, so a list
+  that is a moment old can never commit something else than is staged.
 - Not checked while another screen is open (stash, squash, move, edit, search,
   the commit message editor); one check runs when you come back.
 - `watch_secs` in the settings sets the interval (default 2, at most 60);
   `0` turns the checks off — `r` still works. On a very large working tree a
   check that takes long makes ghh wait longer before the next one (ten times
   the time the check took), see [docs/SETTINGS.md](docs/SETTINGS.md).
+
+## Branches and tags (`B`, `T`)
+
+`B` in the commit list opens the branches, `T` the tags: one screen with
+three lists — local branches, remote branches, tags (`2` `3` `4`, see
+[Views](#views-1--6-0)).
+
+```text
+┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
+│    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
+│  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
+│>   feature/search   2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2       ││  1471cb0 2026-11-20 09:10 Arunas root commit│
+│  - release/0.4      2026-11-20 13:46 Arunas         -         yes         ││                                             │
+└───────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────┘
+```
+
+- Per ref: last update, author, how it stands against what it tracks
+  (`↑1 ↓0`: one to push), and whether it is merged into the main branch
+  (`yes`, or `no +2`: two commits only there). `*` is the checked-out
+  branch, `-` the one before it.
+- `/` filters while you type (every word, in name, author or last commit
+  subject); `o` sorts by update, name, or recently checked out.
+- The right pane shows the last commits of the selected ref, also of a
+  branch that is not merged and so has no rows in the commit list; `+`
+  marks commits that are not in the main branch. `Tab` moves the focus
+  there: `j`/`k` select a commit, and the Changes pane under it shows that
+  commit's header, stat and diff (`Tab` again focuses it). `PgUp`/`PgDn`,
+  `p`/`P` and `g`/`G` drive the pane that has the focus. `v` hides and shows both panes; below 100 columns they are
+  hidden and the list has the whole width.
+- `y` copies the name, `r` reads the lists again, `Esc` goes back.
+
+Changing branches:
+
+| Key | Action |
+|---|---|
+| `Enter` | switch to the branch. A remote branch (`origin/x`) proposes a local branch for it, name filled in; a tag is checked out detached |
+| `-` | switch to the branch checked out before (also in the commit list) |
+| `n` | new branch at the selected ref |
+| `t` | new tag at the selected ref, lightweight or annotated |
+| `R` | rename the local branch or the tag |
+| `d` | delete the local branch or the local tag |
+| `^` | set what the local branch tracks |
+| `U` | undo the last change (in every view) |
+| `u` | the undo list, view `0` (from every view) |
+
+- Uncommitted changes at a switch: ghh asks first — stash them and switch
+  (preselected), take them along, discard them (DANGER, asks again), or
+  cancel. A switch git refuses changes nothing; what was stashed for it is
+  put back.
+- Delete asks with the tip commit shown. When commits exist only on that
+  branch it is a DANGER popup with No as the default.
+- `U` takes back the last change — a deleted branch is recreated at the
+  same commit, a rename reversed, a switch gone back, discarded changes
+  restored — after asking, and refuses with the reason when it is no longer
+  safe. The record survives a restart (`undo_journal` setting).
+- The undo list (`u` or `0`) undoes any recorded change, in any order. A
+  Changes pane beside it shows the files the selected line is about — the
+  changes a switch set aside, what differs between the two branches, or
+  the commit of a deleted or created branch or tag (`v` hides it, `Tab`
+  focuses it, then `PgUp` / `PgDn` scroll it; needs 100 columns).
+- From the commit list, `.` on a commit: "New branch here…", "New tag
+  here…", "Branches / tags at this commit".
+- The lists follow branches and tags changed in another terminal; a branch
+  checked out in another worktree is marked `w` and left alone.
+- The remote: `f` fetches (with prune; `f` works in every view), `w` pushes the branch or tag
+  (asks; never forced), `X` deletes it on the remote (DANGER). They run in
+  the background; the status line names the one running. Every flow, popup
+  and rule:
+  [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md).
 
 ## Message editor
 
@@ -246,7 +378,7 @@ per-file stat).
 |---|---|
 | `j`/`k`, `g`/`G` | select stash — or scroll the changes when that pane has focus |
 | `Tab` | switch focus: list / changes |
-| `PgUp`/`PgDn` | page through the changes |
+| `PgUp`/`PgDn` | page the pane that has the focus: the list, or the changes after `Tab` |
 | `a` | apply to the working tree, stash kept |
 | `p` | pop: apply, then remove (asks first; kept if it conflicts) |
 | `d` | drop without applying (DANGER confirm, default No) |
@@ -317,6 +449,7 @@ Nothing found is not an error: it says so and exits with 0 (`--json` prints
 | | |
 |---|---|
 | [docs/FAQ.md](docs/FAQ.md) | questions and the key that answers each; also `ghh faq` |
+| [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md) | branches and tags: the lists, and how switching, deleting and undo will work |
 | [docs/SETTINGS.md](docs/SETTINGS.md) | every settings key |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the code is put together, module by module, and why |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | building, testing, adding a feature |

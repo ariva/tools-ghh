@@ -3,6 +3,8 @@ pub mod graph;
 pub mod graph_engine;
 pub mod history;
 pub mod models;
+pub mod refs;
+pub mod remote;
 pub mod reorder;
 pub mod staging;
 pub mod stash;
@@ -20,15 +22,28 @@ pub use history::{
     populate_commit_parents, squash_commits,
 };
 pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageState};
+pub use refs::{
+    ChangesOf, changes_text,
+    MergeInfo, RefEntry, RefGroup, RefLogLine, apply_snapshot, branch_name_problem,
+    checkout_history, commit_summary, commits_only_on, create_branch, create_tag, current_branch,
+    delete_branch, delete_tag, drop_keep_alive, keep_alive, list_refs, main_branch, merge_info,
+    operation_in_progress, ref_hash, ref_log, rename_branch, restore_tag, set_upstream,
+    snapshot_changes, stash_all, stash_pop_hash, switch_branch, switch_detached,
+    switch_new_tracking, tag_name_problem, tag_object, upstream_of,
+};
+pub use remote::{
+    default_remote, delete_on_remote, fetch_prune, last_fetch, push_branch, push_object, push_tag,
+    remote_object, split_remote_branch,
+};
 pub use reorder::{
     RebaseOutcome, movable_chain, move_commit, rebase_abort, rebase_continue, rebase_in_progress,
 };
 pub use staging::{
-    commit_staged, get_file_diff, load_status, stage_all, stage_file, unstage_all, unstage_file,
-    working_tree_patch,
+    change_stats_of, commit_staged, has_staged_changes, get_file_diff, load_status, stage_all, stage_file, unstage_all,
+    unstage_file, working_tree_patch,
 };
 pub use stash::{StashEntry, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat};
 pub use tree_layout::{TreeLaneEngine, TreeLayout};
-pub use watch::{RepoSnapshot, repo_snapshot};
+pub use watch::{RepoSnapshot, repo_snapshot, repo_snapshot_with_stats};
 
 pub(crate) use history::has_stable_commit_prefix;

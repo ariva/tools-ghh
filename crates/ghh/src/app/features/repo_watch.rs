@@ -33,6 +33,28 @@ pub struct RepoWatchState {
     /// HEAD is not the commit the list was loaded for. Stays on the status
     /// line until the list is reloaded or HEAD is back.
     pub notice: Option<String>,
+    /// HEAD, branch and labels of the last reading seen while the Refs
+    /// screen was open: when a reading differs, its lists are read again.
+    refs_seen: Option<u64>,
+}
+
+/// One number for everything the Refs lists show that a reading knows:
+/// HEAD, the branch, and where every branch and tag points.
+fn refs_fingerprint(snapshot: &git::RepoSnapshot) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut labels: Vec<(&String, &str, u8, bool)> = snapshot
+        .ref_labels
+        .iter()
+        .flat_map(|(hash, labels)| {
+            labels
+                .iter()
+                .map(move |label| (hash, label.name.as_str(), label.kind as u8, label.is_head))
+        })
+        .collect();
+    labels.sort_unstable();
+    let mut hasher = DefaultHasher::new();
+    (&snapshot.head, &snapshot.branch, labels).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl RepoWatchState {
@@ -62,9 +84,15 @@ impl App {
     /// lands after it.
     pub(crate) fn refresh_working_tree(&mut self) {
         let repo_path = self.repo_path.clone();
+        // The staging screen shows counters the commit list has no use for.
+        let with_stats = self.staging.is_some();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let snapshot = git::repo_snapshot(&repo_path)
+            let reading = match with_stats {
+                true => git::repo_snapshot_with_stats(&repo_path),
+                false => git::repo_snapshot(&repo_path),
+            };
+            let snapshot = reading
                 .inspect_err(|e| tracing::debug!("repository reading failed: {e}"))
                 .ok();
             let _ = tx.send(snapshot);
@@ -79,7 +107,7 @@ impl App {
         // The commit list and staging follow the repository. Not the
         // others: squash and move hold row indices, and nothing may change
         // under a popup or the message editor.
-        if !matches!(self.mode(), Mode::Normal | Mode::Staging) {
+        if !matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Refs) {
             return;
         }
         if let Some(rx) = self.repo_watch.rx.take() {
@@ -111,6 +139,18 @@ impl App {
         self.push_perf_metric("watch.scan", snapshot.took);
         self.schedule_next_scan(Some(snapshot.took));
 
+        // The Refs screen follows branches and tags changed outside: its
+        // lists are read again, the cursor stays on its ref.
+        if self.refs.is_some() {
+            let seen = refs_fingerprint(&snapshot);
+            let before = self.repo_watch.refs_seen.replace(seen);
+            if before.is_some_and(|before| before != seen) {
+                self.reload_refs();
+            }
+        } else {
+            self.repo_watch.refs_seen = None;
+        }
+
         let content_changed = snapshot.stamp != self.repo_watch.stamp;
         self.repo_watch.stamp = snapshot.stamp;
         if content_changed {
@@ -123,6 +163,7 @@ impl App {
             let repo_path = self.repo_path.clone();
             if let Some(staging) = self.staging.as_mut() {
                 staging.apply_outside_change(&repo_path, snapshot.files, content_changed);
+                staging.reading_landed(snapshot.stats);
             }
         } else if snapshot.files != self.working_tree.files {
             self.set_working_tree(snapshot.files);
@@ -193,6 +234,7 @@ mod tests {
             branch: Some(branch.into()),
             ref_labels: HashMap::new(),
             took: Duration::from_millis(1),
+            stats: None,
         }
     }
 
@@ -289,6 +331,38 @@ mod tests {
         assert_eq!(app.ref_labels["head1"][0].name, "other");
         assert!(app.repo_watch.notice.is_none());
         assert_eq!(app.status_message.as_deref(), Some("Now on branch other."));
+    }
+
+    /// With the Refs screen open, a reading that shows other refs than the
+    /// one before reloads the lists; the first one only sets the baseline.
+    #[test]
+    fn refs_fingerprint_follows_head_branch_and_labels() {
+        let base = snapshot(Vec::new(), 1, "head1", "main");
+        assert_eq!(refs_fingerprint(&base), refs_fingerprint(&base));
+        let files_only = snapshot(vec![modified("a")], 9, "head1", "main");
+        assert_eq!(
+            refs_fingerprint(&base),
+            refs_fingerprint(&files_only),
+            "file changes are not ref changes"
+        );
+        assert_ne!(
+            refs_fingerprint(&base),
+            refs_fingerprint(&snapshot(Vec::new(), 1, "head2", "main"))
+        );
+        assert_ne!(
+            refs_fingerprint(&base),
+            refs_fingerprint(&snapshot(Vec::new(), 1, "head1", "other"))
+        );
+        let mut tagged = snapshot(Vec::new(), 1, "head1", "main");
+        tagged.ref_labels.insert(
+            "head1".into(),
+            vec![git::RefLabel {
+                name: "v1".into(),
+                kind: git::RefKind::Tag,
+                is_head: false,
+            }],
+        );
+        assert_ne!(refs_fingerprint(&base), refs_fingerprint(&tagged));
     }
 
     #[test]

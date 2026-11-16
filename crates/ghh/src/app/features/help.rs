@@ -12,7 +12,8 @@ impl App {
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField
                 | Mode::SquashMessage
-        )
+                | Mode::RefChoice
+        ) && !self.refs_filter_input()
     }
 
     /// Opens the help popup at its first line.
@@ -57,6 +58,8 @@ impl App {
             Mode::Search => "Search Help",
             Mode::Staging => "Staging Help",
             Mode::Stash => "Stash Help",
+            Mode::Refs => "Branches and Tags Help",
+            Mode::UndoList => "Undo Help",
             Mode::Squash => "Squash Help",
             Mode::Move => "Move Commit Help",
             Mode::Edit => "Edit Help",
@@ -84,13 +87,13 @@ impl App {
                     "b          back to the commit m jumped from".into(),
                     "M, S-Enter drill into containing merge (PR), commit stays selected".into(),
                     "Enter      drill into merge/collapsed branch commits".into(),
-                    "Backspace  back to outer commit list".into(),
-                    "Space, ←→  collapse/expand merge branch".into(),
+                    "Esc, Bksp  back to outer commit list".into(),
+                    "Space      collapse/expand merge branch".into(),
                     "── Search ──".into(),
                     "/          search commits".into(),
                     "n / N      next / previous search match".into(),
-                    "f          filter list to search matches (again: remove)".into(),
-                    "F          clear search (matches + filter)".into(),
+                    "z          show only the search matches (again: all commits)".into(),
+                    "Z          clear search (matches + filter)".into(),
                     "── View ──".into(),
                     "v          toggle diff pane".into(),
                 ];
@@ -99,13 +102,14 @@ impl App {
                     lines.push("           in Files: j/k p/P g/G pick a file (only its".into());
                     lines.push("           changes) or All files; a click does the same".into());
                     lines.push("PgUp/PgDn  page list or scroll diff (also P / p)".into());
-                    lines.push("Esc        hide diff".into());
+                    lines.push("Esc        focus back to the list (v hides the diff)".into());
                 }
                 lines.extend(
                     [
                         "l / L      cycle focused (gitk) / graph / simple view (L reverse)",
                         "o          commit order: topological / strictly by date",
-                        ".          open pane context menu",
+                        ".          open pane context menu (copy, new branch / tag here,",
+                        "           branches at this commit, edit, squash)",
                         "── Commit, rewrite, stash ──",
                         "e          edit selected commit",
                         "E          move commit up/down (rewrites history)",
@@ -115,7 +119,18 @@ impl App {
                         "s          open staging (also Enter on row 0: uncommitted changes)",
                         "           on row 0: Tab to Details, then j/k p/P g/G scroll its files",
                         "S          browse stashes (view / apply / pop / drop)",
+                        "B / T      branches / tags: list, switch, create, rename, delete",
+                        "-          switch to the branch checked out before",
+                        "U          undo the last branch change (switch, delete, ...)",
+                        "u          the undo list (view 0): any change, in any order",
+                        "── Views ──",
+                        "1 … 6, 0   1 this list, 2 local branches, 3 remote branches,",
+                        "           4 tags, 5 staging, 6 stashes, 0 undo — from any of them",
+                        "←→         previous / next view; a click on the first line too",
+                        "> / <      more / earlier key hints on the first line (narrow",
+                        "           terminal); a click on …› or ‹… does the same",
                         "── Other ──",
+                        "f          fetch all remotes (background; works in every view)",
                         "r, F5      reload the list (after a commit, pull or branch",
                         "           switch outside ghh; row 0 and labels follow alone)",
                         "h / ?      open help",
@@ -128,19 +143,31 @@ impl App {
                 lines
             }
             Mode::Staging => vec![
+                "── Move around ──".into(),
                 "Tab        switch file list / diff".into(),
                 "j/k, ↑/↓   navigate file list or scroll diff".into(),
                 "PgUp/PgDn  page file list or diff (also P / p)".into(),
                 "g / G      first / last file, top / end of diff".into(),
+                "── Stage and commit ──".into(),
                 "Space      stage / unstage selected file, move to the next".into(),
                 "           list order: staged, unstaged, untracked".into(),
-                "a / u      stage all / unstage all".into(),
+                "           under the panes: files (+new ~modified -deleted) and".into(),
+                "           lines (+added -deleted), staged and not staged".into(),
+                "a / A      stage all / unstage all".into(),
                 "Enter      write the message and commit (needs staged files)".into(),
                 "           in the editor: Enter adds a line, Ctrl+Shift+Enter or".into(),
                 "           Ctrl+S executes the selected button, Tab switches".into(),
                 "           Save / Cancel, Esc view mode, Ctrl+V pastes".into(),
+                "── Views ──".into(),
+                "1…6 0 ←→   views: 1 commit list, 2-4 branches and tags, 6 stashes, 0 undo".into(),
+                "B T S u    branches / tags / stashes / undo list; U undoes".into(),
+                "-          switch to the branch checked out before".into(),
+                "── Other ──".into(),
                 "r          reload status now (changes made outside show".into(),
                 "           by themselves within a few seconds)".into(),
+                "           The files are read in the background: the screen".into(),
+                "           opens with the last known list, the status line".into(),
+                "           says Refreshing… until the reading is in".into(),
                 "Esc        diff: back to file list; file list: back to commits".into(),
                 "Backspace  same as Esc".into(),
                 "h / ?      open help".into(),
@@ -148,6 +175,7 @@ impl App {
             ],
             Mode::Search => {
                 let mut lines: Vec<String> = vec![
+                    "── Keys ──".into(),
                     "Tab        autocomplete or next field".into(),
                     "↑/↓        previous / next field".into(),
                     "Enter      search".into(),
@@ -155,7 +183,7 @@ impl App {
                     "M-Bksp     clear field (also Ctrl+U)".into(),
                     "Dates      To pre-fills from From on focus".into(),
                     "File opts  action filter + full-history checkbox when a file is set".into(),
-                    "".into(),
+                    "── Fields ──".into(),
                 ];
                 // Field matching rules come from hint_for — the same text the
                 // popup's bottom line shows, so help can't drift from it.
@@ -183,47 +211,157 @@ impl App {
                 lines
             }
             Mode::Squash => vec![
+                "── Pick ──".into(),
                 "j/k, ↑/↓   navigate commits".into(),
+                "PgUp/PgDn  page (also P / p); g / G first / last".into(),
                 "Space      mark/unmark commit for squash".into(),
+                "           B at the start of a row = kept, S = squashed into it".into(),
+                "v          show / hide the diff pane".into(),
+                "── Message editor ──".into(),
                 "Enter      continue to squash message".into(),
                 "           the editor opens in view mode: Enter executes the".into(),
                 "           selected button, Tab switches Save / Cancel, i edits".into(),
                 "           (then Enter adds a line, Ctrl+Shift+Enter or Ctrl+S saves)".into(),
+                "── Other ──".into(),
                 "Esc        cancel squash mode".into(),
                 "h / ?      open help".into(),
                 "q          quit".into(),
             ],
             Mode::Stash => vec![
+                "── Move around ──".into(),
                 "j/k, ↑/↓   select stash, or scroll changes when focused".into(),
                 "g / G      first / last (stash or line)".into(),
                 "Tab        switch focus: stash list / changes".into(),
-                "PgUp/PgDn  page through the changes".into(),
+                "PgUp/PgDn  page the pane that has the focus".into(),
+                "mouse      drag a border between panes to resize; saved on quit".into(),
+                "── Stash ──".into(),
                 "a          apply to working tree (stash is kept)".into(),
                 "p          pop: apply, then remove from stash list".into(),
                 "d          drop: delete without applying".into(),
+                "── Views ──".into(),
+                "1…6 0 ←→   views: 1 commit list, 2-4 branches and tags, 5 staging, 0 undo".into(),
+                "B T s u    branches / tags / staging / undo list; U undoes".into(),
+                "-          switch to the branch checked out before".into(),
+                "── Other ──".into(),
                 "r          reload stash list".into(),
                 "Esc, Bksp  back to commit list".into(),
                 "h / ?      open help".into(),
                 "q          quit".into(),
             ],
+            Mode::UndoList => vec![
+                "── Move around ──".into(),
+                "j/k, ↑/↓   select a recorded change (newest on top)".into(),
+                "mouse      click selects, double click = Enter, wheel moves".into(),
+                "── Undo ──".into(),
+                "Enter      undo the selected change (asks first); any line,".into(),
+                "           in any order — each is checked on its own".into(),
+                "U          undo the newest change".into(),
+                "d          forget the line without undoing (asks)".into(),
+                "r          check every line against the repository again".into(),
+                "           can undo / blocked: with the reason".into(),
+                "           Details below: the steps of the undo and their".into(),
+                "           git commands, what is not restored".into(),
+                "── Changes pane ──".into(),
+                "           beside the list: the changes set aside for a switch,".into(),
+                "           or what differs between the two branches; the commit".into(),
+                "           of a deleted or created branch or tag".into(),
+                "v          hide / show it (hidden below 100 columns);".into(),
+                "           remembered, also after a restart".into(),
+                "Tab        focus: list / changes; j/k, PgUp/PgDn, p/P, g/G".into(),
+                "           drive the pane that has the focus".into(),
+                "mouse      wheel over the changes scrolls them; drag a border".into(),
+                "           between panes to resize, saved on quit".into(),
+                "── Views ──".into(),
+                "1…6 0 ←→   views".into(),
+                "B T s S    branches / tags / staging / stashes".into(),
+                "-          switch to the branch checked out before".into(),
+                "── Other ──".into(),
+                "Esc, Bksp  changes: back to the list; list: the commit list".into(),
+                "h / ?      open help".into(),
+                "q          quit".into(),
+            ],
+            Mode::Refs => vec![
+                "── Move around ──".into(),
+                "j/k, ↑/↓   select a ref; with the focus on the commits: select".into(),
+                "           a commit; on the changes: scroll them".into(),
+                "PgUp/PgDn  page the pane that has the focus (also P / p);".into(),
+                "           g / G first / last".into(),
+                "Tab        focus: list / commits of the ref / changes of the".into(),
+                "           selected commit (Shift+Tab the other way)".into(),
+                "v          hide / show commits and changes (hidden below 100".into(),
+                "           columns); local, remote and tags each remember".into(),
+                "           their own, also after a restart".into(),
+                "mouse      click selects a ref or a commit; wheel moves or scrolls;".into(),
+                "           drag a border between panes to resize, saved on quit".into(),
+                "── Switch ──".into(),
+                "Enter      switch to the branch; a remote branch proposes a".into(),
+                "           local one; a tag is checked out detached".into(),
+                "           uncommitted changes: asks (stash / take / discard)".into(),
+                "-          switch to the branch checked out before".into(),
+                "── Create, rename, delete ──".into(),
+                "n          new branch at the selected ref".into(),
+                "t          new tag at the selected ref (lightweight or annotated)".into(),
+                "R          rename the local branch or the tag".into(),
+                "d          delete the local branch (asks; DANGER when commits".into(),
+                "           exist only on it) or the local tag (asks)".into(),
+                "^          set what the local branch tracks".into(),
+                "── Remote ──".into(),
+                "f          fetch all remotes, pruning what is gone there".into(),
+                "w          push the local branch or the tag (asks; never forced)".into(),
+                "X          delete the branch or tag on the remote (DANGER, asks)".into(),
+                "           network commands run in the background; the status".into(),
+                "           line names the one running".into(),
+                "── Undo ──".into(),
+                "U          undo the last change of a branch (asks first)".into(),
+                "u          the undo list (view 0): any change, in any order".into(),
+                "── Filter and sort ──".into(),
+                "/          filter: every word in name, author or subject".into(),
+                "           Enter keeps it, Esc clears it".into(),
+                "           in the filter and in the name of a popup: ←/→,".into(),
+                "           Home/End, Ctrl+←/→ by word, Backspace/Delete at the".into(),
+                "           cursor, Ctrl+U clears, Ctrl+V pastes".into(),
+                "o          sort: updated / name / recently checked out".into(),
+                "y          copy the name".into(),
+                "── Views ──".into(),
+                "2 3 4      local branches / remote branches / tags".into(),
+                "1 5 6 0    commit list / staging / stashes / undo list".into(),
+                "B T s S u  branches / tags / staging / stashes / undo list, as in".into(),
+                "           every view".into(),
+                "←→         previous / next view; a click on the first line too".into(),
+                "> / <      more / earlier key hints on the first line".into(),
+                "── Other ──".into(),
+                "r          reload the lists".into(),
+                "           * checked out, - the branch before it, w checked out".into(),
+                "           in another worktree".into(),
+                "           + in the commits: not in the main branch".into(),
+                "Esc, Bksp  back (clears a filter first)".into(),
+                "h / ?      open help".into(),
+                "q          quit".into(),
+            ],
             Mode::Move => vec![
+                "── Move ──".into(),
                 "j/k, ↑/↓   move the commit down / up (preview only)".into(),
                 "Enter      apply: asks to confirm, then rewrites history".into(),
                 "Esc        cancel, nothing changed".into(),
                 "Conflict   rebase stays in progress: fix + stage files,".into(),
                 "           then E to continue or abort".into(),
+                "── Other ──".into(),
+                "v          show / hide the diff pane".into(),
                 "h / ?      open help".into(),
                 "q          quit".into(),
             ],
             Mode::Edit => vec![
+                "── Fields ──".into(),
                 "Tab, ↑/↓   move between fields".into(),
                 "Message field is read-only preview".into(),
+                "Ctrl+V     paste field text".into(),
+                "── Message editor ──".into(),
                 "Enter      open message editor or save other field changes".into(),
                 "Alt+Enter  also opens message editor".into(),
                 "           in the editor: Enter adds a line, Ctrl+Shift+Enter or".into(),
                 "           Ctrl+S executes the selected button, Tab switches".into(),
                 "           Save / Cancel, Esc view mode".into(),
-                "Ctrl+V     paste field text".into(),
+                "── Other ──".into(),
                 "Esc        cancel edit".into(),
                 "q          quit app".into(),
             ],
@@ -236,6 +374,7 @@ impl App {
             ],
             Mode::Debugger => vec![
                 "j/k, ↑/↓   scroll log".into(),
+                "PgUp/PgDn  page (also P / p)".into(),
                 "g / G      oldest / latest".into(),
                 "c          clear log".into(),
                 "D, Esc, Backspace  close debugger".into(),
@@ -283,6 +422,54 @@ mod tests {
         assert_eq!(help_scroll_target(30, 50, popup, 0, 1), 32, "stops at end");
         assert_eq!(help_scroll_target(5, 50, popup, isize::MAX, 0), 32, "G");
         assert_eq!(help_scroll_target(5, 50, popup, isize::MIN, 0), 0, "g");
+    }
+
+    /// Every help longer than a handful of lines is cut into sections: it
+    /// opens with a divider, and no divider is left without lines under it.
+    #[test]
+    fn longer_helps_are_cut_into_sections() {
+        use crate::app::App;
+        use crate::app::models::Mode;
+        let dir = std::env::temp_dir().join(format!("ghh-help-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new(dir.clone(), true);
+        let divider = |line: &String| line.starts_with('─');
+        for mode in [
+            Mode::Normal,
+            Mode::Staging,
+            Mode::Search,
+            Mode::Squash,
+            Mode::Stash,
+            Mode::UndoList,
+            Mode::Refs,
+            Mode::Edit,
+            Mode::Move,
+            Mode::Debugger,
+        ] {
+            if !matches!(mode, Mode::Normal) {
+                app.nav.push(mode);
+            }
+            let title = app.help_title();
+            let lines = app.help_lines();
+            let sections = lines.iter().filter(|line| divider(line)).count();
+            if lines.len() <= 7 {
+                assert_eq!(sections, 0, "{title}: too short for sections");
+            } else {
+                assert!(divider(&lines[0]), "{title}: opens with a divider");
+                assert!(sections >= 2, "{title}: one section is no section");
+                assert!(!divider(lines.last().unwrap()), "{title}: empty last");
+                assert!(
+                    !lines
+                        .windows(2)
+                        .any(|pair| divider(&pair[0]) && divider(&pair[1])),
+                    "{title}: an empty section"
+                );
+            }
+            if !matches!(app.mode(), Mode::Normal) {
+                app.nav.pop();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

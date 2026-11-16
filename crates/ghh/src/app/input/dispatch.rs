@@ -129,7 +129,8 @@ impl App {
                 | Mode::SquashMessage
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField
-        );
+                | Mode::RefChoice
+        ) || self.refs_filter_input();
         if key.code == KeyCode::Char('D') && !typing {
             self.toggle_debugger();
             return false;
@@ -140,6 +141,9 @@ impl App {
             Mode::Edit => self.handle_edit(key),
             Mode::Staging => self.handle_staging(key),
             Mode::Stash => self.handle_stash(key),
+            Mode::Refs => self.handle_refs(key),
+            Mode::RefChoice => self.handle_ref_choice(key),
+            Mode::UndoList => self.handle_undo_list(key),
             Mode::Squash => self.handle_squash(key),
             Mode::Move => self.handle_move(key),
             Mode::SquashMessage => self.handle_squash_message(key),
@@ -168,12 +172,21 @@ impl App {
         let details_page = self
             .commit_details_region()
             .map_or(1, crate::app::layout::pane_page_step) as isize;
+        if self.handle_view_key(key) {
+            return false;
+        }
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
-            KeyCode::Esc if self.show_commit_diff => self.toggle_commit_diff(),
-            KeyCode::Esc if self.commit_list_focus == CommitListFocus::Details => {
+            // Esc goes back to the list from any pane; it closes none of
+            // them (v shows and hides the diff pane).
+            KeyCode::Esc if self.commit_list_focus != CommitListFocus::List => {
                 self.commit_list_focus = CommitListFocus::List;
+            }
+            // On the list, inside a merge: one level out, like Backspace.
+            KeyCode::Esc if !self.drill_stack.is_empty() => {
+                self.mark_perf_action("commit_list.action.drill_back");
+                self.drill_back()
             }
             KeyCode::BackTab if panes_to_cycle => self.cycle_commit_diff_focus(false),
             KeyCode::Tab if panes_to_cycle && key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -460,19 +473,9 @@ impl App {
             // Shift reverses the match-hop direction: N = previous.
             KeyCode::Char('n') => self.move_search_match(true),
             KeyCode::Char('N') => self.move_search_match(false),
-            KeyCode::Char('f') => self.toggle_search_filter(),
-            KeyCode::Char('F') => self.clear_search_results(),
-            KeyCode::Char('s') => {
-                if self.full_history_required("opening staging") {
-                    return false;
-                }
-                self.mark_perf_action("commit_list.action.enter_staging");
-                self.enter_staging()
-            }
-            KeyCode::Char('S') => {
-                self.mark_perf_action("commit_list.action.enter_stash");
-                self.enter_stash()
-            }
+            // z "zooms" the list to the search matches, Z drops the search.
+            KeyCode::Char('z') => self.toggle_search_filter(),
+            KeyCode::Char('Z') => self.clear_search_results(),
             KeyCode::Char('r') | KeyCode::F(5) => {
                 self.mark_perf_action("commit_list.action.reload");
                 self.reload_repo()
@@ -484,7 +487,7 @@ impl App {
                 self.mark_perf_action("commit_list.action.enter_squash");
                 self.enter_squash()
             }
-            KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => {
+            KeyCode::Char(' ') => {
                 if self.full_history_required("collapsing branches") {
                     return false;
                 }
@@ -563,6 +566,7 @@ impl App {
                 ConfirmAction::MoveConflict { .. } => self.resolve_move_conflict(true),
                 ConfirmAction::StashPop { entry } => self.execute_stash_apply(entry, true),
                 ConfirmAction::StashDrop { entry } => self.execute_stash_drop(entry),
+                ConfirmAction::RefOp { op, .. } => self.execute_ref_op(op),
             }
         } else if matches!(action, ConfirmAction::MoveConflict { .. }) {
             self.resolve_move_conflict(false);
@@ -576,6 +580,10 @@ impl App {
         false
     }
 
+    fn debugger_page_rows() -> usize {
+        Self::screen_area().map_or(10, |area| usize::from(area.height.saturating_sub(5)).max(1))
+    }
+
     pub(crate) fn handle_debugger(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('q') => return true,
@@ -583,6 +591,14 @@ impl App {
             KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('D') => self.toggle_debugger(),
             KeyCode::Down | KeyCode::Char('j') => self.event_bus.scroll_down(),
             KeyCode::Up | KeyCode::Char('k') => self.event_bus.scroll_up(),
+            // A page is the rows the list shows (title, hint, two borders
+            // off the screen height), less one so a line carries over.
+            KeyCode::PageUp | KeyCode::Char('P') => {
+                self.event_bus.scroll_page(Self::debugger_page_rows(), true)
+            }
+            KeyCode::PageDown | KeyCode::Char('p') => {
+                self.event_bus.scroll_page(Self::debugger_page_rows(), false)
+            }
             KeyCode::Char('g') | KeyCode::Home => self.event_bus.scroll_to_start(),
             KeyCode::Char('G') | KeyCode::End => self.event_bus.jump_to_end(),
             KeyCode::Char('c') => self.event_bus.clear(),

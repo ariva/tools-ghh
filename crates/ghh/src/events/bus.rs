@@ -118,6 +118,16 @@ impl EventBus {
         self.scroll = self.scroll.saturating_add(1);
     }
 
+    /// A page of `rows` toward older (`up`) or newer events; the renderer
+    /// stops the scroll at the oldest one.
+    pub fn scroll_page(&mut self, rows: usize, up: bool) {
+        self.scroll = if up {
+            self.scroll.saturating_add(rows)
+        } else {
+            self.scroll.saturating_sub(rows)
+        };
+    }
+
     pub fn scroll_to_start(&mut self) {
         // Jump to oldest events (top). Use a large sentinel; renderer clamps.
         self.scroll = usize::MAX / 2;

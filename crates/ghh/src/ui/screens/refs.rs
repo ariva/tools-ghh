@@ -1,0 +1,751 @@
+//! Refs screen: the list of local branches, remote branches or tags with
+//! its columns, the last commits of the selected ref, and its details.
+
+use crate::app::App;
+use super::diff::{render_diff_window, scroll_label};
+use crate::app::features::refs::{PREVIEW_COMMITS, RefsFocus, RefsState};
+use crate::git::{MergeInfo, RefEntry, RefGroup};
+use crate::ui::helpers::{display_glyph, fit_path, truncate};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, List, ListItem, Paragraph},
+};
+
+const DATE_WIDTH: usize = 16;
+const AUTHOR_WIDTH: usize = 14;
+const MERGED_WIDTH: usize = 7;
+
+/// Which columns a list pane of a given width shows, and how wide the
+/// flexible ones are. Columns drop from the right as the pane narrows;
+/// name, date and "merged" always stay.
+struct Columns {
+    name: usize,
+    author: bool,
+    /// Upstream state / tracking local branch / tag kind; 0 = hidden.
+    extra: usize,
+    /// Commit subject; 0 = hidden.
+    subject: usize,
+}
+
+impl Columns {
+    fn for_pane(state: &RefsState, width: u16) -> Self {
+        // Borders, the "> " cursor column and the "* " marker.
+        let room = usize::from(width).saturating_sub(2 + 2 + 2);
+        let fixed = DATE_WIDTH + 1 + MERGED_WIDTH;
+        let author = room >= 64;
+        let extra = if room < 50 {
+            0
+        } else {
+            match state.group {
+                RefGroup::Local => 9,
+                RefGroup::Remote => 14,
+                RefGroup::Tag => 5,
+            }
+        };
+        let taken =
+            fixed + if author { AUTHOR_WIDTH + 1 } else { 0 } + extra + usize::from(extra > 0);
+        let longest = state
+            .rows
+            .iter()
+            .map(|&index| state.entries[index].name.chars().count())
+            .max()
+            .unwrap_or(0);
+        let left = room.saturating_sub(taken + 1);
+        // The name takes what it needs; a subject only shows when there is
+        // real room left for it.
+        let name = longest.clamp(12, 40).min(left).max(8.min(left));
+        let subject = left.saturating_sub(name + 1);
+        Self {
+            name,
+            author,
+            extra,
+            subject: if subject >= 16 { subject } else { 0 },
+        }
+    }
+}
+
+pub fn render_refs(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    // Geometry comes from app::layout so mouse hit-testing always agrees.
+    let chunks = crate::app::layout::main_chunks(area, app.splits.details_height);
+    let show_side = app.refs.as_ref().is_some_and(|refs| !refs.side.hidden);
+    let (list_rect, preview_rect, changes_rect, details_rect) =
+        crate::app::layout::refs_regions_in(area, app.splits, show_side);
+
+    let title = Paragraph::new(crate::ui::helpers::view_title(
+        &app.title_layout(chunks[0].width),
+        app.base_view(),
+    ));
+    frame.render_widget(title, chunks[0]);
+
+    let Some(state) = app.refs.as_mut() else {
+        return;
+    };
+    render_list(frame, state, list_rect);
+    if preview_rect.width > 0 {
+        render_preview(frame, state, preview_rect);
+        render_changes(frame, state, changes_rect);
+    }
+    render_details(frame, state, details_rect);
+
+    // The filter line takes the status row while it is typed into.
+    if let Some(state) = app.refs.as_ref().filter(|state| state.filter_input) {
+        const LABEL: &str = "Filter: ";
+        const HINT: &str = "   Enter: keep  Esc: clear";
+        // What the row leaves for the text; a long filter scrolls in it.
+        let room = usize::from(chunks[3].width).saturating_sub(LABEL.len() + HINT.len());
+        let mut spans = vec![Span::styled(LABEL, Style::default().fg(Color::Yellow))];
+        spans.extend(crate::ui::helpers::cursor_spans(
+            &state.filter,
+            state.filter_cursor,
+            room,
+            Style::default(),
+        ));
+        spans.push(Span::styled(HINT, Style::default().fg(Color::DarkGray)));
+        frame.render_widget(Paragraph::new(Line::from(spans)), chunks[3]);
+    } else {
+        super::details::render_status(frame, app, chunks[3]);
+    }
+}
+
+fn border(focused: bool) -> Style {
+    Style::default().fg(if focused {
+        Color::Yellow
+    } else {
+        Color::DarkGray
+    })
+}
+
+fn group_label(group: RefGroup) -> &'static str {
+    match group {
+        RefGroup::Local => "Local branches",
+        RefGroup::Remote => "Remote branches",
+        RefGroup::Tag => "Tags",
+    }
+}
+
+/// "main" / "yes" / "no +7" / "no"; empty while it is being counted.
+fn merged_cell(state: &RefsState, entry: &RefEntry) -> (String, Color) {
+    if state.main.as_deref() == Some(entry.full_name.as_str()) {
+        return ("main".into(), Color::Cyan);
+    }
+    match state.merge.get(&entry.full_name) {
+        Some(MergeInfo { merged: true, .. }) => ("yes".into(), Color::Green),
+        Some(MergeInfo {
+            ahead: Some(ahead), ..
+        }) => (format!("no +{ahead}"), Color::Yellow),
+        Some(_) => ("no".into(), Color::Yellow),
+        None if state.merge_loading() => ("\u{2026}".into(), Color::DarkGray),
+        None => (String::new(), Color::DarkGray),
+    }
+}
+
+/// Local: against the upstream. Remote: the local branch tracking it.
+/// Tag: annotated or lightweight.
+fn extra_cell(state: &RefsState, entry: &RefEntry) -> String {
+    match entry.group {
+        RefGroup::Local => match (entry.upstream_gone, entry.upstream_ahead_behind) {
+            (true, _) => "gone".into(),
+            (_, Some((0, 0))) => "=".into(),
+            (_, Some((ahead, behind))) => format!(
+                "{}{ahead} {}{behind}",
+                display_glyph('\u{2191}'),
+                display_glyph('\u{2193}')
+            ),
+            (false, None) => "-".into(),
+        },
+        RefGroup::Remote => state
+            .tracking_local(&entry.name)
+            .map_or("-".to_string(), |local| local.name.clone()),
+        RefGroup::Tag => if entry.annotated { "annot" } else { "light" }.into(),
+    }
+}
+
+fn pad(text: &str, width: usize) -> String {
+    format!("{:<width$}", truncate(text, width))
+}
+
+fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
+    let columns = Columns::for_pane(state, rect.width);
+    let (shown, total) = (state.rows.len(), state.group_total());
+    let count = if state.filter.is_empty() {
+        format!("{total}")
+    } else {
+        format!("{shown} of {total}")
+    };
+    let mut title = format!(" {} ({count})", group_label(state.group));
+    if !state.filter.is_empty() {
+        title.push_str(&format!(" \u{b7} filter: {}", state.filter));
+    }
+    title.push_str(&format!(" \u{b7} sort: {} ", state.sort.label()));
+    if state.group == RefGroup::Remote {
+        // The list is only as fresh as the last fetch: say when that was.
+        let fetched = match state.last_fetch.and_then(|at| at.elapsed().ok()) {
+            Some(ago) => format!(
+                "fetched {}",
+                crate::app::features::undo::age_text(ago.as_secs())
+            ),
+            None => "never fetched here".to_string(),
+        };
+        title.push_str(&format!("\u{b7} {fetched} (f) "));
+    }
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(border(state.side.focus == RefsFocus::List));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.height == 0 {
+        return;
+    }
+
+    let extra_title = match state.group {
+        RefGroup::Local => "Upstream",
+        RefGroup::Remote => "Local",
+        RefGroup::Tag => "Kind",
+    };
+    let author_title = if state.group == RefGroup::Tag {
+        "Tagger/Author"
+    } else {
+        "Author"
+    };
+    let mut header = format!(
+        "    {} {} ",
+        pad("Name", columns.name),
+        pad("Updated", DATE_WIDTH)
+    );
+    if columns.author {
+        header.push_str(&format!("{} ", pad(author_title, AUTHOR_WIDTH)));
+    }
+    if columns.extra > 0 {
+        header.push_str(&format!("{} ", pad(extra_title, columns.extra)));
+    }
+    header.push_str(&pad("Merged", MERGED_WIDTH));
+    if columns.subject > 0 {
+        header.push_str(" Last commit");
+    }
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            header,
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+
+    let previous = state.previous_branch().map(String::from);
+    let items: Vec<ListItem<'static>> = state
+        .rows
+        .iter()
+        .map(|&index| {
+            let entry = &state.entries[index];
+            let (marker, marker_color) = if entry.is_head {
+                ("* ", Color::Green)
+            } else if entry.worktree.is_some() {
+                ("w ", Color::Magenta)
+            } else if entry.group == RefGroup::Local && previous.as_deref() == Some(&entry.name) {
+                ("- ", Color::Yellow)
+            } else {
+                ("  ", Color::Reset)
+            };
+            let name_style = if entry.is_head {
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let mut spans = vec![
+                Span::styled(marker, Style::default().fg(marker_color)),
+                Span::styled(
+                    format!(
+                        "{:<width$} ",
+                        fit_path(&entry.name, columns.name),
+                        width = columns.name
+                    ),
+                    name_style,
+                ),
+                Span::styled(
+                    format!("{} ", pad(&entry.updated_text, DATE_WIDTH)),
+                    Style::default().fg(Color::Cyan),
+                ),
+            ];
+            if columns.author {
+                spans.push(Span::styled(
+                    format!("{} ", pad(&entry.author, AUTHOR_WIDTH)),
+                    Style::default().fg(Color::Green),
+                ));
+            }
+            if columns.extra > 0 {
+                spans.push(Span::raw(format!(
+                    "{} ",
+                    pad(&extra_cell(state, entry), columns.extra)
+                )));
+            }
+            let (merged, merged_color) = merged_cell(state, entry);
+            spans.push(Span::styled(
+                pad(&merged, MERGED_WIDTH),
+                Style::default().fg(merged_color),
+            ));
+            if columns.subject > 0 {
+                spans.push(Span::styled(
+                    format!(" {}", truncate(&entry.subject, columns.subject)),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let list_rect = Rect::new(
+        inner.x,
+        inner.y + 1,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    if items.is_empty() {
+        let text = if state.filter.is_empty() {
+            match state.group {
+                RefGroup::Local => "No local branches.",
+                RefGroup::Remote => "No remote branches: no remote, or nothing fetched yet.",
+                RefGroup::Tag => "No tags.",
+            }
+        } else {
+            "Nothing matches the filter. Esc clears it."
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(text, Style::default().fg(Color::DarkGray))),
+            list_rect,
+        );
+        return;
+    }
+    let list = List::new(items)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+        .highlight_symbol("> ")
+        .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);
+    frame.render_stateful_widget(list, list_rect, &mut state.list_state);
+}
+
+fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
+    let rows = usize::from(rect.height.saturating_sub(2)).max(1);
+    // The window follows the cursor.
+    let selected = state.side.selected.min(state.preview.len().saturating_sub(1));
+    state.preview_scroll = state
+        .preview_scroll
+        .clamp(selected.saturating_sub(rows - 1), selected);
+    let shown_for = state
+        .preview_for
+        .as_deref()
+        .and_then(|full| state.entries.iter().find(|entry| entry.full_name == full))
+        .map(|entry| entry.name.clone());
+    let title = match &shown_for {
+        Some(name) => format!(
+            " {} \u{b7} last {} commits ",
+            fit_path(name, 30),
+            state.preview.len().min(PREVIEW_COMMITS)
+        ),
+        None => " Commits ".to_string(),
+    };
+    let width = usize::from(rect.width).saturating_sub(2);
+    let lines: Vec<Line<'static>> = state
+        .preview
+        .iter()
+        .enumerate()
+        .skip(state.preview_scroll)
+        .take(rows)
+        .map(|(row, commit)| {
+            let subject_room = width.saturating_sub(2 + 8 + DATE_WIDTH + 1 + 11);
+            let cursor = if row == selected {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            Line::from(vec![
+                Span::styled(
+                    if commit.only_here { "+ " } else { "  " },
+                    Style::default().fg(Color::Yellow),
+                ),
+                Span::styled(
+                    format!("{:<8}", commit.short_hash),
+                    Style::default().fg(Color::Yellow),
+                ),
+                Span::styled(
+                    format!("{} ", commit.date),
+                    Style::default().fg(Color::Cyan),
+                ),
+                Span::styled(
+                    format!("{} ", pad(&commit.author, 10)),
+                    Style::default().fg(Color::Green),
+                ),
+                Span::raw(truncate(&commit.subject, subject_room)),
+            ])
+            .style(cursor)
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .title(title)
+                .borders(Borders::ALL)
+                .border_style(border(state.side.focus == RefsFocus::Commits)),
+        ),
+        rect,
+    );
+}
+
+/// Under the commits: header, stat and patch of the commit under the cursor.
+fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
+    let side = &state.side;
+    let wanted = state.preview.get(side.selected).map(|commit| &commit.short_hash);
+    let reading = [String::from("Reading…")];
+    let (text, scroll) = match wanted {
+        Some(hash) if Some(hash) == side.changes_for.as_ref() => {
+            (side.changes.as_slice(), side.changes_scroll)
+        }
+        Some(_) => (&reading[..], 0),
+        None => (&[][..], 0),
+    };
+    let meta = scroll_label(scroll, text.len(), rect.height);
+    frame.render_widget(
+        Paragraph::new(render_diff_window(text, scroll, rect.height)).block(
+            Block::default()
+                .title(format!(" Changes [{meta}] "))
+                .borders(Borders::ALL)
+                .border_style(border(side.focus == RefsFocus::Changes)),
+        ),
+        rect,
+    );
+}
+
+fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
+    let label = |text: &'static str| Span::styled(text, Style::default().fg(Color::DarkGray));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(entry) = state.selected() {
+        let mut first = vec![
+            Span::styled(
+                entry.full_name.clone(),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {}", &entry.hash[..7.min(entry.hash.len())]),
+                Style::default().fg(Color::Yellow),
+            ),
+        ];
+        match entry.group {
+            RefGroup::Tag => first.push(label(if entry.annotated {
+                "   annotated tag"
+            } else {
+                "   lightweight tag"
+            })),
+            RefGroup::Local => {
+                first.push(label("   upstream: "));
+                first.push(Span::raw(match (&entry.upstream, entry.upstream_gone) {
+                    (None, _) => "none".to_string(),
+                    (Some(upstream), true) => format!("{upstream} (gone from the remote)"),
+                    (Some(upstream), false) => match entry.upstream_ahead_behind {
+                        Some((0, 0)) | None => format!("{upstream} (in step)"),
+                        Some((ahead, behind)) => {
+                            format!("{upstream} ({ahead} to push, {behind} to pull)")
+                        }
+                    },
+                }));
+            }
+            RefGroup::Remote => {
+                first.push(label("   local branch: "));
+                first.push(Span::raw(
+                    state
+                        .tracking_local(&entry.name)
+                        .map_or("none".to_string(), |local| local.name.clone()),
+                ));
+            }
+        }
+        lines.push(Line::from(first));
+        if let Some(path) = &entry.worktree {
+            lines.push(Line::styled(
+                format!("Checked out in the worktree at {path}: no switch or delete from here."),
+                Style::default().fg(Color::Magenta),
+            ));
+        }
+
+        let main_name = state
+            .main
+            .as_deref()
+            .and_then(|full| state.entries.iter().find(|e| e.full_name == full))
+            .map_or("the main branch".to_string(), |main| main.name.clone());
+        let merged = if state.main.as_deref() == Some(entry.full_name.as_str()) {
+            "This is the main branch.".to_string()
+        } else {
+            match state.merge.get(&entry.full_name) {
+                Some(MergeInfo { merged: true, .. }) => format!("Merged into {main_name}."),
+                Some(MergeInfo {
+                    ahead: Some(ahead),
+                    behind,
+                    ..
+                }) => format!(
+                    "Not merged into {main_name}: {ahead} commit{} only here, {} behind.",
+                    if *ahead == 1 { "" } else { "s" },
+                    behind.unwrap_or(0)
+                ),
+                Some(_) => format!("Not merged into {main_name}."),
+                None if state.main.is_none() => {
+                    "No main branch found (setting: main_branch).".into()
+                }
+                None if state.merge_loading() => format!("Checking against {main_name}\u{2026}"),
+                None => String::new(),
+            }
+        };
+        lines.push(Line::raw(merged));
+        lines.push(Line::from(vec![
+            label("Last: "),
+            Span::styled(
+                format!("{}  ", entry.updated_text),
+                Style::default().fg(Color::Cyan),
+            ),
+            Span::styled(
+                format!("{}  ", entry.author),
+                Style::default().fg(Color::Green),
+            ),
+            Span::raw(entry.subject.clone()),
+        ]));
+    } else {
+        lines.push(Line::styled(
+            "Nothing selected.",
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .title(" Details ")
+                .borders(Borders::ALL)
+                .border_style(border(false)),
+        ),
+        rect,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::features::refs::{RefSort, RefsState};
+    use crate::app::models::Mode;
+    use crate::git::{MergeInfo, RefEntry, RefGroup, RefLogLine};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn entry(group: RefGroup, name: &str, updated: i64) -> RefEntry {
+        let prefix = match group {
+            RefGroup::Local => "refs/heads/",
+            RefGroup::Remote => "refs/remotes/",
+            RefGroup::Tag => "refs/tags/",
+        };
+        RefEntry {
+            group,
+            name: name.into(),
+            full_name: format!("{prefix}{name}"),
+            hash: "7c1d2aa0".repeat(5),
+            updated,
+            updated_text: "2026-11-25 23:29".into(),
+            author: "Ned Flanders".into(),
+            subject: format!("last commit of {name}"),
+            upstream: (name == "feature/search").then(|| "origin/feature/search".into()),
+            upstream_ahead_behind: (name == "feature/search").then_some((2, 1)),
+            upstream_gone: false,
+            is_head: name == "main",
+            annotated: name == "v2",
+            worktree: None,
+        }
+    }
+
+    fn app_with_refs(name: &str) -> crate::app::App {
+        let dir = std::env::temp_dir().join(format!("ghh-refs-ui-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::app::App::new(dir.clone(), true);
+        let mut state = RefsState::load(&dir, None, RefGroup::Local)
+            .unwrap_or_else(|_| RefsState::empty(RefGroup::Local));
+        state.entries = vec![
+            entry(RefGroup::Local, "feature/search", 20),
+            entry(RefGroup::Local, "main", 30),
+            entry(RefGroup::Local, "release/0.4", 10),
+            entry(RefGroup::Remote, "origin/feature/search", 20),
+            entry(RefGroup::Tag, "v1", 1),
+            entry(RefGroup::Tag, "v2", 2),
+        ];
+        state.main = Some("refs/heads/main".into());
+        state.history = vec!["main".into(), "release/0.4".into()];
+        state.merge.insert(
+            "refs/heads/feature/search".into(),
+            MergeInfo {
+                ahead: Some(7),
+                behind: Some(3),
+                merged: false,
+            },
+        );
+        state.merge.insert(
+            "refs/heads/release/0.4".into(),
+            MergeInfo {
+                ahead: Some(0),
+                behind: Some(9),
+                merged: true,
+            },
+        );
+        state.preview = vec![RefLogLine {
+            short_hash: "7c1d2aa".into(),
+            date: "2026-11-25 23:29".into(),
+            author: "Ned".into(),
+            subject: "search: tabs".into(),
+            only_here: true,
+        }];
+        state.preview_for = Some("refs/heads/feature/search".into());
+        state.sort = RefSort::Updated;
+        state.rebuild_rows();
+        app.refs = Some(state);
+        app.nav.push(Mode::Refs);
+        app
+    }
+
+    fn draw(app: &mut crate::app::App, width: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal
+            .draw(|frame| super::render_refs(frame, app))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..20)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
+    }
+
+    /// Landmarks of the three panes for local branches: markers, upstream
+    /// state, merged column, preview mark, details sentences.
+    #[test]
+    fn local_branches_show_their_columns_and_details() {
+        let mut app = app_with_refs("local");
+        // Cursor on feature/search (row 1 by update: main, feature, release).
+        app.refs.as_mut().unwrap().select_by(1);
+        let screen = draw(&mut app, 160);
+        for part in [
+            "Local branches (3)",
+            "sort: updated",
+            "* main",
+            "- release/0.4",
+            "no +7",
+            "yes",
+            "+ 7c1d2aa",
+            "refs/heads/feature/search",
+            "origin/feature/search (2 to push, 1 to pull)",
+            "Not merged into main: 7 commits only here, 3 behind.",
+            "Last: 2026-11-25 23:29",
+        ] {
+            assert!(screen.contains(part), "{part:?} missing in\n{screen}");
+        }
+        assert!(
+            screen.contains(&format!("{}2 {}1", '\u{2191}', '\u{2193}')),
+            "ahead/behind the upstream\n{screen}"
+        );
+    }
+
+    /// Narrow panes drop columns from the right; name, date and merged stay.
+    #[test]
+    fn columns_drop_as_the_pane_narrows() {
+        let mut app = app_with_refs("narrow");
+        let wide = draw(&mut app, 200);
+        assert!(
+            wide.contains("Author") && wide.contains("Upstream") && wide.contains("Last commit")
+        );
+        let medium = draw(&mut app, 120);
+        assert!(medium.contains("Author") && !medium.contains("Last commit"));
+        // Below 100 columns the list has the whole width.
+        let narrow = draw(&mut app, 50);
+        assert!(!narrow.contains("Author"), "{narrow}");
+        for part in ["Name", "Updated", "Merged", "main", "2026-11-25 23:29"] {
+            assert!(narrow.contains(part), "{part:?} missing in\n{narrow}");
+        }
+    }
+
+    /// The side column: commits with a cursor and, under them, the changes
+    /// of the commit under it; gone with v and on a narrow terminal.
+    #[test]
+    fn commits_and_changes_beside_the_list() {
+        let mut app = app_with_refs("side");
+        let refs = app.refs.as_mut().unwrap();
+        refs.select_by(1);
+        refs.side.changes = vec!["commit 7c1d2aa  Ned".into(), "+added line".into()];
+        refs.side.changes_for = Some("7c1d2aa".into());
+        let wide = draw(&mut app, 160);
+        for part in ["+ 7c1d2aa", " Changes [", "+added line"] {
+            assert!(wide.contains(part), "{part:?} missing in\n{wide}");
+        }
+        // Another commit under the cursor than the one read: not its text.
+        app.refs.as_mut().unwrap().side.changes_for = Some("0000000".into());
+        let reading = draw(&mut app, 160);
+        assert!(reading.contains("Reading") && !reading.contains("+added line"));
+        // Too narrow for both: the list keeps the width.
+        let narrow = draw(&mut app, 99);
+        assert!(!narrow.contains(" Changes ["), "{narrow}");
+        // v hides both panes.
+        app.refs.as_mut().unwrap().show_side(false);
+        let hidden = draw(&mut app, 160);
+        assert!(!hidden.contains(" Changes [") && !hidden.contains("+ 7c1d2aa"));
+    }
+
+    #[test]
+    fn tags_remote_and_filter_views() {
+        let mut app = app_with_refs("groups");
+        app.refs.as_mut().unwrap().set_group(RefGroup::Tag);
+        let tags = draw(&mut app, 160);
+        for part in [
+            "Tags (2)",
+            "annot",
+            "light",
+            "Tagger/Author",
+            "annotated tag",
+        ] {
+            assert!(tags.contains(part), "{part:?} missing in\n{tags}");
+        }
+        app.refs.as_mut().unwrap().set_group(RefGroup::Remote);
+        let remote = draw(&mut app, 160);
+        assert!(remote.contains("Remote branches (1)"), "{remote}");
+        assert!(
+            remote.contains("local branch: feature/search"),
+            "the local branch tracking it\n{remote}"
+        );
+
+        let refs = app.refs.as_mut().unwrap();
+        refs.set_group(RefGroup::Local);
+        refs.filter = "rel".into();
+        refs.filter_input = true;
+        refs.rebuild_rows();
+        let filtered = draw(&mut app, 160);
+        assert!(filtered.contains("Local branches (1 of 3)"), "{filtered}");
+        assert!(filtered.contains("filter: rel") && filtered.contains("Filter: rel"));
+        assert!(
+            !filtered.contains("feature/search   "),
+            "filtered out\n{filtered}"
+        );
+
+        let refs = app.refs.as_mut().unwrap();
+        refs.filter = "zzz".into();
+        refs.rebuild_rows();
+        assert!(draw(&mut app, 160).contains("Nothing matches the filter"));
+    }
+
+    /// A click lands on the row it is on: border and header are not rows.
+    #[test]
+    fn click_rows_skip_border_and_header() {
+        use crate::app::layout::refs_row_at;
+        let rect = ratatui::layout::Rect::new(0, 1, 60, 10);
+        assert_eq!(refs_row_at(rect, 1), None, "border");
+        assert_eq!(refs_row_at(rect, 2), None, "header");
+        assert_eq!(refs_row_at(rect, 3), Some(0));
+        assert_eq!(refs_row_at(rect, 9), Some(6));
+        assert_eq!(refs_row_at(rect, 10), None, "bottom border");
+    }
+}

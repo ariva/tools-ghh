@@ -912,7 +912,7 @@ impl App {
         self.schedule_selected_stats_load();
         let short = &merge_hash[..merge_hash.len().min(8)];
         self.status_message = Some(format!(
-            "Showing {count} commit{} of {short}. Backspace: back.",
+            "Showing {count} commit{} of {short}. Esc / Backspace: back.",
             if count == 1 { "" } else { "s" }
         ));
     }
@@ -984,7 +984,7 @@ impl App {
         self.schedule_selected_stats_load();
         let short = &merge_hash[..merge_hash.len().min(8)];
         self.status_message = Some(format!(
-            "Merged via {short}: {count} commit{}. Backspace: back.",
+            "Merged via {short}: {count} commit{}. Esc / Backspace: back.",
             if count == 1 { "" } else { "s" }
         ));
     }

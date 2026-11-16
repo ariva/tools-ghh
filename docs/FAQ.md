@@ -19,10 +19,10 @@ file, and `just check` fails on a number out of order.
 |---|---|---|---|
 | 1.1 | How do I open a repository? | `ghh` in it, or `ghh ~/some/repo` | [README](../README.md#repository-path) |
 | 1.2 | How do I move through the list? | `j`/`k` or arrows, `PgUp`/`PgDn` (or `P`/`p` on a keyboard without them), `g`/`G` for top and bottom | |
-| 1.3 | How do I see what a commit changed? | `v` shows the diff pane; `Tab` moves focus to it, `Esc` hides it | |
+| 1.3 | How do I see what a commit changed? | `v` shows and hides the diff pane; `Tab` moves focus to it, `Esc` gives the focus back to the list | |
 | 1.4 | How do I change how the graph is drawn? | `l` cycles focused (gitk-style), graph and simple; `L` goes the other way | [architecture](ARCHITECTURE.md#the-commit-graph) |
-| 1.5 | How do I hide the commits of a merged branch? | `Space` or `←`/`→` on the merge collapses and expands it | |
-| 1.6 | How do I see only what one merge brought in? | `Enter` on the merge drills in; `Backspace` goes back | |
+| 1.5 | How do I hide the commits of a merged branch? | `Space` on the merge collapses and expands it | |
+| 1.6 | How do I see only what one merge brought in? | `Enter` on the merge drills in; `Esc` or `Backspace` goes back (the first line of the screen says so while you are inside) | |
 | 1.7 | Which pull request did this commit come in with? | `m` jumps to the merge that brought it to the main line; `b` goes back to the commit you came from | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
 | 1.8 | How do I jump between branch tips and tags? | `{` and `}`: previous and next labelled commit | |
 | 1.9 | How do I go to a commit's parent or child? | `[` first parent, `]` nearest child | |
@@ -31,6 +31,24 @@ file, and `just check` fails on a number out of order.
 | 1.12 | How do I copy a hash or a message? | `.` or right-click opens the pane's menu | |
 | 1.13 | How do I see the changes of one file of a commit only? | `v`, then click the file in the Files column left of the diff (or `Tab` to the column, `j`/`k`). `All files` on top shows everything again | [README](../README.md#changed-files-beside-the-diff) |
 | 1.14 | I committed, pulled or switched branch in another terminal. How do I see it? | `r` (or `F5`) reloads the list; the status line asks for it when HEAD moved. Edited files (row 0) and moved branch or tag labels show by themselves within a few seconds | [README](../README.md#changes-made-outside-ghh-r) |
+| 1.15 | How do I see my branches and tags, and which are merged? | `B` (branches) or `T` (tags): update, author, upstream, merged into the main branch; `/` filters, `o` sorts, `2` `3` `4` switch local / remote / tags | [branches and tags](BRANCHES-AND-TAGS.md) |
+| 1.16 | How do I see the commits of a branch that is not merged? | `B`, select it: the right pane shows its last commits, `+` marks the ones not in the main branch | [branches and tags](BRANCHES-AND-TAGS.md#preview-and-details) |
+| 1.17 | How do I switch to another branch? | `B`, select it (`/` finds it), `Enter`. `-` goes back to the branch before. With uncommitted changes ghh asks: stash, take along, discard or cancel | [branches and tags](BRANCHES-AND-TAGS.md#switch) |
+| 1.18 | How do I check out `origin/some-branch`? | `3` (remote branches), select it, `Enter`: ghh proposes a local branch tracking it, name filled in | [branches and tags](BRANCHES-AND-TAGS.md#check-out-a-remote-branch) |
+| 1.19 | How do I create, rename or delete a branch? | in `B`: `n` new at the selected ref, `R` rename, `d` delete (asks; DANGER when commits exist only on it) | [branches and tags](BRANCHES-AND-TAGS.md#create-rename-delete) |
+| 1.20 | I deleted the wrong branch. | `U` brings it back at the same commit (asks first); works for switch, rename, create, upstream and tags too, also after a restart | [branches and tags](BRANCHES-AND-TAGS.md#undo) |
+| 1.21 | How do I create or delete a tag? | `B` or `T`, select the ref, `t`: name, then lightweight or annotated (asks for a message). `d` on a tag deletes it, `R` renames it; local only | [branches and tags](BRANCHES-AND-TAGS.md#tags) |
+| 1.22 | How do I get from one screen to another quickly? | the numbers in the first line: `1` commit list, `2` local branches, `3` remote branches, `4` tags, `5` staging, `6` stashes, `0` undo list, from any of them; `←` / `→` step through them, a click on a name goes there | [README](../README.md#views-1--6-0) |
+| 1.23 | The keys on the first line end in `…›`. | the terminal is too narrow for all of them: `>` (or a click on `…›`) shows the next ones, `<` goes back; `h` lists every key | [README](../README.md#views-1--6-0) |
+| 1.24 | How do I make a branch or a tag at an older commit? | in the commit list select the commit, `.` (or right click), "New branch here…" or "New tag here…" | [branches and tags](BRANCHES-AND-TAGS.md#create-rename-delete) |
+| 1.25 | Can I undo something that is not the last thing I did? | `u` or `0` lists the recorded branch and tag changes (20 kept, setting `undo_keep`); `Enter` on any line undoes that one, the others stay. A line that cannot be undone now says why | [branches and tags](BRANCHES-AND-TAGS.md#undo) |
+| 1.26 | How do I fetch, push, or delete a branch on the remote? | `f` in any view fetches all remotes (with prune); in the branches views, `w` pushes the selected branch or tag (asks; never forced), `X` deletes it on the remote (DANGER, default No). They run in the background | [branches and tags](BRANCHES-AND-TAGS.md#remote) |
+| 1.27 | In the undo list, how do I see the files a line is about? | the Changes pane beside the list (terminal of 100 columns or more): the changes a switch set aside, what differs between the two branches, or the commit of a deleted or created branch or tag. `v` hides / shows it, `Tab` focuses it, then `PgUp` / `PgDn` scroll it | [branches and tags](BRANCHES-AND-TAGS.md#undo) |
+| 1.28 | How do I see what a commit of another branch changed, without switching to it? | in the branches or tags view (`B`, `T`, `2`–`4`) select the ref, `Tab` to its commits, `j`/`k` to the commit: the Changes pane under them shows its diff. `v` hides / shows both panes (they need a terminal of 100 columns) | [branches and tags](BRANCHES-AND-TAGS.md#preview-and-details) |
+| 1.29 | Can I fix a typo in the middle of the branches filter or of a new branch name? | yes: `←`/`→`, `Home`/`End`, `Ctrl+←`/`Ctrl+→` (by word) move the cursor, `Backspace`/`Delete` remove at it, `Ctrl+U` clears, `Ctrl+V` pastes | [branches and tags](BRANCHES-AND-TAGS.md#filter) |
+| 1.30 | Can I make a pane wider or taller? | drag the border between two panes with the mouse, in every view. Each view (commit list, staging, stashes, branches and tags, undo) keeps its own sizes; they are saved on quit and restored | [settings](SETTINGS.md) |
+| 1.31 | `PgUp` / `PgDn` scroll the wrong pane. | they act on the pane that has the focus (yellow border), like `j`/`k`, `p`/`P` and `g`/`G`; `Tab` moves the focus | |
+| 1.32 | I hid the commits pane with `v` in local branches. Why is it still there in remote branches? | every view has its own `v`: commit list, local branches, remote branches, tags, undo. Each is kept while you move between views and after a restart | [settings](SETTINGS.md) |
 
 ## 2. Finding commits
 
@@ -39,8 +57,8 @@ file, and `just check` fails on a number out of order.
 | 2.1 | How do I search? | `/`, fill one or more fields, `Enter` | |
 | 2.2 | What can I search by? | quick text, hash, message, author, date range, file, branch, tag | the search popup's hint line |
 | 2.3 | How do I go to the next match? | `n` next, `N` previous | |
-| 2.4 | How do I show only the matches? | `f` filters the list; `f` again removes the filter | |
-| 2.5 | How do I drop the search completely? | `F` | |
+| 2.4 | How do I show only the matches? | `z` filters the list; `z` again removes the filter | |
+| 2.5 | How do I drop the search completely? | `Z` | |
 | 2.6 | How do I clear one search field? | `Alt+Backspace` (mac: `Option+Delete`) or `Ctrl+U` | [README](../README.md#search-clearing-an-input-field) |
 | 2.7 | Which commits touched this file? | `/`, then the File field; it completes paths with `Tab` | |
 
@@ -55,7 +73,7 @@ force-push afterwards. Each asks before doing anything.
 | 3.1 | How do I fix a commit message? | `e`, `Enter` on the message, edit, save | |
 | 3.2 | How do I change the author or the date of a commit? | `e`, move to the field with `Tab`, type, `Enter` | |
 | 3.3 | How do I do that from a script? | `ghh --hash <hash> --mod-commit "text"` (also `--mod-author`, `--mod-email`, `--mod-date`); `-y` skips the question | |
-| 3.4 | How do I squash commits into one? | `C` on the commit to keep, `Space` on the ones to fold in, `Enter`; the combined message opens in view mode: `Enter` saves it, `i` edits it first (then `Ctrl+Shift+Enter` or `Ctrl+S` saves) | |
+| 3.4 | How do I squash commits into one? | `C` on the commit to keep (marked `B` at the start of its row), `Space` on the ones to fold in (marked `S`), `Enter`; the combined message opens in view mode: `Enter` saves it, `i` edits it first (then `Ctrl+Shift+Enter` or `Ctrl+S` saves) | |
 | 3.5 | Why does squash refuse my selection? | the commits must be a contiguous range on the current branch and none may be a merge | [architecture](ARCHITECTURE.md#rewriting-history) |
 | 3.6 | How do I reorder commits? | `E`, slide the commit with `↑`/`↓`, `Enter` | [README](../README.md#move-a-commit-up-or-down-e) |
 | 3.7 | A move stopped on a conflict. Now what? | fix the files, stage them, press `E`: continue or abort. Plain `git rebase --continue` / `--abort` works too | [README](../README.md#move-a-commit-up-or-down-e) |
@@ -66,8 +84,8 @@ force-push afterwards. Each asks before doing anything.
 
 | # | Question | Answer | More |
 |---|---|---|---|
-| 4.1 | How do I commit my changes? | `s`, `Space` on each file (it moves on to the next one; `a` stages all), `Enter`, type the message in the editor, `Ctrl+Shift+Enter` (or `Ctrl+S`) saves. The line `Enter: write the message and commit` under the panes shows when something is staged | |
-| 4.2 | How do I unstage a file? | select it in the staged group on top and press `Space`; `u` unstages everything | |
+| 4.1 | How do I commit my changes? | `s`, `Space` on each file (it moves on to the next one; `a` stages all), `Enter`, type the message in the editor, `Ctrl+Shift+Enter` (or `Ctrl+S`) saves. The line under the panes counts what is staged; `Enter: commit` joins it when something is | |
+| 4.2 | How do I unstage a file? | select it in the staged group on top and press `Space`; `A` unstages everything (`a` stages everything) | |
 | 4.3 | How do I write a longer commit message? | the editor `Enter` opens in staging takes as many lines as you like: `Enter` adds a line, `Ctrl+Shift+Enter` or `Ctrl+S` saves; first line is the subject | [README](../README.md#message-editor) |
 | 4.4 | Can I stage part of a file? | no, whole files only | [not built](ARCHITECTURE.md#not-built) |
 | 4.5 | How do I look at my stashes? | `S` | [README](../README.md#browse-stashes-s) |
@@ -78,6 +96,8 @@ force-push afterwards. Each asks before doing anything.
 | 4.10 | How do I move fast through a long file list or diff in staging? | `PgDn`/`PgUp` (or `p`/`P`) page the pane that has focus, `g`/`G` jump to its start and end; `Tab` switches between file list and diff | |
 | 4.11 | How do I leave the staging screen? | `Esc` or `Backspace` from the file list; from the diff either one goes to the file list first | |
 | 4.12 | I changed a file in my editor while staging was open. Do I have to reload? | no, the file list and the diff follow within a few seconds; the cursor stays on its file. `r` reads the status at once | [README](../README.md#changes-made-outside-ghh-r) |
+| 4.13 | What do the numbers under the staging panes mean? | `Staged: +1 ~2 -0 (3 files)   +120 -14 lines`: new, modified and deleted files, then lines added and deleted — what the commit would hold. `Not staged:` the same for the rest, untracked files counted as new. A changed line counts as one deleted and one added, as in git | |
+| 4.14 | The staging status line says `Refreshing…`. | the files are being read again in the background; the list on screen is the last known one and is corrected when the reading is in (at once on most repositories, a fraction of a second on a very large one). Keys work meanwhile; `…` instead of numbers means the counters were not read yet | [README](../README.md#changes-made-outside-ghh-r) |
 
 ## 5. Options and files
 

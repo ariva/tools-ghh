@@ -62,6 +62,9 @@ impl App {
         } else {
             ContextMenuAction::ViewDetails
         });
+        actions.push(ContextMenuAction::ShowRefsHere);
+        actions.push(ContextMenuAction::NewBranchHere);
+        actions.push(ContextMenuAction::NewTagHere);
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
         actions.push(ContextMenuAction::SquashFromHere);
@@ -125,6 +128,9 @@ impl App {
                 self.paste_from_clipboard();
             }
             ContextMenuAction::PasteClipboard => {}
+            ContextMenuAction::ShowRefsHere => self.show_refs_at_selected_commit(),
+            ContextMenuAction::NewBranchHere => self.ask_new_ref_at_selected_commit(false),
+            ContextMenuAction::NewTagHere => self.ask_new_ref_at_selected_commit(true),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {
                     self.enter_edit();
@@ -197,6 +203,9 @@ impl App {
             | ContextMenuAction::GotoMergeCommit
             | ContextMenuAction::DrillIntoMerge
             | ContextMenuAction::PasteClipboard
+            | ContextMenuAction::ShowRefsHere
+            | ContextMenuAction::NewBranchHere
+            | ContextMenuAction::NewTagHere
             | ContextMenuAction::EditCommit
             | ContextMenuAction::SquashFromHere => String::new(),
         };

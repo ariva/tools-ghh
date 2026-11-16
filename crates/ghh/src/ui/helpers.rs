@@ -1,4 +1,6 @@
 use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// ASCII symbol fallback (--ascii / GHH_ASCII=1) for terminals or fonts that
@@ -46,6 +48,69 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
         let truncated: String = s.chars().take(max_chars.saturating_sub(3)).collect();
         format!("{truncated}...")
     }
+}
+
+/// Top line of the numbered views, drawn from its layout: the strip with
+/// the view on screen highlighted, then the page of key hints that fits
+/// (`key: what it does`) in their own colours, with the pagers around it.
+pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut column = 0u16;
+    // Fill up to `to` with spaces, then the text: positions come from the
+    // layout, so what is drawn is where a click is tested.
+    let mut put = |spans: &mut Vec<Span<'static>>, to: u16, text: String, style: Style| {
+        if to > column {
+            spans.push(Span::raw(" ".repeat(usize::from(to - column))));
+        }
+        column = to + text.chars().count() as u16;
+        spans.push(Span::styled(text, style));
+    };
+    let view = Style::default().fg(Color::Cyan);
+    let quiet = Style::default().fg(Color::DarkGray);
+    for (index, (text, start, _)) in layout.strip.iter().enumerate() {
+        let style = if index + 1 == current {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            view
+        };
+        put(&mut spans, *start, text.clone(), style);
+    }
+    put(&mut spans, layout.divider, "\u{2502}".into(), quiet);
+    let (prev_mark, next_mark) = crate::app::layout::pager_marks();
+    // Pagers in the colour of the views: both are things to click.
+    let pager = view.add_modifier(Modifier::BOLD);
+    if let Some((start, _)) = layout.prev {
+        put(&mut spans, start, prev_mark.into(), pager);
+    }
+    for (hint, start) in &layout.hints {
+        match hint.split_once(": ") {
+            Some((key, does)) => {
+                put(
+                    &mut spans,
+                    *start,
+                    key.to_string(),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                );
+                let after_key = *start + key.chars().count() as u16;
+                put(
+                    &mut spans,
+                    after_key,
+                    format!(": {does}"),
+                    Style::default().fg(Color::Gray),
+                );
+            }
+            None => put(&mut spans, *start, hint.clone(), quiet),
+        }
+    }
+    if let Some((start, _)) = layout.next {
+        put(&mut spans, start, next_mark.into(), pager);
+    }
+    Line::from(spans)
 }
 
 /// A file path cut to `room` characters with the file name kept, for every
@@ -314,4 +379,21 @@ mod selection_geometry_tests {
             "nothing right of the last word"
         );
     }
+}
+
+/// A one-line input with its cursor, for a field `width` cells wide: the
+/// character under the cursor is shown black on yellow (a yellow cell
+/// after the last one), and a text longer than the field scrolls so the
+/// cursor stays in sight.
+pub fn cursor_spans(text: &str, cursor: usize, width: usize, style: Style) -> Vec<Span<'static>> {
+    let (shown, at) = crate::app::editor::line::window(text, cursor, width);
+    let chars: Vec<char> = shown.chars().collect();
+    let before: String = chars[..at.min(chars.len())].iter().collect();
+    let under = chars.get(at).map_or(" ".to_string(), |c| c.to_string());
+    let after: String = chars.iter().skip(at + 1).collect();
+    vec![
+        Span::styled(before, style),
+        Span::styled(under, Style::default().fg(Color::Black).bg(Color::Yellow)),
+        Span::styled(after, style),
+    ]
 }

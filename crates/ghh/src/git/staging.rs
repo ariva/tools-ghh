@@ -1,80 +1,165 @@
 use crate::git::error::{Error, Result};
-use crate::git::models::{FileStatus, StageState};
+use crate::git::models::{CommitStats, FileStatus, StageState};
 use git2::Repository;
 use std::path::Path;
+use std::process::Command;
+
+/// `git` for the readings of the working tree. libgit2 walks and stats
+/// every file on its own for each of them (0.7 s per call on a repository
+/// of 100k files); `git` preloads the index on several threads and keeps
+/// its caches, and is three to twenty times faster there.
+///
+/// `--no-optional-locks`: a reading never takes `index.lock`, so a `git`
+/// command running next to ghh is not disturbed.
+fn cli(repo_path: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["--no-optional-locks", "-c", "core.quotePath=false"])
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::Cli(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    // Lossy: a path or a line that is not UTF-8 must not hide the rest.
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
 
 /// Uncommitted files, grouped staged, unstaged, untracked (the order
 /// `git status` prints), by path inside a group. Every list of them in the
 /// app, and the row 0 patch, follows this one order.
 pub fn load_status(repo_path: &Path) -> Result<Vec<FileStatus>> {
-    let repo = Repository::discover(repo_path)?;
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
+    let out = cli(
+        repo_path,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            // A rename is a deletion and a new file here, as in the diffs.
+            "--no-renames",
+        ],
+    )?;
+    Ok(parse_status(&out))
+}
 
-    let statuses = repo.statuses(Some(&mut opts))?;
+/// Records of `git status --porcelain=v2 -z`: `1 XY … path` for a tracked
+/// file (X: index against HEAD, Y: working tree against the index, `.` =
+/// same) and `? path` for an untracked one.
+fn parse_status(out: &str) -> Vec<FileStatus> {
     let mut files: Vec<FileStatus> = Vec::new();
-
-    for entry in statuses.iter() {
-        let path = entry.path().unwrap_or("").to_string();
-        let s = entry.status();
-
-        if s.intersects(
-            git2::Status::INDEX_NEW
-                | git2::Status::INDEX_MODIFIED
-                | git2::Status::INDEX_DELETED
-                | git2::Status::INDEX_RENAMED,
-        ) {
-            let ch = if s.contains(git2::Status::INDEX_NEW) {
-                'A'
-            } else if s.contains(git2::Status::INDEX_DELETED) {
-                'D'
-            } else if s.contains(git2::Status::INDEX_RENAMED) {
-                'R'
-            } else {
-                'M'
-            };
-            files.push(FileStatus {
-                path: path.clone(),
-                stage_state: StageState::Staged,
-                status_char: ch,
-            });
+    let mut push = |path: &str, stage_state, status_char| {
+        files.push(FileStatus {
+            path: path.to_string(),
+            stage_state,
+            status_char,
+        })
+    };
+    for record in out.split('\0') {
+        if let Some(path) = record.strip_prefix("? ") {
+            // With every untracked file listed one by one, a directory
+            // is only named when it is a repository of its own: not a
+            // file to show or to stage.
+            if !path.ends_with('/') {
+                push(path, StageState::Untracked, '?');
+            }
+            continue;
         }
-
-        if s.intersects(
-            git2::Status::WT_MODIFIED | git2::Status::WT_DELETED | git2::Status::WT_RENAMED,
-        ) {
-            let ch = if s.contains(git2::Status::WT_DELETED) {
-                'D'
-            } else if s.contains(git2::Status::WT_RENAMED) {
-                'R'
-            } else {
-                'M'
-            };
-            files.push(FileStatus {
-                path: path.clone(),
-                stage_state: StageState::Unstaged,
-                status_char: ch,
-            });
+        // "1 XY sub mH mI mW hH hI path": the path is the ninth field and
+        // may hold spaces.
+        let mut fields = record.splitn(9, ' ');
+        if fields.next() != Some("1") {
+            continue; // unmerged (`u`), ignored (`!`), headers
         }
-
-        if s.contains(git2::Status::WT_NEW) {
-            files.push(FileStatus {
-                path,
-                stage_state: StageState::Untracked,
-                status_char: '?',
-            });
+        let (Some(xy), Some(path)) = (fields.next(), fields.nth(6)) else {
+            continue;
+        };
+        let mut xy = xy.chars();
+        if let Some(index @ ('A' | 'M' | 'D')) = xy.next() {
+            push(path, StageState::Staged, index);
+        }
+        if let Some(tree @ ('M' | 'D')) = xy.next() {
+            push(path, StageState::Unstaged, tree);
         }
     }
-
-    // Stable: libgit2 hands the entries over by path already.
+    // Stable: git hands the records over by path already.
     files.sort_by_key(|file| match file.stage_state {
         StageState::Staged => 0,
         StageState::Unstaged => 1,
         StageState::Untracked => 2,
     });
-    Ok(files)
+    files
+}
+
+#[cfg(test)]
+fn change_stats(repo_path: &Path) -> Result<(CommitStats, CommitStats)> {
+    change_stats_of(repo_path, &load_status(repo_path)?)
+}
+
+/// What is staged (index against HEAD) and what is not (working tree
+/// against the index, untracked files as new files with their lines):
+/// files by kind and lines added / deleted. `files` is the status list
+/// just read ([`load_status`]): the tree is not walked again for it.
+pub fn change_stats_of(
+    repo_path: &Path,
+    files: &[FileStatus],
+) -> Result<(CommitStats, CommitStats)> {
+    // An untracked file larger than this is counted as a file, not by line.
+    const MAX_COUNTED_BYTES: u64 = 1024 * 1024;
+    let side = |cached: bool| -> Result<CommitStats> {
+        let mut args = vec!["diff", "--no-renames", "--no-ext-diff", "--raw", "--numstat"];
+        if cached {
+            args.push("--cached");
+        }
+        Ok(parse_raw_numstat(&cli(repo_path, &args)?))
+    };
+    let (staged, mut unstaged) = (side(true)?, side(false)?);
+    let workdir = Repository::discover(repo_path)?
+        .workdir()
+        .ok_or(Error::NoWorkdir)?
+        .to_path_buf();
+    for file in files
+        .iter()
+        .filter(|file| file.stage_state == StageState::Untracked)
+    {
+        unstaged.files_added += 1;
+        let path = workdir.join(&file.path);
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= MAX_COUNTED_BYTES)
+            && let Ok(content) = std::fs::read(&path)
+            && !content.contains(&0)
+        {
+            unstaged.lines_inserted += content.split_inclusive(|byte| *byte == b'\n').count();
+        }
+    }
+    Ok((staged, unstaged))
+}
+
+/// `git diff --raw --numstat`: `:mode mode hash hash STATUS\tpath` names
+/// the kind of each file, `added\tdeleted\tpath` its lines (`-` = binary).
+fn parse_raw_numstat(out: &str) -> CommitStats {
+    let mut stats = CommitStats::default();
+    for line in out.lines() {
+        if let Some(raw) = line.strip_prefix(':') {
+            match raw.split('\t').next().and_then(|meta| meta.chars().last()) {
+                Some('A' | 'C') => stats.files_added += 1,
+                Some('D') => stats.files_deleted += 1,
+                _ => stats.files_modified += 1,
+            }
+        } else {
+            let mut counts = line.split('\t').map(|count| count.parse::<usize>().unwrap_or(0));
+            stats.lines_inserted += counts.next().unwrap_or(0);
+            stats.lines_deleted += counts.next().unwrap_or(0);
+        }
+    }
+    stats
+}
+
+/// Something is staged right now, asked of the index itself.
+pub fn has_staged_changes(repo_path: &Path) -> bool {
+    cli(repo_path, &["diff", "--cached", "--name-only", "--no-renames"])
+        .is_ok_and(|names| !names.trim().is_empty())
 }
 
 pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
@@ -119,21 +204,11 @@ pub fn stage_all(repo_path: &Path) -> Result<()> {
 pub fn unstage_all(repo_path: &Path) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
 
-    let staged_paths: Vec<String> = {
-        let statuses = repo.statuses(None)?;
-        statuses
-            .iter()
-            .filter(|e| {
-                e.status().intersects(
-                    git2::Status::INDEX_NEW
-                        | git2::Status::INDEX_MODIFIED
-                        | git2::Status::INDEX_DELETED
-                        | git2::Status::INDEX_RENAMED,
-                )
-            })
-            .filter_map(|e| e.path().map(String::from))
-            .collect()
-    };
+    let staged_paths: Vec<String> = load_status(repo_path)?
+        .into_iter()
+        .filter(|file| file.stage_state == StageState::Staged)
+        .map(|file| file.path)
+        .collect();
 
     if staged_paths.is_empty() {
         return Ok(());
@@ -253,11 +328,21 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
     const MAX_PATCH_LINES: usize = 50_000;
 
     let repo = Repository::discover(repo_path)?;
-    let head_tree = repo
-        .head()
-        .and_then(|h| h.peel_to_commit())
-        .and_then(|c| c.tree())
-        .ok();
+    // The headers `parse_diff_files` reads, whatever the user's config says.
+    let diff = |cached: bool| -> Result<String> {
+        let mut args = vec![
+            "diff",
+            "--no-renames",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ];
+        if cached {
+            args.push("--cached");
+        }
+        cli(repo_path, &args)
+    };
     let mut lines: Vec<String> = Vec::new();
     let section = |lines: &mut Vec<String>, title: &str, body: &str| {
         if !body.is_empty() {
@@ -268,11 +353,9 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
         }
     };
 
-    let staged = repo.diff_tree_to_index(head_tree.as_ref(), None, None)?;
-    section(&mut lines, "Staged", &patch_text(&staged)?);
+    section(&mut lines, "Staged", &diff(true)?);
     let unstaged_from = lines.len();
-    let unstaged = repo.diff_index_to_workdir(None, None)?;
-    section(&mut lines, "Unstaged", &patch_text(&unstaged)?);
+    section(&mut lines, "Unstaged", &diff(false)?);
     let untracked_from = lines.len();
 
     let workdir = repo.workdir().ok_or(Error::NoWorkdir)?;
@@ -316,6 +399,199 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files by kind and lines, for what is staged and for what is not.
+    #[test]
+    fn change_stats_count_files_and_lines_on_both_sides() {
+        let dir = std::env::temp_dir().join(format!("ghh-change-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = Repository::init(&dir).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        let stage = |name: &str| {
+            stage_file(
+                &dir,
+                &FileStatus {
+                    path: name.into(),
+                    stage_state: StageState::Unstaged,
+                    status_char: if dir.join(name).exists() { 'M' } else { 'D' },
+                },
+            )
+            .unwrap();
+        };
+        let stats = |added, modified, deleted, plus, minus| CommitStats {
+            files_added: added,
+            files_modified: modified,
+            files_deleted: deleted,
+            lines_inserted: plus,
+            lines_deleted: minus,
+        };
+
+        // Before the first commit: what is staged is new.
+        write("keep.txt", "1\n2\n3\n");
+        write("gone.txt", "a\nb\n");
+        stage("keep.txt");
+        stage("gone.txt");
+        let (staged, unstaged) = change_stats(&dir).unwrap();
+        assert_eq!(staged, stats(2, 0, 0, 5, 0));
+        assert_eq!(unstaged, CommitStats::default());
+        let sig = git2::Signature::new("t", "t@t", &git2::Time::new(1_000_000, 0)).unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "c0", &tree, &[])
+            .unwrap();
+        assert_eq!(
+            change_stats(&dir).unwrap(),
+            (CommitStats::default(), CommitStats::default()),
+            "clean"
+        );
+
+        // One modified (1 line changed = +1 -1, plus 1 added), one deleted,
+        // one new: all staged.
+        write("keep.txt", "1\ntwo\n3\n4\n");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        write("new.txt", "x\ny\n");
+        stage("keep.txt");
+        stage("gone.txt");
+        stage("new.txt");
+        let (staged, unstaged) = change_stats(&dir).unwrap();
+        assert_eq!(staged, stats(1, 1, 1, 4, 3));
+        assert_eq!(unstaged, CommitStats::default());
+
+        // Further work, not staged: a tracked file edited, a file nobody
+        // added yet (counted as new, with its lines).
+        write("new.txt", "x\ny\nz\n");
+        write("untracked.txt", "u1\nu2\nu3\n");
+        let (staged_again, unstaged) = change_stats(&dir).unwrap();
+        assert_eq!(staged_again, staged, "the staged side did not move");
+        assert_eq!(unstaged, stats(1, 1, 0, 4, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The status records git prints, as the lists of the app: a file
+    /// changed on both sides is two entries, a path may hold spaces, an
+    /// unmerged or unknown record is left out, groups come in order.
+    #[test]
+    fn status_records_become_the_file_list() {
+        let hashes = "N... 100644 100644 100644 1111111 2222222";
+        let out = [
+            format!("1 MM {hashes} both sides.txt"),
+            format!("1 A. {hashes} dir/new.rs"),
+            format!("1 .D {hashes} gone.txt"),
+            format!("1 D. {hashes} removed.txt"),
+            format!("1 T. {hashes} typechange"),
+            "u UU N... 100644 100644 100644 100644 1 2 3 conflict.txt".to_string(),
+            "? sub dir/untracked file.txt".to_string(),
+            "? nested-repository/".to_string(),
+            "# branch.head main".to_string(),
+            String::new(),
+        ]
+        .join("\0");
+        let got: Vec<(String, StageState, char)> = parse_status(&out)
+            .into_iter()
+            .map(|file| (file.path, file.stage_state, file.status_char))
+            .collect();
+        let entry = |path: &str, state, ch| (path.to_string(), state, ch);
+        assert_eq!(
+            got,
+            [
+                entry("both sides.txt", StageState::Staged, 'M'),
+                entry("dir/new.rs", StageState::Staged, 'A'),
+                entry("removed.txt", StageState::Staged, 'D'),
+                entry("both sides.txt", StageState::Unstaged, 'M'),
+                entry("gone.txt", StageState::Unstaged, 'D'),
+                entry("sub dir/untracked file.txt", StageState::Untracked, '?'),
+            ]
+        );
+        assert_eq!(
+            parse_raw_numstat(
+                ":100644 100644 1111111 2222222 M\ta.txt\n:000000 100644 0000000 3333333 A\tb.bin\n\
+                 :100644 000000 4444444 0000000 D\tc.txt\n3\t1\ta.txt\n-\t-\tb.bin\n0\t7\tc.txt\n"
+            ),
+            CommitStats {
+                files_added: 1,
+                files_modified: 1,
+                files_deleted: 1,
+                lines_inserted: 3,
+                lines_deleted: 8,
+            }
+        );
+    }
+
+    /// On a real repository: a staged rename is a deletion and a new file,
+    /// untracked files in a new directory are listed one by one, and a
+    /// subdirectory given as the path reads the same repository.
+    #[test]
+    fn status_of_a_real_repository() {
+        let dir = std::env::temp_dir().join(format!("ghh-status-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+            assert!(ok.status.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@t"]);
+        // Clean, before the first commit and with nothing in it.
+        assert!(load_status(&dir).unwrap().is_empty());
+        std::fs::write(dir.join("old name.txt"), "1\n2\n3\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "c0"]);
+        git(&["mv", "old name.txt", "new name.txt"]);
+        std::fs::write(dir.join("sub/a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("sub/b.txt"), "b").unwrap();
+        let list = |from: &Path| -> Vec<(String, char)> {
+            load_status(from)
+                .unwrap()
+                .into_iter()
+                .map(|file| (file.path, file.status_char))
+                .collect()
+        };
+        let expected = [
+            ("new name.txt".to_string(), 'A'),
+            ("old name.txt".to_string(), 'D'),
+            ("sub/a.txt".to_string(), '?'),
+            ("sub/b.txt".to_string(), '?'),
+        ];
+        assert_eq!(list(&dir), expected);
+        assert_eq!(list(&dir.join("sub")), expected, "from a subdirectory");
+        // Lines of untracked files: with and without a final newline.
+        let (staged, unstaged) = change_stats(&dir).unwrap();
+        assert_eq!((staged.files_added, staged.files_deleted), (1, 1));
+        assert_eq!((unstaged.files_added, unstaged.lines_inserted), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Timing of the working tree readings on a real repository:
+    /// `GHH_BENCH_REPO=/path cargo test --release working_tree_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn working_tree_timing() {
+        let Ok(repo) = std::env::var("GHH_BENCH_REPO") else {
+            return;
+        };
+        let repo = Path::new(&repo);
+        for _ in 0..2 {
+            let started = std::time::Instant::now();
+            let files = load_status(repo).unwrap();
+            let status = started.elapsed();
+            let started = std::time::Instant::now();
+            change_stats_of(repo, &files).unwrap();
+            let stats = started.elapsed();
+            let started = std::time::Instant::now();
+            working_tree_patch(repo, &files).unwrap();
+            let patch = started.elapsed();
+            let started = std::time::Instant::now();
+            crate::git::repo_snapshot(repo).unwrap();
+            let snapshot = started.elapsed();
+            eprintln!(
+                "{} files: status {status:?}, stats {stats:?}, row 0 patch {patch:?}, watch reading {snapshot:?}",
+                files.len()
+            );
+        }
+    }
 
     /// Staged, unstaged and untracked changes land in one patch, in that
     /// order, each under a `diff --git` header the file parser reads.

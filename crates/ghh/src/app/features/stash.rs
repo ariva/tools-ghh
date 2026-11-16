@@ -86,17 +86,21 @@ impl App {
     }
 
     pub(crate) fn handle_stash(&mut self, key: KeyEvent) -> bool {
+        if self.handle_view_key(key) {
+            return false;
+        }
         let repo_path = self.repo_path.clone();
-        let page = self
-            .stash_regions()
-            .map_or(10, |(_, diff, _)| crate::app::layout::pane_page_step(diff))
+        let regions = self.stash_regions();
+        let page = regions.map_or(10, |(_, diff, _)| crate::app::layout::pane_page_step(diff))
+            as isize;
+        let list_page = regions.map_or(10, |(list, ..)| crate::app::layout::pane_page_step(list))
             as isize;
         let Some(stash) = self.stash.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
         };
         let row = stash.list_state.selected().unwrap_or(0);
-        // j/k and g/G drive whichever pane has focus; PgUp/PgDn always the diff.
+        // j/k, g/G and PgUp/PgDn drive whichever pane has focus.
         let step = |stash: &mut StashState, delta: isize| {
             if stash.diff_focused {
                 stash.scroll_diff(delta);
@@ -118,8 +122,9 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => step(stash, -1),
             KeyCode::Char('g') | KeyCode::Home => step(stash, isize::MIN),
             KeyCode::Char('G') | KeyCode::End => step(stash, isize::MAX),
-            KeyCode::PageDown => stash.scroll_diff(page),
-            KeyCode::PageUp => stash.scroll_diff(-page),
+            // The focused pane, as in every view. (p is pop here.)
+            KeyCode::PageDown => step(stash, if stash.diff_focused { page } else { list_page }),
+            KeyCode::PageUp => step(stash, -if stash.diff_focused { page } else { list_page }),
             KeyCode::Char('r') => {
                 let result = stash.reload(&repo_path);
                 self.status_message = Some(match result {

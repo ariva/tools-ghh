@@ -1,3 +1,4 @@
+mod choice;
 mod confirm;
 mod context_menu;
 mod edit;
@@ -5,6 +6,7 @@ mod help;
 pub(crate) mod search;
 mod squash_msg;
 
+pub use choice::render_choice_popup;
 pub use confirm::render_confirm_popup;
 pub use context_menu::render_context_menu;
 pub use edit::render_edit_popup;

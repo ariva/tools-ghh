@@ -969,32 +969,29 @@ pub fn get_commit_stats(repo_path: &Path, hash: &str) -> Result<CommitStats> {
     let parent_tree = commit.parent(0).and_then(|p| p.tree()).ok();
     let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
 
-    let diff_stats = diff.stats()?;
-    let mut files_added = 0usize;
-    let mut files_modified = 0usize;
-    let mut files_deleted = 0usize;
+    diff_stats(&diff)
+}
 
-    diff.foreach(
-        &mut |delta, _progress| {
-            match delta.status() {
-                git2::Delta::Added | git2::Delta::Copied => files_added += 1,
-                git2::Delta::Deleted => files_deleted += 1,
-                _ => files_modified += 1,
+/// Files by kind and lines added / deleted of any diff: a commit, the
+/// index against HEAD, the working tree against the index.
+pub(crate) fn diff_stats(diff: &git2::Diff) -> Result<CommitStats> {
+    let lines = diff.stats()?;
+    let mut stats = CommitStats {
+        lines_inserted: lines.insertions(),
+        lines_deleted: lines.deletions(),
+        ..Default::default()
+    };
+    for delta in diff.deltas() {
+        match delta.status() {
+            // An untracked file is a new file that git was not told about yet.
+            git2::Delta::Added | git2::Delta::Copied | git2::Delta::Untracked => {
+                stats.files_added += 1
             }
-            true
-        },
-        None,
-        None,
-        None,
-    )?;
-
-    Ok(CommitStats {
-        files_added,
-        files_modified,
-        files_deleted,
-        lines_inserted: diff_stats.insertions(),
-        lines_deleted: diff_stats.deletions(),
-    })
+            git2::Delta::Deleted => stats.files_deleted += 1,
+            _ => stats.files_modified += 1,
+        }
+    }
+    Ok(stats)
 }
 
 pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {

@@ -3,6 +3,7 @@
 
 use crate::app::App;
 use crate::app::models::{CommitListFocus, ContextMenuAction, Mode, ResizeTarget, TextSelection};
+use ratatui::layout::Rect;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,19 @@ impl App {
 
         if self.show_help {
             return self.mouse_in_help(mouse);
+        }
+        // The views strip on the first row. `current_view` is `None` under
+        // a popup or in an editor, so a click there never switches.
+        if left_click
+            && mouse.row == 0
+            && self.context_menu.is_none()
+            && !self.refs_filter_input()
+            && self.current_view().is_some()
+        {
+            let width = Self::screen_area().map_or(u16::MAX, |area| area.width);
+            if self.click_title(mouse.column, width) {
+                return false;
+            }
         }
         if left_click
             && matches!(
@@ -334,8 +348,17 @@ impl App {
 
     /// The border under the cursor, if any (±1 cell on the shared edge).
     fn resize_target_at(&self, column: u16, row: u16) -> Option<ResizeTarget> {
+        // The border between a list and the pane beside it, on the rows
+        // of the list; nothing when that pane is hidden.
+        let beside = |list: Rect, pane: Rect| {
+            pane.width > 0
+                && row >= list.y
+                && row < list.bottom()
+                && (column == pane.x || column + 1 == pane.x)
+        };
         match self.mode() {
-            Mode::Normal => {
+            // Squash and move are the commit list with marks on it.
+            Mode::Normal | Mode::Squash | Mode::Move => {
                 if self.show_commit_diff {
                     let (_, diff_rect) = self.commit_list_regions()?;
                     if row >= diff_rect.y
@@ -365,11 +388,37 @@ impl App {
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
             Mode::Staging => {
-                let (_, diff_rect, _) = self.staging_regions()?;
-                (row >= diff_rect.y
-                    && row < diff_rect.bottom()
-                    && (column == diff_rect.x || column + 1 == diff_rect.x))
-                    .then_some(ResizeTarget::ListDiff)
+                let (list, diff, _) = self.staging_regions()?;
+                beside(list, diff).then_some(ResizeTarget::ListDiff)
+            }
+            Mode::Stash => {
+                let (list, diff, details) = self.stash_regions()?;
+                if beside(list, diff) {
+                    return Some(ResizeTarget::ListDiff);
+                }
+                (row == details.y).then_some(ResizeTarget::DetailsTop)
+            }
+            Mode::UndoList => {
+                let (list, changes, details) = self.undo_regions()?;
+                if beside(list, changes) {
+                    return Some(ResizeTarget::ListDiff);
+                }
+                (row == details.y).then_some(ResizeTarget::DetailsTop)
+            }
+            Mode::Refs => {
+                let (list, commits, changes, details) = self.refs_regions()?;
+                if beside(list, commits) {
+                    return Some(ResizeTarget::ListDiff);
+                }
+                // Between the commits and the changes under them.
+                if commits.width > 0
+                    && column > commits.x
+                    && column < commits.right()
+                    && (row == changes.y || row + 1 == changes.y)
+                {
+                    return Some(ResizeTarget::InfoPatch);
+                }
+                (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
             _ => None,
         }
@@ -381,6 +430,33 @@ impl App {
         let Some(area) = Self::screen_area() else {
             return;
         };
+        // Every view but the commit list keeps sizes of its own.
+        let own = match self.mode() {
+            Mode::Staging => Some(&mut self.splits.staging),
+            Mode::Stash => Some(&mut self.splits.stashes),
+            Mode::Refs => Some(&mut self.splits.refs),
+            Mode::UndoList => Some(&mut self.splits.undo),
+            _ => None,
+        };
+        if let Some(sizes) = own {
+            // The band between the title row and the details.
+            let band = area.height.saturating_sub(2 + sizes.details_height);
+            match target {
+                ResizeTarget::ListDiff if area.width > 0 => {
+                    sizes.list_pct = (u32::from(column) * 100 / u32::from(area.width)) as u16;
+                }
+                ResizeTarget::InfoPatch if band > 0 => {
+                    sizes.top_pct =
+                        (u32::from(row.saturating_sub(1)) * 100 / u32::from(band)) as u16;
+                }
+                ResizeTarget::DetailsTop => {
+                    sizes.details_height = area.height.saturating_sub(1).saturating_sub(row);
+                }
+                _ => {}
+            }
+            self.splits = self.splits.clamped();
+            return;
+        }
         match target {
             ResizeTarget::ListDiff => {
                 if area.width > 0 {
@@ -557,6 +633,10 @@ impl App {
             }
             Mode::Staging | Mode::EditCommitMessage => self.mouse_in_staging(mouse),
             Mode::Stash => self.mouse_in_stash(mouse),
+            Mode::Refs => self.mouse_in_refs(mouse),
+            // Keys only: a stray click must not pick an answer.
+            Mode::RefChoice => {}
+            Mode::UndoList => self.mouse_in_undo(mouse),
             Mode::SquashMessage => {
                 if (up || down)
                     && let Some(s) = self.squash_msg.as_mut()
@@ -582,6 +662,110 @@ impl App {
             _ => self.mouse_in_list(mouse),
         }
         false
+    }
+
+    /// Undo view: the wheel moves the selection, a click selects the line
+    /// under it, a double click asks to undo it (like Enter).
+    fn mouse_in_undo(&mut self, mouse: MouseEvent) {
+        let Some((list_rect, changes_rect, _)) = self.undo_regions() else {
+            return;
+        };
+        let Some(view) = self.undo_view.as_mut() else {
+            return;
+        };
+        // Over the Changes pane: the wheel scrolls it, a click focuses it.
+        if Self::rect_contains(changes_rect, mouse.column, mouse.row) {
+            let step = crate::app::layout::pane_wheel_step(changes_rect) as isize;
+            match mouse.kind {
+                MouseEventKind::ScrollUp => view.scroll_changes(-step),
+                MouseEventKind::ScrollDown => view.scroll_changes(step),
+                MouseEventKind::Down(MouseButton::Left) => view.changes_focused = true,
+                _ => {}
+            }
+            return;
+        }
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            view.changes_focused = false;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => view.select_by(-1),
+            MouseEventKind::ScrollDown => view.select_by(1),
+            MouseEventKind::Down(MouseButton::Left)
+                if Self::rect_contains(list_rect, mouse.column, mouse.row) =>
+            {
+                let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
+                    .map(|row| view.list_state.offset() + row)
+                    .filter(|row| *row < view.rows.len())
+                else {
+                    return;
+                };
+                let now = Instant::now();
+                let double_click = view.list_state.selected() == Some(row)
+                    && self.last_left_click.is_some_and(|(last, column, at)| {
+                        now.duration_since(last) <= DOUBLE_CLICK_INTERVAL
+                            && column == mouse.column
+                            && at == mouse.row
+                    });
+                view.list_state.select(Some(row));
+                let id = view.rows[row].entry.id.clone();
+                self.last_left_click = Some((now, mouse.column, mouse.row));
+                if double_click {
+                    self.last_left_click = None;
+                    self.request_undo_of(&id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Refs screen: click focuses a pane / selects a ref; the wheel moves
+    /// the selection in the list and scrolls the commits.
+    fn mouse_in_refs(&mut self, mouse: MouseEvent) {
+        let delta: isize = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::Down(_) => 0,
+            _ => return,
+        };
+        let Some((list_rect, commits_rect, changes_rect, _)) = self.refs_regions() else {
+            return;
+        };
+        let Some(refs) = self.refs.as_mut() else {
+            return;
+        };
+        use crate::app::features::refs::RefsFocus;
+        if Self::rect_contains(changes_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                refs.side.focus = RefsFocus::Changes;
+            }
+            let step = crate::app::layout::pane_wheel_step(changes_rect) as isize;
+            refs.scroll_changes(delta * step);
+        } else if Self::rect_contains(commits_rect, mouse.column, mouse.row) {
+            if delta != 0 {
+                refs.select_commit_by(delta);
+                return;
+            }
+            refs.side.focus = RefsFocus::Commits;
+            if let Some(row) = crate::app::layout::refs_commit_row_at(commits_rect, mouse.row) {
+                let target = refs.preview_scroll + row;
+                if target < refs.preview.len() {
+                    refs.side.selected = target;
+                }
+            }
+        } else if Self::rect_contains(list_rect, mouse.column, mouse.row) {
+            if delta != 0 {
+                refs.select_by(delta);
+                return;
+            }
+            refs.side.focus = RefsFocus::List;
+            if let Some(row) = crate::app::layout::refs_row_at(list_rect, mouse.row) {
+                let target = refs.list_state.offset() + row;
+                if target < refs.rows.len() {
+                    let current = refs.list_state.selected().unwrap_or(0);
+                    refs.select_by(target as isize - current as isize);
+                }
+            }
+        }
     }
 
     /// Stash screen: click focuses a pane / selects a stash; wheel scrolls

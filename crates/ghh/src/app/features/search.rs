@@ -1676,7 +1676,7 @@ impl App {
                 self.select_commit_idx(idx);
             }
             self.status_message = Some(format!(
-                "Filter: showing {} matched commit{}. f: remove filter.",
+                "Filter: showing {} matched commit{}. z: remove filter.",
                 self.search.matches.len(),
                 if self.search.matches.len() == 1 {
                     ""

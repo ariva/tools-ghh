@@ -1,4 +1,5 @@
 pub mod keys;
+pub mod line;
 pub mod widget;
 
 pub use keys::{EditorKeyOutcome, handle_editor_key};

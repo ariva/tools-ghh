@@ -15,11 +15,10 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     let (list_rect, diff_rect, details_rect) =
         crate::app::layout::stash_regions_in(area, app.splits);
 
-    let title = Paragraph::new(
-        "STASHES  \u{2502}  j/k \u{2191}\u{2193}: select or scroll  \u{2502}  Tab: list/changes  \u{2502}  PgUp/PgDn: scroll changes  \u{2502}  a: apply  \u{2502}  p: pop  \u{2502}  d: drop  \u{2502}  r: reload  \u{2502}  Esc: back",
-    )
-    .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
-    .alignment(ratatui::layout::Alignment::Center);
+    let title = Paragraph::new(crate::ui::helpers::view_title(
+        &app.title_layout(chunks[0].width),
+        6,
+    ));
     frame.render_widget(title, chunks[0]);
     super::details::render_status(frame, app, chunks[3]);
 
@@ -169,7 +168,7 @@ mod tests {
         };
         let text = screen(&mut app);
         for needle in [
-            "STASHES",
+            "6 Stashes",
             "Stashes (2)",
             "stash@{1}",
             "WIP on main: older",
@@ -197,7 +196,7 @@ mod tests {
         let popup = screen(&mut app);
         assert!(popup.contains("DANGER") && popup.contains("Drop stash@{0}?"));
         assert!(
-            popup.contains("STASHES"),
+            popup.contains("6 Stashes"),
             "stash screen stays under the popup"
         );
         app.handle_key(key(KeyCode::Enter)); // default No

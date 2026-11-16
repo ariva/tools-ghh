@@ -74,6 +74,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.shift_move(false),
             KeyCode::Down | KeyCode::Char('j') => self.shift_move(true),
             KeyCode::Enter => self.confirm_move(),
+            KeyCode::Char('v') => self.toggle_commit_diff(),
             _ => {}
         }
         false

@@ -194,7 +194,13 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
             )
     );
 
-    if under_stash {
+    // The Refs screen stays behind its popups (choice, confirm, help): its
+    // state exists exactly while the screen is open.
+    if app.undo_view.is_some() {
+        super::screens::render_undo(frame, app);
+    } else if app.refs.is_some() {
+        super::screens::render_refs(frame, app);
+    } else if under_stash {
         super::screens::render_stash(frame, app);
     } else if under_staging {
         super::screens::render_staging(frame, app);
@@ -266,6 +272,13 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
             app.editor_save_selected,
             app.multiline_editor_changed(),
         );
+    }
+
+    if render_mode_popup
+        && matches!(app.mode(), Mode::RefChoice)
+        && let Some(choice) = &app.ref_choice
+    {
+        popups::render_choice_popup(frame, choice, area);
     }
 
     if app.show_help && app.context_menu.is_none() {

@@ -26,16 +26,72 @@ pub struct Splits {
     pub details_height: u16,
     /// Files column width as % of the diff column (the patch gets the rest).
     pub files_pct: u16,
+    /// The other views keep sizes of their own; the four above are the
+    /// commit list's (and its squash and move modes').
+    pub staging: PaneSizes,
+    pub stashes: PaneSizes,
+    /// Local branches, remote branches and tags: one screen, one size.
+    pub refs: PaneSizes,
+    pub undo: PaneSizes,
+}
+
+/// Sizes of one view other than the commit list. A view uses the ones it
+/// has panes for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneSizes {
+    /// List width as % of the screen (the panes beside it get the rest).
+    pub list_pct: u16,
+    /// Height of the upper pane beside the list as % of that column.
+    pub top_pct: u16,
+    /// Details footer height in rows.
+    pub details_height: u16,
+}
+
+impl PaneSizes {
+    const fn new(list_pct: u16, details_height: u16) -> Self {
+        Self {
+            list_pct,
+            top_pct: 40,
+            details_height,
+        }
+    }
+
+    fn clamped(self) -> Self {
+        Self {
+            list_pct: self.list_pct.clamp(15, 85),
+            top_pct: self.top_pct.clamp(15, 85),
+            details_height: self.details_height.clamp(3, 20),
+        }
+    }
+}
+
+/// What a view's object in the settings file gets for a field it leaves
+/// out. A view left out as a whole gets its own defaults (`Splits::DEFAULT`).
+impl Default for PaneSizes {
+    fn default() -> Self {
+        Self::new(40, 8)
+    }
+}
+
+impl Splits {
+    pub const DEFAULT: Self = Self {
+        list_pct: 40,
+        diff_info_pct: 40,
+        details_height: 8,
+        files_pct: 30,
+        staging: PaneSizes::new(40, 8),
+        stashes: PaneSizes::new(40, 8),
+        // Name, date, author, upstream and merged need the width.
+        refs: PaneSizes::new(62, 8),
+        // The details list the steps of the undo: two rows more.
+        undo: PaneSizes::new(40, 10),
+    };
 }
 
 impl Default for Splits {
     fn default() -> Self {
-        Self {
-            list_pct: 40,
-            diff_info_pct: 40,
-            details_height: 8,
-            files_pct: 30,
-        }
+        Self::DEFAULT
     }
 }
 
@@ -48,6 +104,45 @@ impl Splits {
             diff_info_pct: self.diff_info_pct.clamp(15, 85),
             details_height: self.details_height.clamp(3, 20),
             files_pct: self.files_pct.clamp(15, 85),
+            staging: self.staging.clamped(),
+            stashes: self.stashes.clamped(),
+            refs: self.refs.clamped(),
+            undo: self.undo.clamped(),
+        }
+    }
+}
+
+/// `v` in each view that has panes beside its list: shown (true) or hidden.
+/// Every view keeps its own answer. (The commit list's is `show_details`.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidePanes {
+    /// Local branches: commits of the branch and their changes.
+    pub local: bool,
+    pub remote: bool,
+    pub tags: bool,
+    /// Undo list: the changes an entry is about.
+    pub undo: bool,
+}
+
+impl SidePanes {
+    /// The flag of one of the three lists of the branches screen.
+    pub fn of_refs(&mut self, group: crate::git::RefGroup) -> &mut bool {
+        match group {
+            crate::git::RefGroup::Local => &mut self.local,
+            crate::git::RefGroup::Remote => &mut self.remote,
+            crate::git::RefGroup::Tag => &mut self.tags,
+        }
+    }
+}
+
+impl Default for SidePanes {
+    fn default() -> Self {
+        Self {
+            local: true,
+            remote: true,
+            tags: true,
+            undo: true,
         }
     }
 }
@@ -131,10 +226,24 @@ pub struct RepoSettings {
     pub logs: Option<LogsSetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splits: Option<Splits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side_panes: Option<SidePanes>,
     /// Seconds between checks for changes made outside the app while the
     /// commit list is shown. 0 = never check. Default 2, at most 60.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watch_secs: Option<u64>,
+    /// Branch the Refs screen measures "merged" against (`main`,
+    /// `origin/develop`). Default: what the remote calls its main branch,
+    /// else `main`, else `master`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_branch: Option<String>,
+    /// Where the undo journal of branch changes lives: "disk" (default,
+    /// `u` works after a restart) or "session" (forgotten on quit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_journal: Option<String>,
+    /// How many undo entries are kept (1-200). Default 20.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_keep: Option<usize>,
 }
 
 impl RepoSettings {
@@ -155,7 +264,11 @@ impl RepoSettings {
         take!(debug);
         take!(logs);
         take!(splits);
+        take!(side_panes);
         take!(watch_secs);
+        take!(main_branch);
+        take!(undo_journal);
+        take!(undo_keep);
     }
 
     /// Debug screen minimum level, whichever form `debug:` was written in.
@@ -324,8 +437,20 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     if entry.splits == Some(defaults.splits.unwrap_or_default()) {
         entry.splits = None;
     }
+    if entry.side_panes == Some(defaults.side_panes.unwrap_or_default()) {
+        entry.side_panes = None;
+    }
     if entry.watch_secs == defaults.watch_secs {
         entry.watch_secs = None;
+    }
+    if entry.main_branch == defaults.main_branch {
+        entry.main_branch = None;
+    }
+    if entry.undo_journal == defaults.undo_journal {
+        entry.undo_journal = None;
+    }
+    if entry.undo_keep == defaults.undo_keep {
+        entry.undo_keep = None;
     }
     if debug_norm(entry.debug.as_ref()) == debug_norm(defaults.debug.as_ref()) {
         entry.debug = None;
@@ -668,12 +793,40 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
         diff_info_pct: 40,   // commit info height, % of diff column (15-85)
         details_height: 8,   // details footer height in rows (3-20)
         files_pct: 30,       // files column width, % of diff column (15-85)
+        // The four above are the commit list's. Every other view keeps
+        // its own sizes: list_pct = list width, % of screen (15-85);
+        // top_pct = upper pane beside the list, % of that column (15-85);
+        // details_height = rows of the bottom pane (3-20). A view uses
+        // the ones it has panes for; give all three when writing by hand.
+        staging: { list_pct: 40, top_pct: 40, details_height: 8 },
+        stashes: { list_pct: 40, top_pct: 40, details_height: 8 },
+        refs:    { list_pct: 62, top_pct: 40, details_height: 8 },   // branches and tags
+        undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
       },
+
+      // v in the views that have panes beside their list: shown (true) or
+      // hidden (false), each view on its own; saved automatically. The
+      // commit list's is `show_details` above. Default: all true.
+      side_panes: { local: true, remote: true, tags: true, undo: true },
 
       // Seconds between checks for changes made outside ghh (files edited,
       // commits, branch switch) while the commit list is shown. The check
       // runs in the background. 0 = never check. Default: 2, at most 60.
       watch_secs: 2,
+
+      // Branch the branches screen (B) measures "merged" against, e.g.
+      // "main" or "origin/develop". Default: the remote's main branch,
+      // else "main", else "master".
+      // main_branch: "main",
+
+      // Undo (u) of branch changes: "disk" keeps the journal in
+      // .git/ghh/undo.json, so u still works after a restart; "session"
+      // forgets it on quit. Default: "disk".
+      undo_journal: "disk",
+
+      // How many branch changes the undo list (view 0) keeps: 1-200.
+      // Default: 20. Older ones are dropped.
+      undo_keep: 20,
     },
   },
 }
@@ -1233,6 +1386,30 @@ mod tests {
         assert_eq!(short_name_of("plain"), "plain");
     }
 
+    /// `side_panes`: missing = all shown, a part given = the rest shown,
+    /// and the defaults are not written to the file.
+    #[test]
+    fn side_panes_default_to_shown() {
+        let all: RepoSettings = json5::from_str("{}").unwrap();
+        assert_eq!(all.side_panes.unwrap_or_default(), SidePanes::default());
+        assert!(SidePanes::default().local && SidePanes::default().undo);
+        let part: RepoSettings = json5::from_str("{ side_panes: { remote: false } }").unwrap();
+        let panes = part.side_panes.unwrap();
+        assert!(panes.local && !panes.remote && panes.tags && panes.undo);
+        let back: SidePanes = json5::from_str(&serde_json::to_string(&panes).unwrap()).unwrap();
+        assert_eq!(back, panes);
+        let entry = RepoSettings {
+            side_panes: Some(SidePanes::default()),
+            ..Default::default()
+        };
+        assert!(strip_inherited(entry, &RepoSettings::default()).side_panes.is_none());
+        let entry = RepoSettings {
+            side_panes: Some(panes),
+            ..Default::default()
+        };
+        assert_eq!(strip_inherited(entry, &RepoSettings::default()).side_panes, Some(panes));
+    }
+
     #[test]
     fn splits_clamp_keeps_panes_usable() {
         let wild = Splits {
@@ -1240,6 +1417,12 @@ mod tests {
             diff_info_pct: 99,
             details_height: 0,
             files_pct: 0,
+            refs: PaneSizes {
+                list_pct: 100,
+                top_pct: 0,
+                details_height: 99,
+            },
+            ..Splits::DEFAULT
         };
         assert_eq!(
             wild.clamped(),
@@ -1248,7 +1431,23 @@ mod tests {
                 diff_info_pct: 85,
                 details_height: 3,
                 files_pct: 15,
+                refs: PaneSizes {
+                    list_pct: 85,
+                    top_pct: 15,
+                    details_height: 20,
+                },
+                ..Splits::DEFAULT
             }
         );
+        // Each view has its own defaults, and a settings file written
+        // before the views had sizes still reads: they get those defaults.
+        assert_eq!((Splits::DEFAULT.refs.list_pct, Splits::DEFAULT.undo.details_height), (62, 10));
+        let old: Splits = json5::from_str("{ list_pct: 30 }").unwrap();
+        assert_eq!((old.list_pct, old.refs, old.undo), (30, Splits::DEFAULT.refs, Splits::DEFAULT.undo));
+        let own: Splits = json5::from_str("{ refs: { list_pct: 50, top_pct: 30, details_height: 5 } }").unwrap();
+        assert_eq!((own.refs.list_pct, own.refs.top_pct, own.refs.details_height), (50, 30, 5));
+        assert_eq!(own.stashes, Splits::DEFAULT.stashes);
+        let back: Splits = json5::from_str(&serde_json::to_string(&own).unwrap()).unwrap();
+        assert_eq!(back, own, "what is saved is what is read");
     }
 }

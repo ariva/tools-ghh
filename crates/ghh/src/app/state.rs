@@ -74,6 +74,15 @@ pub struct App {
     pub staging: Option<StagingState>,
     pub squash: Option<SquashState>,
     pub stash: Option<crate::app::features::stash::StashState>,
+    pub refs: Option<crate::app::features::refs::RefsState>,
+    /// The open choice popup (`Mode::RefChoice`).
+    pub ref_choice: Option<crate::app::features::ref_actions::RefChoice>,
+    /// Changes of refs made here, newest last; `U` takes the newest back.
+    pub undo: crate::app::features::undo::UndoJournal,
+    /// The open Undo view (`Mode::UndoList`).
+    pub undo_view: Option<crate::app::features::undo::UndoViewState>,
+    /// The network command running in the background, if any.
+    pub net_job: Option<crate::app::features::remote_actions::NetJob>,
     pub working_tree: crate::app::features::working_tree::WorkingTreeState,
     /// Background readings of the repository and the "changed outside" notice.
     pub repo_watch: crate::app::features::repo_watch::RepoWatchState,
@@ -95,6 +104,8 @@ pub struct App {
     pub show_commit_diff: bool,
     pub commit_list_focus: CommitListFocus,
     pub show_help: bool,
+    /// Page of key hints shown on the first screen row (narrow terminals).
+    pub(crate) hints_page: usize,
     /// First help line shown, when the text is longer than the popup.
     pub(crate) help_scroll: usize,
     pub context_menu: Option<ContextMenuState>,
@@ -126,6 +137,9 @@ pub struct App {
     pub settings: Settings,
     /// Live pane split preferences; mouse border drags mutate these.
     pub splits: Splits,
+    /// `v` of the branches, tags and undo views: each its own, kept
+    /// across view switches and saved on quit.
+    pub side_panes: crate::settings::SidePanes,
     /// Active border drag, if the user is resizing a pane.
     pub(crate) resize_drag: Option<ResizeTarget>,
     /// Minimum trace level shown on the debugger screen (settings `debug`).
@@ -151,6 +165,7 @@ impl App {
         };
         let show_commit_diff = settings.resolved.show_details.unwrap_or(false);
         let splits = settings.resolved.splits.unwrap_or_default().clamped();
+        let side_panes = settings.resolved.side_panes.unwrap_or_default();
         let trace_min_level = settings
             .resolved
             .debug_level()
@@ -158,6 +173,11 @@ impl App {
             .unwrap_or(TraceLevel::Info);
         let debug_show_events = settings.resolved.debug_events().unwrap_or(true);
         tracing::info!("opening repository {}", repo_path.display());
+        let undo = crate::app::features::undo::UndoJournal::load(
+            &repo_path,
+            settings.resolved.undo_journal.as_deref() != Some("session"),
+            settings.resolved.undo_keep,
+        );
         let mut app = Self {
             repo_path,
             commits: Vec::new(),
@@ -186,6 +206,11 @@ impl App {
             squash: None,
             move_state: None,
             stash: None,
+            refs: None,
+            ref_choice: None,
+            undo,
+            undo_view: None,
+            net_job: None,
             working_tree: Default::default(),
             repo_watch: crate::app::features::repo_watch::RepoWatchState::new(
                 settings.resolved.watch_secs,
@@ -204,6 +229,7 @@ impl App {
             show_commit_diff,
             commit_list_focus: CommitListFocus::List,
             show_help: false,
+            hints_page: 0,
             help_scroll: 0,
             context_menu: None,
             text_selection: None,
@@ -227,6 +253,7 @@ impl App {
             event_bus: EventBus::new(500),
             settings,
             splits,
+            side_panes,
             resize_drag: None,
             trace_min_level,
             debug_show_events,
@@ -278,8 +305,12 @@ impl App {
                 },
             )),
             logs: self.settings.resolved.logs.clone(),
+            main_branch: self.settings.resolved.main_branch.clone(),
+            undo_journal: self.settings.resolved.undo_journal.clone(),
+            undo_keep: self.settings.resolved.undo_keep,
             watch_secs: self.settings.resolved.watch_secs,
             splits: Some(self.splits),
+            side_panes: Some(self.side_panes),
         });
     }
 
@@ -355,6 +386,10 @@ impl App {
             | Mode::Confirm(ConfirmAction::StashPop { .. } | ConfirmAction::StashDrop { .. }, _) => {
                 ScreenId::Stash
             }
+            Mode::Refs | Mode::RefChoice | Mode::Confirm(ConfirmAction::RefOp { .. }, _) => {
+                ScreenId::Refs
+            }
+            Mode::UndoList => ScreenId::Undo,
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,
             Mode::Squash => ScreenId::SquashPicker,
             Mode::Move

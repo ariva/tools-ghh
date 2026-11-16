@@ -1,0 +1,1068 @@
+//! The numbered views: `1` commit list, `2` local branches, `3` remote
+//! branches, `4` tags, `5` staging, `6` stashes, `0` undo list. A digit pressed in any of
+//! them goes straight to another, leaving the current one the way its
+//! `Esc` does.
+
+use crate::app::App;
+use crate::app::models::Mode;
+use crate::git::RefGroup;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// Label of each view, in strip order: `VIEWS[0]` is view 1, key `1`. The
+/// last one, Undo, is view 7 inside and key `0` on the keyboard.
+pub const VIEWS: [&str; 7] = [
+    "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo",
+];
+
+/// Keys of the views, in strip order.
+pub const VIEW_KEYS: [char; 7] = ['1', '2', '3', '4', '5', '6', '0'];
+
+/// The view (1-7) a digit key goes to.
+pub fn view_of_key(key: char) -> Option<usize> {
+    VIEW_KEYS.iter().position(|k| *k == key).map(|i| i + 1)
+}
+
+/// What a click on the first screen row hits.
+enum TitleHit {
+    View(usize),
+    PreviousHints,
+    NextHints,
+}
+
+impl App {
+    /// The view the screen is drawn for (1-7), also while a popup of that
+    /// view is open on top of it.
+    pub fn base_view(&self) -> usize {
+        if self.staging.is_some() {
+            5
+        } else if self.stash.is_some() {
+            6
+        } else if self.undo_view.is_some() {
+            7
+        } else {
+            match self.refs.as_ref().map(|refs| refs.group) {
+                Some(RefGroup::Local) => 2,
+                Some(RefGroup::Remote) => 3,
+                Some(RefGroup::Tag) => 4,
+                None => 1,
+            }
+        }
+    }
+
+    /// Keys of the commit list, most used first.
+    fn commit_list_hints(&self) -> Vec<String> {
+        vec![
+            "h/?: help".into(),
+            "/: search".into(),
+            "v: diff".into(),
+            "e: edit".into(),
+            "C: squash".into(),
+            "E: move".into(),
+            "r: reload".into(),
+            "f: fetch".into(),
+            "-: previous branch".into(),
+            "U: undo".into(),
+            format!("l: view {}", self.commit_list_view.label()),
+            format!("o: order {}", self.commit_sort.label()),
+            ".: menu".into(),
+            "q: quit".into(),
+        ]
+    }
+
+    /// Key hints of a view, most used first: on a narrow terminal the
+    /// first page is what is seen without paging.
+    fn view_hints(&self, view: usize) -> Vec<String> {
+        let items: Vec<String> = match view {
+            // Inside a merge the way out comes first: nothing else on the
+            // screen says how to get back to the whole list.
+            1 if !self.drill_stack.is_empty() => {
+                let mut items = vec!["Esc/Backspace: back to all commits".to_string()];
+                items.extend(self.commit_list_hints());
+                items
+            }
+            1 => self.commit_list_hints(),
+            2..=4 => {
+                // Only the keys that act on the list on screen: a remote
+                // branch is not renamed, deleted locally or pushed, and
+                // only a local branch has an upstream.
+                let (local, tags) = (view == 2, view == 4);
+                [
+                    ("h/?: help", true),
+                    ("Enter: switch", true),
+                    ("-: previous", true),
+                    ("/: filter", true),
+                    ("n: branch", true),
+                    ("t: tag", true),
+                    ("R: rename", local || tags),
+                    ("d: delete", local || tags),
+                    ("U: undo", true),
+                    ("f: fetch", true),
+                    ("w: push", local || tags),
+                    ("X: delete on remote", true),
+                    ("^: upstream", local),
+                    ("o: sort", true),
+                    ("v: commits", true),
+                    ("Tab: list / commits / changes", true),
+                    ("y: copy name", true),
+                    ("r: reload", true),
+                    ("Esc: back", true),
+                ]
+                .into_iter()
+                .filter(|(_, acts)| *acts)
+                .map(|(hint, _)| hint.to_string())
+                .collect()
+            }
+            5 => [
+                "h/?: help",
+                "Space: toggle",
+                "Enter: commit",
+                "a: stage all",
+                "A: unstage all",
+                "Tab: file list / diff",
+                "-: previous branch",
+                "r: reload",
+                "Esc: back",
+            ]
+            .map(String::from)
+            .to_vec(),
+            7 => [
+                "h/?: help",
+                "Enter: undo the selected change",
+                "U: undo the newest",
+                "d: forget",
+                "v: changes",
+                "Tab: list / changes",
+                "-: previous branch",
+                "r: check again",
+                "Esc: back",
+            ]
+            .map(String::from)
+            .to_vec(),
+            _ => [
+                "h/?: help",
+                "a: apply",
+                "p: pop",
+                "d: drop",
+                "Tab: list / changes",
+                "PgUp/PgDn: scroll changes",
+                "-: previous branch",
+                "r: reload",
+                "Esc: back",
+            ]
+            .map(String::from)
+            .to_vec(),
+        };
+        items
+    }
+
+    /// The first screen row for a terminal `width` columns wide.
+    pub(crate) fn title_layout(&self, width: u16) -> crate::app::layout::TitleLayout {
+        let view = self.base_view();
+        crate::app::layout::title_layout(view, &self.view_hints(view), width, self.hints_page)
+    }
+
+    /// `>` / `<`, or a click on `…›` / `‹…`: the next or previous page of
+    /// key hints, when the terminal is too narrow for all of them.
+    pub(crate) fn page_hints(&mut self, forward: bool) {
+        let width = Self::screen_area().map_or(u16::MAX, |area| area.width);
+        self.page_hints_in(width, forward);
+    }
+
+    pub(crate) fn page_hints_in(&mut self, width: u16, forward: bool) {
+        let layout = self.title_layout(width);
+        self.hints_page = if forward {
+            (layout.page + 1).min(layout.pages - 1)
+        } else {
+            layout.page.saturating_sub(1)
+        };
+    }
+
+    /// A left click on the first screen row: a view, or a hints pager.
+    /// Returns whether the click was on one of them.
+    pub(crate) fn click_title(&mut self, column: u16, width: u16) -> bool {
+        let layout = self.title_layout(width);
+        let within = |zone: Option<(u16, u16)>| zone.is_some_and(|(a, b)| (a..b).contains(&column));
+        let hit = if within(layout.prev) {
+            TitleHit::PreviousHints
+        } else if within(layout.next) {
+            TitleHit::NextHints
+        } else if let Some(index) = layout
+            .strip
+            .iter()
+            .position(|(_, start, end)| (*start..*end).contains(&column))
+        {
+            TitleHit::View(index + 1)
+        } else {
+            return false;
+        };
+        match hit {
+            TitleHit::View(view) => self.switch_view_to(view),
+            TitleHit::PreviousHints => self.page_hints_in(width, false),
+            TitleHit::NextHints => self.page_hints_in(width, true),
+        }
+        true
+    }
+
+    /// Number of the view on screen (1-7); `None` in a mode that is not
+    /// one of them (a popup, an editor, squash, move).
+    pub fn current_view(&self) -> Option<usize> {
+        match self.mode() {
+            Mode::Normal => Some(1),
+            Mode::Refs => self.refs.as_ref().map(|refs| match refs.group {
+                RefGroup::Local => 2,
+                RefGroup::Remote => 3,
+                RefGroup::Tag => 4,
+            }),
+            Mode::Staging => Some(5),
+            Mode::Stash => Some(6),
+            Mode::UndoList => Some(7),
+            _ => None,
+        }
+    }
+
+    /// The keys that mean the same in every numbered view. Each view hands
+    /// its key here first and goes on to its own keys only on `false`, so a
+    /// key added here works in all of them. Not called where keys are text
+    /// (a filter being typed) or in a sub-mode (squash, move, a popup).
+    pub(crate) fn handle_view_key(&mut self, key: KeyEvent) -> bool {
+        // Ctrl / Alt chords belong to the view (Ctrl+U, Ctrl+F: scrolling).
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return false;
+        }
+        match key.code {
+            KeyCode::Char(digit) if view_of_key(digit).is_some() => self.switch_view(digit),
+            KeyCode::Char(letter @ ('B' | 'T' | 's' | 'S' | 'u')) => {
+                self.switch_view_by_letter(letter)
+            }
+            KeyCode::Right => self.step_view(true),
+            KeyCode::Left => self.step_view(false),
+            KeyCode::Char('>') => self.page_hints(true),
+            KeyCode::Char('<') => self.page_hints(false),
+            KeyCode::Char('U') => self.request_undo(),
+            KeyCode::Char('f') => self.fetch_remotes(),
+            KeyCode::Char('-') => self.switch_to_previous_branch(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The letter shortcuts of the views, the same from every one of them:
+    /// `B` local branches, `T` tags, `s` staging, `S` stashes, `u` undo.
+    pub(crate) fn switch_view_by_letter(&mut self, letter: char) {
+        let (target, name) = match letter {
+            'B' => (2, "commit_list.action.enter_refs"),
+            'T' => (4, "commit_list.action.enter_refs"),
+            's' => (5, "commit_list.action.enter_staging"),
+            'S' => (6, "commit_list.action.enter_stash"),
+            'u' => (7, "commit_list.action.enter_undo"),
+            _ => return,
+        };
+        if matches!(self.mode(), Mode::Normal) {
+            self.mark_perf_action(name);
+        }
+        self.switch_view_to(target);
+    }
+
+    /// `→` / `←`: the next or the previous view, around both ends.
+    pub(crate) fn step_view(&mut self, forward: bool) {
+        let Some(current) = self.current_view() else {
+            return;
+        };
+        let count = VIEWS.len();
+        let target = if forward {
+            current % count + 1
+        } else {
+            (current + count - 2) % count + 1
+        };
+        self.switch_view_to(target);
+    }
+
+    /// A digit key in one of the views. Callers hand it over only where a
+    /// digit is a key, not text.
+    pub(crate) fn switch_view(&mut self, digit: char) {
+        if let Some(target) = view_of_key(digit) {
+            self.switch_view_to(target);
+        }
+    }
+
+    /// Go to view `target` (1-7): by digit, arrow or a click on the strip.
+    pub(crate) fn switch_view_to(&mut self, target: usize) {
+        let Some(current) = self.current_view() else {
+            return;
+        };
+        if target == current || !(1..=VIEWS.len()).contains(&target) {
+            return;
+        }
+        let group = match target {
+            2 => Some(RefGroup::Local),
+            3 => Some(RefGroup::Remote),
+            4 => Some(RefGroup::Tag),
+            _ => None,
+        };
+        // Another view, another set of hints: back to their first page.
+        self.hints_page = 0;
+        // Between the three lists of the Refs screen nothing is left.
+        if let (Some(group), Some(refs)) = (group, self.refs.as_mut()) {
+            refs.set_group(group);
+            self.sync_refs_side();
+            return;
+        }
+        // Checked before leaving: a refusal keeps the view that is open.
+        if target == 5 && self.full_history_required("opening staging") {
+            return;
+        }
+        match self.mode() {
+            Mode::Refs => {
+                self.refs = None;
+                self.nav.pop();
+            }
+            Mode::Staging => {
+                self.staging = None;
+                self.nav.pop();
+                self.refresh_working_tree();
+            }
+            Mode::Stash => {
+                self.stash = None;
+                self.nav.pop();
+                self.refresh_working_tree();
+            }
+            Mode::UndoList => {
+                self.undo_view = None;
+                self.nav.pop();
+            }
+            _ => {}
+        }
+        self.status_message = None;
+        match (target, group) {
+            (_, Some(group)) => self.enter_refs(group),
+            (5, _) => self.enter_staging(),
+            (6, _) => self.enter_stash(),
+            (7, _) => self.enter_undo_view(),
+            _ => {} // 1: the commit list is what is left
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::refs::testing::{repo, run};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn press(app: &mut App, c: char) {
+        app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    /// The Undo view is on `0`; `7`, its old key, does nothing.
+    #[test]
+    fn zero_is_the_undo_view_and_seven_is_no_key() {
+        let (mut app, dir) = app("views-zero");
+        for from in ['1', '2', '5', '6'] {
+            press(&mut app, from);
+            press(&mut app, '7');
+            assert_eq!(app.current_view(), view_of_key(from), "7 in view {from}");
+            press(&mut app, '0');
+            assert_eq!(app.current_view(), Some(7), "0 in view {from}");
+        }
+        let wide = app.title_layout(200);
+        assert_eq!(wide.strip.last().map(|(label, ..)| label.as_str()), Some("0 Undo"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Every view from every other one, by its number.
+    #[test]
+    fn digits_switch_between_all_views() {
+        let dir = repo("views");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        assert_eq!(app.current_view(), Some(1));
+        for from in VIEW_KEYS {
+            for to in VIEW_KEYS {
+                press(&mut app, from);
+                assert_eq!(app.current_view(), view_of_key(from));
+                press(&mut app, to);
+                assert_eq!(
+                    app.current_view(),
+                    view_of_key(to),
+                    "{from} -> {to}"
+                );
+                // One screen on top of the list at most; nothing piles up.
+                assert!(app.nav.depth() <= 2, "{from} -> {to}");
+                let open = [
+                    app.refs.is_some(),
+                    app.staging.is_some(),
+                    app.stash.is_some(),
+                ];
+                assert!(
+                    open.iter().filter(|open| **open).count() <= 1,
+                    "the view left is closed ({from} -> {to})"
+                );
+            }
+        }
+        press(&mut app, '1');
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(app.refs.is_none() && app.staging.is_none() && app.stash.is_none());
+        assert!(app.undo_view.is_none());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn arrow(app: &mut App, code: KeyCode) {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Arrows walk all six views and wrap at both ends; Space still
+    /// collapses in the commit list, the arrows no longer do.
+    #[test]
+    fn arrows_walk_the_views_around_both_ends() {
+        let dir = repo("views-arrows");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            seen.push(app.current_view().unwrap());
+            arrow(&mut app, KeyCode::Right);
+        }
+        assert_eq!(
+            seen,
+            [1, 2, 3, 4, 5, 6, 7, 1],
+            "right, wrapping to the list"
+        );
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(1));
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(7), "left from the list wraps");
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(6));
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(5));
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(4));
+
+        // Under a popup the arrows belong to the popup.
+        arrow(&mut app, KeyCode::Char('t'));
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        arrow(&mut app, KeyCode::Right);
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        arrow(&mut app, KeyCode::Esc);
+
+        // Staging while history loads: refused, the view stays.
+        app.history_loading = true;
+        arrow(&mut app, KeyCode::Right);
+        assert_eq!(app.current_view(), Some(4));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn app(name: &str) -> (App, std::path::PathBuf) {
+        let dir = repo(name);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        (app, dir)
+    }
+
+    /// The row of text a title layout draws.
+    fn drawn(app: &App, width: u16) -> String {
+        let line = crate::ui::helpers::view_title(&app.title_layout(width), app.base_view());
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    /// What is drawn sits exactly where the layout says a click hits.
+    #[test]
+    fn title_is_drawn_on_its_click_zones() {
+        let (mut app, dir) = app("views-zones");
+        for width in [240u16, 160, 120, 99, 80, 60] {
+            for page in 0..6 {
+                app.hints_page = page;
+                let layout = app.title_layout(width);
+                let text: Vec<char> = drawn(&app, width).chars().collect();
+                let at = |start: u16, len: usize| -> String {
+                    text.iter().skip(usize::from(start)).take(len).collect()
+                };
+                for (label, start, end) in &layout.strip {
+                    assert_eq!(&at(*start, label.chars().count()), label, "width {width}");
+                    assert_eq!(usize::from(end - start), label.chars().count());
+                }
+                for (hint, start) in &layout.hints {
+                    assert_eq!(&at(*start, hint.chars().count()), hint, "width {width}");
+                }
+                let (prev_mark, next_mark) = crate::app::layout::pager_marks();
+                if let Some((start, _)) = layout.prev {
+                    assert_eq!(at(start, 2), prev_mark);
+                }
+                if let Some((start, _)) = layout.next {
+                    assert_eq!(at(start, 2), next_mark);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Hints are whole items; what does not fit is on a later page, and
+    /// paging forward shows every hint exactly once at any width.
+    #[test]
+    fn hints_page_instead_of_being_cut() {
+        let (mut app, dir) = app("views-pages");
+        let all = app.view_hints(1);
+        assert_eq!(all[0], "h/?: help", "help first: always on page one");
+
+        // Wide enough: one page, no pagers, full strip.
+        let wide = app.title_layout(260);
+        assert_eq!((wide.pages, wide.prev, wide.next), (1, None, None));
+        assert_eq!(wide.hints.len(), all.len());
+        assert_eq!(wide.strip[1].0, "2 Local");
+
+        for width in [160u16, 120, 99, 80, 60] {
+            app.hints_page = 0;
+            let mut seen = Vec::new();
+            loop {
+                let layout = app.title_layout(width);
+                assert!(!layout.hints.is_empty(), "a page is never empty");
+                let end = match layout.next {
+                    Some((_, end)) => end,
+                    None => layout
+                        .hints
+                        .last()
+                        .map_or(0, |(hint, start)| start + hint.chars().count() as u16),
+                };
+                // One hint wider than the room is the only thing allowed over.
+                assert!(
+                    end <= width || layout.hints.len() == 1,
+                    "width {width}, page {}: ends at {end}",
+                    layout.page
+                );
+                assert_eq!(layout.prev.is_some(), layout.page > 0);
+                assert_eq!(layout.next.is_some(), layout.page + 1 < layout.pages);
+                seen.extend(layout.hints.iter().map(|(hint, _)| hint.clone()));
+                if layout.next.is_none() {
+                    break;
+                }
+                app.page_hints_in(width, true);
+            }
+            assert_eq!(seen, all, "width {width}: every hint, once, in order");
+            assert!(app.hints_page > 0, "width {width} needs paging");
+            // Past the last page stays on the last; back ends on the first.
+            let last = app.hints_page;
+            app.page_hints_in(width, true);
+            assert_eq!(app.hints_page, last);
+            for _ in 0..last {
+                app.page_hints_in(width, false);
+            }
+            assert_eq!(app.hints_page, 0);
+            app.page_hints_in(width, false);
+            assert_eq!(app.hints_page, 0);
+        }
+
+        // Narrow: all six views stay, only the current one is named.
+        let narrow = app.title_layout(80);
+        let labels: Vec<&str> = narrow
+            .strip
+            .iter()
+            .map(|(label, ..)| label.as_str())
+            .collect();
+        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "0"]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The first line names only keys that act on the list on screen.
+    #[test]
+    fn branch_hints_follow_the_list_on_screen() {
+        let (app, dir) = app("views-ref-hints");
+        let has = |view: usize, hint: &str| app.view_hints(view).iter().any(|item| item == hint);
+        for (hint, local, remote, tags) in [
+            ("w: push", true, false, true),
+            ("R: rename", true, false, true),
+            ("d: delete", true, false, true),
+            ("^: upstream", true, false, false),
+            ("f: fetch", true, true, true),
+            ("X: delete on remote", true, true, true),
+            ("Enter: switch", true, true, true),
+        ] {
+            assert_eq!(
+                (has(2, hint), has(3, hint), has(4, hint)),
+                (local, remote, tags),
+                "{hint}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A click on a view goes there, a click on a pager pages the hints,
+    /// a click beside them or under a popup does nothing; a new view
+    /// starts on its first page of hints.
+    #[test]
+    fn clicking_the_title_switches_views_and_pages_hints() {
+        let (mut app, dir) = app("views-click");
+        for width in [240u16, 80] {
+            for view in [3, 6, 2, 7, 5, 4, 1] {
+                let start = app.title_layout(width).strip[view - 1].1;
+                assert!(app.click_title(start, width));
+                assert_eq!(app.base_view(), view, "first column, width {width}");
+                // Now it is the current view: its item may be wider.
+                let end = app.title_layout(width).strip[view - 1].2;
+                assert!(app.click_title(end - 1, width));
+                assert_eq!(app.base_view(), view, "last column, width {width}");
+            }
+        }
+        // The divider and a hint are not buttons.
+        let layout = app.title_layout(120);
+        assert!(!app.click_title(layout.divider, 120));
+        assert!(!app.click_title(layout.hints[0].1, 120));
+        assert_eq!(app.base_view(), 1);
+
+        // Pagers.
+        let next = layout.next.expect("120 columns need paging");
+        assert!(app.click_title(next.0, 120));
+        assert_eq!(app.hints_page, 1);
+        let prev = app.title_layout(120).prev.expect("page 2 has a way back");
+        assert!(app.click_title(prev.0, 120));
+        assert_eq!(app.hints_page, 0);
+
+        // Another view starts on its first page.
+        app.page_hints_in(120, true);
+        assert_eq!(app.hints_page, 1);
+        press(&mut app, '5');
+        assert_eq!(app.hints_page, 0);
+
+        // Through the mouse router: row 0 only, never under a popup.
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let click = |app: &mut App, column: u16, row: u16| {
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        // The router lays the row out for the terminal it finds (crossterm
+        // may report one even in a test run); use the same width here.
+        let width = App::screen_area().map_or(u16::MAX, |area| area.width);
+        let full = app.title_layout(width);
+        click(&mut app, full.strip[3].1, 1);
+        assert_eq!(app.base_view(), 5, "one row lower is not the title");
+        click(&mut app, full.strip[3].1, 0);
+        assert_eq!(app.base_view(), 4);
+        arrow(&mut app, KeyCode::Char('t'));
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        click(&mut app, full.strip[0].1, 0);
+        assert!(
+            matches!(app.mode(), Mode::RefChoice),
+            "ignored under a popup"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `-` goes back to the previous branch from every view, and the view
+    /// stays; Ctrl chords are left to the view.
+    #[test]
+    fn minus_switches_to_the_previous_branch_from_every_view() {
+        let (mut app, dir) = app("views-minus");
+        let branch = |dir: &std::path::Path| crate::git::current_branch(dir);
+        let mut expected = ["topic", "main"].into_iter().cycle();
+        for view in VIEW_KEYS {
+            press(&mut app, '1');
+            press(&mut app, view);
+            press(&mut app, '-');
+            assert_eq!(branch(&dir).as_deref(), expected.next(), "- in view {view}");
+            assert_eq!(app.current_view(), view_of_key(view), "view {view} stays");
+            // The history is read again after a switch; staging waits for it.
+            app.initial_history_loader_rx = None;
+            app.history_loading = false;
+        }
+        // Ctrl+U is not `U`: no undo question.
+        press(&mut app, '1');
+        assert!(!app.handle_view_key(KeyEvent::new(
+            KeyCode::Char('U'),
+            KeyModifiers::CONTROL
+        )));
+        // While the branches filter is typed, `-` is a letter.
+        press(&mut app, '2');
+        press(&mut app, '/');
+        let before = branch(&dir);
+        press(&mut app, '-');
+        assert_eq!(app.refs.as_ref().unwrap().filter, "-");
+        assert_eq!(branch(&dir), before);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `B`, `T`, `s`, `S` go to their view from every view.
+    #[test]
+    fn letter_shortcuts_work_from_every_view() {
+        let (mut app, dir) = app("views-letters");
+        for from in VIEW_KEYS {
+            for (letter, view) in [('B', 2), ('T', 4), ('s', 5), ('S', 6), ('u', 7)] {
+                press(&mut app, '1');
+                press(&mut app, from);
+                assert_eq!(app.current_view(), view_of_key(from));
+                press(&mut app, letter);
+                assert_eq!(app.current_view(), Some(view), "{letter} from view {from}");
+                assert!(app.nav.depth() <= 2);
+            }
+        }
+        // In the branches filter they are letters.
+        press(&mut app, '2');
+        press(&mut app, '/');
+        for letter in ['s', 'S', 'B', 'T'] {
+            press(&mut app, letter);
+        }
+        assert_eq!(app.current_view(), Some(2));
+        assert_eq!(app.refs.as_ref().unwrap().filter, "sSBT");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `U` asks to undo the newest change from every view; in staging `A`
+    /// unstages all now that `u` is the Undo view.
+    #[test]
+    fn capital_u_undoes_from_every_view_and_capital_a_unstages() {
+        use crate::app::features::undo::UndoAction;
+        use crate::app::models::ConfirmAction;
+        let (mut app, dir) = app("views-undo-key");
+        crate::git::create_branch(&dir, "fresh", "main").unwrap();
+        app.undo.record(
+            &dir,
+            UndoAction::BranchCreated {
+                name: "fresh".into(),
+                hash: crate::git::ref_hash(&dir, "refs/heads/fresh").unwrap(),
+            },
+        );
+        for view in VIEW_KEYS {
+            press(&mut app, '1');
+            press(&mut app, view);
+            press(&mut app, 'U');
+            assert!(
+                matches!(app.mode(), Mode::Confirm(ConfirmAction::RefOp { .. }, true)),
+                "U asks in view {view}"
+            );
+            press(&mut app, 'n'); // No
+            assert_eq!(app.current_view(), view_of_key(view));
+        }
+
+        // Staging: a stages all, A unstages all, u leaves for the Undo view.
+        std::fs::write(dir.join("b.txt"), "edited\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x\n").unwrap();
+        press(&mut app, '5');
+        let staged = |app: &App| {
+            let staging = app.staging.as_ref().unwrap();
+            staging
+                .files
+                .iter()
+                .filter(|file| file.stage_state == crate::git::StageState::Staged)
+                .count()
+        };
+        // The list is read in the background after each of them.
+        press(&mut app, 'a');
+        app.finish_staging_reading();
+        assert_eq!(staged(&app), 2);
+        press(&mut app, 'A');
+        app.finish_staging_reading();
+        assert_eq!(staged(&app), 0);
+        press(&mut app, 'a');
+        app.finish_staging_reading();
+        press(&mut app, 'u');
+        assert_eq!(
+            app.current_view(),
+            Some(7),
+            "u is the Undo view, not unstage"
+        );
+        press(&mut app, '5');
+        app.finish_staging_reading();
+        assert_eq!(staged(&app), 2, "nothing was unstaged by u");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn mouse(app: &mut App, kind: crossterm::event::MouseEventKind, column: u16, row: u16) {
+        app.handle_mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    /// Press on a border, drag, release.
+    fn drag(app: &mut App, from: (u16, u16), to: (u16, u16)) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        mouse(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        mouse(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        mouse(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+    }
+
+    /// Every border of every view can be dragged, and each view keeps the
+    /// sizes it was given: none of them moves another view's panes.
+    #[test]
+    fn every_view_resizes_its_own_panes() {
+        use crate::settings::Splits;
+        use ratatui::layout::Rect;
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("views-resize");
+        assert_eq!(app.splits, Splits::DEFAULT);
+
+        // Stashes: list | changes, and the details under them.
+        press(&mut app, '6');
+        let (list, diff, details) = app.stash_regions().unwrap();
+        drag(&mut app, (diff.x, list.y + 2), (100, list.y + 2));
+        drag(&mut app, (5, details.y), (5, details.y - 3));
+        let (list, _, details_now) = app.stash_regions().unwrap();
+        assert_eq!((app.splits.stashes.list_pct, list.width), (62, 99));
+        assert_eq!(details_now.height, details.height + 3);
+
+        // Undo: the same two borders, its own numbers.
+        press(&mut app, '0');
+        let (list, changes, details) = app.undo_regions().unwrap();
+        assert_eq!(details.height, 10, "its default, not the stashes' new size");
+        drag(&mut app, (changes.x - 1, list.y + 1), (40, list.y + 1));
+        drag(&mut app, (5, details.y), (5, details.y + 4));
+        assert_eq!((app.splits.undo.list_pct, app.splits.undo.details_height), (25, 6));
+
+        // Branches and tags: list | commits, commits / changes, details.
+        press(&mut app, '2');
+        let (list, commits, changes, details) = app.refs_regions().unwrap();
+        assert_eq!(list.width, 99, "62 % by default");
+        drag(&mut app, (commits.x, list.y + 2), (80, list.y + 2));
+        let (_, commits, changes_before, _) = app.refs_regions().unwrap();
+        assert_eq!((app.splits.refs.list_pct, changes.y), (50, changes_before.y));
+        drag(&mut app, (commits.x + 4, changes_before.y), (commits.x + 4, 20));
+        let (_, _, changes_now, _) = app.refs_regions().unwrap();
+        assert!(changes_now.y.abs_diff(20) <= 1, "{changes_now:?}");
+        drag(&mut app, (5, details.y), (5, details.y - 2));
+        assert_eq!(app.splits.refs.details_height, 10);
+        // The same sizes in the three lists of that screen.
+        press(&mut app, '4');
+        assert_eq!(app.refs_regions().unwrap().0.width, 80);
+
+        // Staging: list | diff.
+        press(&mut app, '5');
+        let (list, diff, _) = app.staging_regions().unwrap();
+        drag(&mut app, (diff.x, list.y + 1), (48, list.y + 1));
+        assert_eq!(app.splits.staging.list_pct, 30);
+
+        // The commit list is as it was, and so is what the others have of it.
+        let d = Splits::DEFAULT;
+        assert_eq!(
+            (app.splits.list_pct, app.splits.details_height, app.splits.diff_info_pct),
+            (d.list_pct, d.details_height, d.diff_info_pct)
+        );
+        assert_eq!(app.splits.stashes.list_pct, 62);
+        // A drag past the end stops at the limits.
+        press(&mut app, '6');
+        let (list, diff, _) = app.stash_regions().unwrap();
+        drag(&mut app, (diff.x, list.y + 2), (159, list.y + 2));
+        assert_eq!(app.splits.stashes.list_pct, 85);
+        // A press that is on no border starts nothing.
+        mouse(
+            &mut app,
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            20,
+            list.y + 3,
+        );
+        assert!(app.resize_drag.is_none());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `v` is each view's own: hiding the panes of one list hides them in
+    /// no other, and the answer is still there after going elsewhere.
+    #[test]
+    fn each_view_keeps_its_own_v() {
+        use ratatui::layout::Rect;
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("views-v");
+        let refs_side = |app: &App| app.refs_regions().unwrap().1.width > 0;
+        let undo_side = |app: &App| app.undo_regions().unwrap().1.width > 0;
+
+        press(&mut app, '2');
+        assert!(refs_side(&app), "shown by default");
+        press(&mut app, 'v');
+        assert!(!refs_side(&app));
+        // Remote and tags are not touched by it.
+        press(&mut app, '3');
+        assert!(refs_side(&app), "remote has its own");
+        press(&mut app, '4');
+        assert!(refs_side(&app), "tags too");
+        press(&mut app, 'v');
+        press(&mut app, '2');
+        assert!(!refs_side(&app), "local is still hidden");
+        // Through every other view and back, by every way in.
+        for away in ['1', '5', '6', '0'] {
+            press(&mut app, away);
+            press(&mut app, '2');
+            assert!(!refs_side(&app), "local after view {away}");
+            press(&mut app, away);
+            press(&mut app, '3');
+            assert!(refs_side(&app), "remote after view {away}");
+        }
+        press(&mut app, '1');
+        press(&mut app, 'B');
+        assert!(!refs_side(&app), "B opens local as it was left");
+        press(&mut app, '1');
+        press(&mut app, 'T');
+        assert!(!refs_side(&app), "T opens tags as they were left");
+        app.process_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert!(refs_side(&app), "remote, by the arrow");
+
+        // Undo has its own as well, kept the same way.
+        press(&mut app, '0');
+        assert!(undo_side(&app));
+        press(&mut app, 'v');
+        press(&mut app, '1');
+        press(&mut app, 'u');
+        assert!(!undo_side(&app));
+        press(&mut app, '3');
+        assert!(refs_side(&app));
+
+        // A narrow terminal shows no side panes and changes no answer.
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 90, 40))));
+        assert!(!refs_side(&app));
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        assert!(refs_side(&app));
+        // What is saved on quit.
+        assert_eq!(
+            app.side_panes,
+            crate::settings::SidePanes {
+                local: false,
+                remote: true,
+                tags: false,
+                undo: false,
+            }
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// One rule: PgUp / PgDn (and p / P, g / G) drive the pane that has
+    /// the focus — the list first, the pane beside it after Tab.
+    #[test]
+    fn paging_keys_drive_the_focused_pane_in_every_view() {
+        use crate::app::features::undo::UndoAction;
+        use ratatui::layout::Rect;
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("views-paging");
+        let key = |app: &mut App, code| {
+            app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+
+        // Branches: the list; then the commits; then the changes.
+        press(&mut app, '2');
+        let refs = app.refs.as_mut().unwrap();
+        refs.select_by(isize::MIN);
+        let rows = refs.rows.len();
+        assert!(rows >= 3);
+        key(&mut app, KeyCode::PageDown);
+        let refs = app.refs.as_mut().unwrap();
+        assert_eq!(refs.list_state.selected(), Some(rows - 1), "the list paged");
+        assert_eq!((refs.side.selected, refs.side.changes_scroll), (0, 0));
+        key(&mut app, KeyCode::PageUp);
+        assert_eq!(app.refs.as_ref().unwrap().list_state.selected(), Some(0));
+        let refs = app.refs.as_mut().unwrap();
+        refs.preview = (0..30)
+            .map(|n| crate::git::RefLogLine {
+                short_hash: format!("{n:07}"),
+                date: String::new(),
+                author: String::new(),
+                subject: String::new(),
+                only_here: false,
+            })
+            .collect();
+        refs.side.changes = (0..200).map(|n| n.to_string()).collect();
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::PageDown);
+        let refs = app.refs.as_ref().unwrap();
+        assert!(refs.side.selected > 1 && refs.list_state.selected() == Some(0));
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::PageDown);
+        let refs = app.refs.as_ref().unwrap();
+        assert!(refs.side.changes_scroll > 1);
+        key(&mut app, KeyCode::Home);
+        assert_eq!(app.refs.as_ref().unwrap().side.changes_scroll, 0);
+
+        // Undo: the list, then the changes.
+        for name in ["one", "two", "three"] {
+            app.undo.record(
+                &dir,
+                UndoAction::BranchRenamed {
+                    old: name.into(),
+                    new: format!("{name}-2"),
+                },
+            );
+        }
+        press(&mut app, '0');
+        key(&mut app, KeyCode::PageDown);
+        let view = app.undo_view.as_mut().unwrap();
+        assert_eq!((view.list_state.selected(), view.changes_scroll), (Some(2), 0));
+        view.changes = (0..200).map(|n| n.to_string()).collect();
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::PageDown);
+        let view = app.undo_view.as_ref().unwrap();
+        assert!(view.changes_scroll > 1 && view.list_state.selected() == Some(2));
+        key(&mut app, KeyCode::PageUp);
+        assert_eq!(app.undo_view.as_ref().unwrap().changes_scroll, 0);
+
+        // Stashes: the list, then the changes.
+        for n in 0..3 {
+            std::fs::write(dir.join("b.txt"), format!("stashed {n}\n")).unwrap();
+            run(&dir, &["stash", "-q"]);
+        }
+        press(&mut app, '6');
+        key(&mut app, KeyCode::PageDown);
+        let stash = app.stash.as_mut().unwrap();
+        assert_eq!((stash.list_state.selected(), stash.diff_scroll), (Some(2), 0));
+        stash.diff_lines = (0..200).map(|n| n.to_string()).collect();
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::PageDown);
+        let stash = app.stash.as_ref().unwrap();
+        assert!(stash.diff_scroll > 1 && stash.list_state.selected() == Some(2));
+
+        // The debug screen pages by what it shows: 40 rows less title,
+        // hint, borders and one line kept.
+        let step = |app: &mut App, code| app.handle_debugger(KeyEvent::new(code, KeyModifiers::NONE));
+        app.event_bus.scroll = 0;
+        step(&mut app, KeyCode::PageUp);
+        assert_eq!(app.event_bus.scroll, 35);
+        step(&mut app, KeyCode::Char('P'));
+        assert_eq!(app.event_bus.scroll, 70);
+        step(&mut app, KeyCode::PageDown);
+        step(&mut app, KeyCode::Char('p'));
+        step(&mut app, KeyCode::Char('p'));
+        assert_eq!(app.event_bus.scroll, 0, "stops at the newest");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Where a digit is text it stays text, and staging keeps its rule.
+    #[test]
+    fn digits_are_text_while_typing_and_staging_waits_for_history() {
+        let dir = repo("views-text");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+
+        press(&mut app, '2');
+        press(&mut app, '/');
+        press(&mut app, '5');
+        assert_eq!(app.current_view(), Some(2));
+        assert_eq!(app.refs.as_ref().unwrap().filter, "5");
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        // The name of a new branch may hold digits.
+        press(&mut app, 'n');
+        press(&mut app, '6');
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        assert_eq!(
+            app.ref_choice.as_ref().unwrap().input.as_ref().unwrap().1,
+            "6"
+        );
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        app.history_loading = true;
+        press(&mut app, '5');
+        assert_eq!(app.current_view(), Some(2), "refused: still on branches");
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .contains("History still loading")
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}

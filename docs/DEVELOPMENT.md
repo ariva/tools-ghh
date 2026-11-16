@@ -131,6 +131,10 @@ A feature is one file per layer.
    become `self.status_message`. List the file in `app/features/mod.rs`.
 4. `app/input/dispatch.rs`: route the mode's keys to the handler, and
    the key that opens it. Mouse behaviour, if any, in `app/input/mouse.rs`.
+   A key that means the same in every numbered view (view switching,
+   `U`, `f`, `-`) goes into `App::handle_view_key`
+   (`app/features/views.rs`), which each view calls before its own keys:
+   never copy it into the views.
 5. `app/layout.rs`: the regions, so drawing and hit-testing share them.
 6. `ui/screens/<x>.rs` or `ui/popups/<x>.rs`: a `render_*` function,
    called from `ui/renderer.rs`.

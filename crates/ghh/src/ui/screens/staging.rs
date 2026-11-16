@@ -19,11 +19,10 @@ pub fn render_staging(frame: &mut Frame, app: &mut App) {
     let (files_rect, diff_rect, hint_rect) =
         crate::app::layout::staging_regions_in(area, app.splits);
 
-    let title = Paragraph::new(
-        "STAGING  │  Tab: file list / diff  │  j/k: list or diff scroll  │  Space: toggle  │  a: stage all  │  u: unstage all  │  Enter: commit  │  r: reload  │  Esc/Backspace: back",
-    )
-    .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
-    .alignment(ratatui::layout::Alignment::Center);
+    let title = Paragraph::new(crate::ui::helpers::view_title(
+        &app.title_layout(chunks[0].width),
+        5,
+    ));
     frame.render_widget(title, chunks[0]);
 
     render_files_panel(frame, app, files_rect);
@@ -133,32 +132,81 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
 }
 
 /// What Enter does, shown only while there is something to commit.
-fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
-    let staged = app.staging.as_ref().map_or(0, |staging| {
-        staging
-            .files
-            .iter()
-            .filter(|file| file.stage_state == StageState::Staged)
-            .count()
-    });
-    if staged == 0 {
-        return;
-    }
-    let files = if staged == 1 { "file" } else { "files" };
-    frame.render_widget(
-        Paragraph::new(format!(
-            " Enter: write the message and commit ({staged} staged {files})"
-        ))
-        .style(
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
+/// `+1 ~2 -0 (3 files)   +120 -14 lines` — the wording and colours of the
+/// `Changes:` line of a commit in the Details pane.
+fn stats_spans(stats: &crate::git::CommitStats) -> Vec<Span<'static>> {
+    let files = stats.files_added + stats.files_modified + stats.files_deleted;
+    vec![
+        Span::styled(
+            format!("+{} ", stats.files_added),
+            Style::default().fg(Color::Green),
         ),
-        rect,
-    );
+        Span::styled(
+            format!("~{} ", stats.files_modified),
+            Style::default().fg(Color::Yellow),
+        ),
+        Span::styled(
+            format!("-{} ", stats.files_deleted),
+            Style::default().fg(Color::Red),
+        ),
+        Span::styled(
+            format!("({files} file{})   ", if files == 1 { "" } else { "s" }),
+            Style::default().fg(Color::DarkGray),
+        ),
+        Span::styled(
+            format!("+{} ", stats.lines_inserted),
+            Style::default().fg(Color::Green),
+        ),
+        Span::styled(
+            format!("-{} ", stats.lines_deleted),
+            Style::default().fg(Color::Red),
+        ),
+        Span::styled("lines", Style::default().fg(Color::DarkGray)),
+    ]
 }
 
-/// Status line: staging message first, app message as fallback.
+/// Under the panes, full width: what is staged (what the commit would
+/// hold), what is not, and the key that commits.
+fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
+    let Some(staging) = app.staging.as_ref().filter(|s| !s.files.is_empty()) else {
+        return;
+    };
+    let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let divider = || Span::styled("   \u{2502}   ", Style::default().fg(Color::DarkGray));
+    let nothing = || Span::styled("nothing", Style::default().fg(Color::DarkGray));
+    let has_unstaged = staging
+        .files
+        .iter()
+        .any(|file| file.stage_state != StageState::Staged);
+
+    let mut spans = vec![Span::styled(" Staged: ", bold(Color::Green))];
+    let unknown = || Span::styled("\u{2026}", Style::default().fg(Color::DarkGray));
+    if !staging.has_staged() {
+        spans.push(nothing());
+    } else if staging.stats_known {
+        spans.extend(stats_spans(&staging.staged_stats));
+    } else {
+        spans.push(unknown());
+    }
+    spans.push(divider());
+    spans.push(Span::styled("Not staged: ", bold(Color::Yellow)));
+    if !has_unstaged {
+        spans.push(nothing());
+    } else if staging.stats_known {
+        spans.extend(stats_spans(&staging.unstaged_stats));
+    } else {
+        spans.push(unknown());
+    }
+    if staging.has_staged() {
+        spans.push(divider());
+        spans.push(Span::styled("Enter: commit", bold(Color::Green)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), rect);
+}
+
+/// Status line while the working tree is read again in the background.
+const REFRESHING: &str = "Refreshing\u{2026}  (the list is the last known one)";
+
 fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
     let staging = match app.staging.as_ref() {
         Some(s) => s,
@@ -167,11 +215,16 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
     let status_text = staging
         .status_msg
         .as_deref()
+        // What the screen itself says (an error) comes first; the reading
+        // is short, and a general message shows again when it is in.
+        .or(staging.refreshing.then_some(REFRESHING))
         .or(app.status_message.as_deref())
         .unwrap_or("");
     let status_style =
         if status_text.starts_with("Error") || status_text.starts_with("Commit error") {
             Style::default().fg(Color::Red)
+        } else if status_text == REFRESHING {
+            Style::default().fg(Color::DarkGray)
         } else {
             Style::default().fg(Color::Green)
         };
@@ -214,6 +267,22 @@ mod tests {
             commit_msg: String::new(),
             focus: crate::app::features::staging::StagingFocus::FileList,
             status_msg: Some("2 files".into()),
+            staged_stats: crate::git::CommitStats {
+                files_added: 0,
+                files_modified: 1,
+                files_deleted: 0,
+                lines_inserted: 12,
+                lines_deleted: 3,
+            },
+            unstaged_stats: crate::git::CommitStats {
+                files_added: 1,
+                files_modified: 0,
+                files_deleted: 0,
+                lines_inserted: 7,
+                lines_deleted: 0,
+            },
+            stats_known: true,
+            refreshing: false,
         });
         let backend = TestBackend::new(120, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -230,11 +299,13 @@ mod tests {
             })
             .collect();
         for needle in [
-            "STAGING",
+            "5 Staging",
             "src/lib.rs",
             "notes.txt",
             "+added line",
-            "Enter: write the message and commit (1 staged file)",
+            "Staged: +0 ~1 -0 (1 file)   +12 -3 lines",
+            "Not staged: +1 ~0 -0 (1 file)   +7 -0 lines",
+            "Enter: commit",
             "2 files",
         ] {
             assert!(all.contains(needle), "{needle:?} missing:\n{all}");
@@ -247,7 +318,36 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         let all: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
-        assert!(all.contains("notes.txt") && !all.contains("Enter: write the message"));
+        // (The first line of the screen always lists Enter: commit.)
+        assert!(all.contains("notes.txt") && !all.contains("\u{2502}   Enter: commit"));
+        assert!(
+            all.contains("Staged: nothing"),
+            "says so instead of numbers"
+        );
+        assert!(all.contains("Not staged: +1 ~0 -0 (1 file)"));
+
+        // A background reading under way: the status line says so, and
+        // counters that were never read are not shown as numbers. A
+        // message of the screen comes before it.
+        let staging = app.staging.as_mut().unwrap();
+        staging.refreshing = true;
+        staging.stats_known = false;
+        terminal
+            .draw(|frame| super::render_staging(frame, &mut app))
+            .unwrap();
+        let all: String = (terminal.backend().buffer().content().iter())
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains("2 files") && !all.contains("Refreshing"));
+        app.staging.as_mut().unwrap().status_msg = None;
+        terminal
+            .draw(|frame| super::render_staging(frame, &mut app))
+            .unwrap();
+        let all: String = (terminal.backend().buffer().content().iter())
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(all.contains("Refreshing\u{2026}"), "{all}");
+        assert!(all.contains("Not staged: \u{2026}") && !all.contains("+1 ~0 -0"));
     }
 
     /// A path longer than the pane keeps its file name: directories are
@@ -270,6 +370,10 @@ mod tests {
             commit_msg: String::new(),
             focus: crate::app::features::staging::StagingFocus::FileList,
             status_msg: None,
+            staged_stats: Default::default(),
+            unstaged_stats: Default::default(),
+            stats_known: true,
+            refreshing: false,
         });
         let draw = |app: &mut crate::app::App, width: u16| -> String {
             let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();

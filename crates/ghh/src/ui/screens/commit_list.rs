@@ -45,13 +45,27 @@ pub(crate) fn commit_row_spans(
         !app.search.matches.is_empty() && app.search.matches.binary_search(&idx).is_ok();
     let mut spans: Vec<Span<'static>> = Vec::new();
 
+    // Squash mode: the commit dot of the kept commit becomes a `B`, the
+    // dot of the ones folded into it an `S`, each on its colour. Nothing
+    // is added to the row, so the list does not move when the mode starts.
+    let squash_mark = squash_ref.and_then(|sq| {
+        if idx == sq.base_idx {
+            Some(('B', Color::Yellow))
+        } else if sq.squash_set.contains(&idx) {
+            Some(('S', Color::Magenta))
+        } else {
+            None
+        }
+    });
     spans.push(Span::styled(
         format!(
             "{:>width$} ",
             app.row_number(row_idx),
             width = row_count_width
         ),
-        if is_search_match {
+        if let Some((_, color)) = squash_mark {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else if is_search_match {
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD)
@@ -59,6 +73,7 @@ pub(crate) fn commit_row_spans(
             Style::default().fg(Color::DarkGray)
         },
     ));
+
     // File-search status prefix (A/M/D/R) right after the row
     // number; unmatched rows get padding so columns stay aligned.
     if file_letters_active {
@@ -95,7 +110,20 @@ pub(crate) fn commit_row_spans(
             spans.push(Span::styled(indent, Style::default().fg(color)));
         }
         let is_head = app.head_hash.as_deref() == Some(row_commit.hash.as_str());
-        let graph_spans = build_graph_spans(prefix, prefix_lanes, is_collapsed, is_head);
+        let mut graph_spans = build_graph_spans(prefix, prefix_lanes, is_collapsed, is_head);
+        // The node is the one `*` / `M` of the prefix: its span, in place.
+        if let Some((letter, color)) = squash_mark
+            && let Some(node) = graph_node_span(prefix)
+            && let Some(span) = graph_spans.get_mut(node)
+        {
+            *span = Span::styled(
+                letter.to_string(),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
         if !graph_spans.is_empty() {
             spans.extend(graph_spans);
             spans.push(Span::raw(" "));
@@ -275,7 +303,7 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             VisibleRow::CollapsedBranch { count, .. } => ListItem::new(Line::from(
                 Span::styled(
                     format!(
-                        "   \u{00B7}\u{00B7}\u{00B7}  [{count} commit{} hidden \u{2014} Space/\u{2190}\u{2192} to expand]",
+                        "   \u{00B7}\u{00B7}\u{00B7}  [{count} commit{} hidden \u{2014} Space to expand]",
                         if *count == 1 { "" } else { "s" }
                     ),
                     Style::default()
@@ -609,12 +637,18 @@ pub fn render_normal(frame: &mut Frame, app: &mut App, area: Rect, squash_active
         render_mode_title(
             frame,
             chunks[0],
-            "MOVE MODE  \u{2502}  j/k \u{2191}\u{2193}: move commit  \u{2502}  Enter: apply (rewrites history)  \u{2502}  Esc: cancel",
+            "MOVE MODE  \u{2502}  j/k \u{2191}\u{2193}: move commit  \u{2502}  v: diff  \u{2502}  Enter: apply (rewrites history)  \u{2502}  Esc: cancel",
         );
     } else if squash_active {
         render_squash_title(frame, chunks[0]);
     } else {
-        render_title(frame, chunks[0], app.commit_list_view, app.commit_sort);
+        frame.render_widget(
+            Paragraph::new(crate::ui::helpers::view_title(
+                &app.title_layout(chunks[0].width),
+                1,
+            )),
+            chunks[0],
+        );
     }
 
     render_commit_list_panel(frame, app, list_rect);
@@ -796,29 +830,11 @@ fn render_commit_info_lines(
     lines
 }
 
-pub fn render_title(
-    frame: &mut Frame,
-    area: Rect,
-    commit_list_view: CommitListView,
-    commit_sort: git::CommitSort,
-) {
-    let title = Paragraph::new(
-        format!(
-            "ghh  \u{2502}  j/k \u{2191}\u{2193}: list or pane scroll  \u{2502}  Tab/Shift+Tab: panes  \u{2502}  v: toggle diff  \u{2502}  .: menu  \u{2502}  l: list view {}  \u{2502}  o: order {}  \u{2502}  e: edit  \u{2502}  /: search  \u{2502}  n/N: matches  \u{2502}  f: filter  \u{2502}  r: squash  \u{2502}  E: move  \u{2502}  s: staging  \u{2502}  S: stashes  \u{2502}  h/?: help  \u{2502}  q: quit",
-            commit_list_view.label(),
-            commit_sort.label()
-        ),
-    )
-    .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))
-    .alignment(ratatui::layout::Alignment::Center);
-    frame.render_widget(title, area);
-}
-
 pub fn render_squash_title(frame: &mut Frame, area: Rect) {
     render_mode_title(
         frame,
         area,
-        "SQUASH MODE  \u{2502}  j/k \u{2191}\u{2193}: navigate  \u{2502}  Space: toggle [S]  \u{2502}  Enter: confirm  \u{2502}  Esc: cancel  \u{2502}  [BASE]=kept  [S]=squash into base",
+        "SQUASH  \u{2502}  B = kept  S = squash into B  \u{2502}  Space: mark S  \u{2502}  Enter: confirm  \u{2502}  v: diff  \u{2502}  Esc: cancel",
     );
 }
 
@@ -945,6 +961,15 @@ fn graph_glyph(ch: char, is_collapsed: bool, is_head: bool) -> char {
         '┐' => '\u{256E}',            // ╮
         other => other,
     }
+}
+
+/// Index, in what `build_graph_spans` returns, of the span that draws the
+/// commit itself (`*`, or `M` for a merge): lane `n` is span `2 * n`, a
+/// one-space span sits between two lanes.
+fn graph_node_span(prefix: &str) -> Option<usize> {
+    let chars: Vec<char> = prefix.chars().collect();
+    (0..lane_count(prefix))
+        .find_map(|lane| matches!(chars.get(lane * 2), Some('*' | 'M')).then_some(lane * 2))
 }
 
 fn build_graph_spans(

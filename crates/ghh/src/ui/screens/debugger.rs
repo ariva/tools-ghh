@@ -31,7 +31,7 @@ pub fn render_debugger(frame: &mut Frame, app: &App) {
 
     // ── Title ────────────────────────────────────────────────────────────────
     let title = Paragraph::new(
-        "DEBUGGER  \u{2502}  j/k \u{2191}\u{2193}: scroll  \u{2502}  g/G: top/bottom  \u{2502}  c: clear  \u{2502}  Esc/Backspace/D: close",
+        "DEBUGGER  \u{2502}  j/k \u{2191}\u{2193}: scroll  \u{2502}  PgUp/PgDn p/P: page  \u{2502}  g/G: top/bottom  \u{2502}  c: clear  \u{2502}  Esc/Backspace/D: close",
     )
     .style(Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD))
     .alignment(ratatui::layout::Alignment::Center);

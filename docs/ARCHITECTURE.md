@@ -58,7 +58,9 @@ layers, each knowing only the ones below it:
 | `main.rs` | CLI (`clap`), the non-interactive `--hash … --mod-*` path, terminal setup and restore, the event loop, the top-level `Error` |
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
-| `git/staging.rs` | status, stage/unstage, commit, per-file diff, the working tree patch (libgit2) |
+| `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage/unstage, commit, per-file diff (libgit2) |
+| `git/refs.rs` | branches and tags as a list (`for-each-ref`), merged / ahead-behind against the main branch, the last commits of a ref, checkout history; switch, create, rename, delete, upstream, stash and snapshot for a switch (`git` command) |
+| `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
 | `git/stash.rs` | stash list, patch, stat, apply/pop/drop (git command) |
 | `git/graph.rs` | classic lane engine; `compute_merge_points` (which merge brought a commit in) |
@@ -70,11 +72,11 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `working_tree`, `repo_watch`, `stash`, `context_menu`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `views`, `stash`, `context_menu`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
-| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `debugger` |
-| `ui/popups/` | `confirm`, `edit`, `search`, `squash_msg`, `context_menu`, `help` |
+| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `debugger` |
+| `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `help` |
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
 | `events/` | `AppEvent`, `EventBus` (ring buffer of the last 500 events) |
 | `tracer.rs` | `tracing` setup: log file plus a layer that forwards into the event bus |
@@ -89,7 +91,7 @@ Every `mod.rs` is an index: declarations and re-exports only.
 
 The app is always in exactly one `Mode` (`app/models.rs`): `Normal`
 (the commit list), `Search`, `Edit`, `Staging`, `Squash`,
-`SquashMessage`, `Move`, `Stash`, `EditCommitMessage`,
+`SquashMessage`, `Move`, `Stash`, `Refs`, `EditCommitMessage`,
 `EditCommitField`, `Debugger`, `Confirm(action, yes_selected)`.
 
 Modes form a stack in `Navigator` (`app/nav.rs`). Opening a screen or
@@ -131,7 +133,7 @@ selected, not when it is listed.
 
 While the commit list or the staging screen is shown, `App::maybe_poll_repo`
 (`app/features/repo_watch.rs`) starts one background reading every
-`watch_secs` (`git::repo_snapshot`: libgit2 status, a size-and-mtime
+`watch_secs` (`git::repo_snapshot`: `git status`, a size-and-mtime
 stamp of the changed files and the index, HEAD, branch, labels). The
 event loop picks the result up between frames and applies only what
 differs from the screen:
@@ -149,6 +151,12 @@ what the reading took, so a large working tree is polled less often.
 An in-app change starts its own reading, which replaces a pending one;
 the staging keys that change the index discard a pending reading, so an
 older picture never lands on top of a newer one.
+The staging screen reads nothing itself: it opens from the list of the
+last reading (`StagingState::from_files`), `App::refresh_staging` starts a
+reading with the counters (`git::repo_snapshot_with_stats`) and
+`reading_landed` takes it. `Space` moves the one file in the list without
+a reading (`files_after_toggle`); `execute_commit` asks the index
+(`git::has_staged_changes`) instead of trusting the list.
 No file-system watcher: polling needs no dependency and no per-directory
 watch.
 
@@ -202,13 +210,16 @@ The same edit is available without the UI: `ghh --hash <h>
 
 Both are used on purpose.
 
-- libgit2 (`git2`): reading objects, diffs, status, staging, and the
-  rewrites above. In-process, no parsing.
+- libgit2 (`git2`): reading objects, the diff of a commit or of one
+  file, staging, and the rewrites above. In-process, no parsing.
 - The `git` command: streaming `rev-list` for the history (faster than
   walking in-process on large repositories and easy to read in
   batches), `rebase`, `stash`, file-history search, `commit-graph
-  write`. These are things git does better or that libgit2 does not
-  offer.
+  write`, and every reading of the whole working tree (`status`,
+  `diff --numstat`, `diff`): libgit2 stats each file on its own on one
+  thread, 0.7 s per reading on a repository of 100k files where `git`
+  needs 0.05–0.3 s; they run with `--no-optional-locks`. These are
+  things git does better or that libgit2 does not offer.
 
 So `git` must be on `PATH` at run time. `git/reorder.rs` sets
 `GIT_EDITOR=true` so a rebase never opens an editor behind the TUI.

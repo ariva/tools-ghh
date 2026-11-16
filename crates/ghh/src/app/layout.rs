@@ -93,22 +93,210 @@ pub(crate) fn commit_details_region_in(area: Rect, splits: Splits) -> Rect {
 /// Staging screen: file list, diff, and the one-line commit hint under them.
 pub(crate) fn staging_regions_in(area: Rect, splits: Splits) -> (Rect, Rect, Rect) {
     let chunks = main_chunks(area, 1);
+    let list_pct = splits.staging.list_pct;
     let mid = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(splits.list_pct),
-            Constraint::Percentage(100 - splits.list_pct),
+            Constraint::Percentage(list_pct),
+            Constraint::Percentage(100 - list_pct),
         ])
         .split(chunks[1]);
     (mid[0], mid[1], chunks[2])
 }
 
-/// Stash screen: stash list, patch, and the details pane (same proportions
-/// as the commit list with its diff open).
+/// A list, the pane beside it and the details under both, for a view's
+/// own sizes. `beside` false: the list has the whole width and the pane
+/// beside it is empty (width 0).
+fn list_side_details(area: Rect, sizes: crate::settings::PaneSizes, beside: bool) -> (Rect, Rect, Rect) {
+    let chunks = main_chunks(area, sizes.details_height);
+    let list_pct = if beside { sizes.list_pct } else { 100 };
+    let mid = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(list_pct),
+            Constraint::Percentage(100 - list_pct),
+        ])
+        .split(chunks[1]);
+    (mid[0], mid[1], chunks[2])
+}
+
+/// Stash screen: stash list, patch, and the details pane.
 pub(crate) fn stash_regions_in(area: Rect, splits: Splits) -> (Rect, Rect, Rect) {
-    let chunks = main_chunks(area, splits.details_height);
-    let (list, diff) = commit_list_regions_in(area, true, splits);
-    (list, diff, chunks[2])
+    list_side_details(area, splits.stashes, true)
+}
+
+/// Below this width the views strip shows numbers only, with the name
+/// of the view on screen spelled out.
+const COMPACT_STRIP_BELOW: u16 = 100;
+
+/// The first screen row of the numbered views, laid out for one width:
+/// the strip, the page of key hints that fits, and the pagers around it.
+/// Drawing (`ui::helpers::view_title`) and click testing both read this.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TitleLayout {
+    /// Text and columns `[start, end)` of each strip item, view 1 first.
+    pub strip: Vec<(String, u16, u16)>,
+    /// Column of the `│` between strip and hints.
+    pub divider: u16,
+    /// `‹…`: hints before this page exist.
+    pub prev: Option<(u16, u16)>,
+    /// Hint items of this page with the column each starts at.
+    pub hints: Vec<(String, u16)>,
+    /// `…›`: hints after this page exist.
+    pub next: Option<(u16, u16)>,
+    /// Page shown (clamped to the last one) and how many there are.
+    pub page: usize,
+    pub pages: usize,
+}
+
+/// Text of the two pagers.
+pub(crate) fn pager_marks() -> (&'static str, &'static str) {
+    if crate::ui::helpers::ascii_symbols() {
+        ("<..", "..>")
+    } else {
+        ("\u{2039}\u{2026}", "\u{2026}\u{203a}")
+    }
+}
+
+/// Whole items only: a hint that does not fit goes to the next page, it
+/// is never cut. Every page shows at least one hint, so paging forward
+/// reaches the last one at any width.
+pub(crate) fn title_layout(
+    current: usize,
+    hints: &[String],
+    width: u16,
+    page: usize,
+) -> TitleLayout {
+    let len = |text: &str| text.chars().count() as u16;
+    let compact = width < COMPACT_STRIP_BELOW;
+    let mut strip = Vec::new();
+    let mut column = 0u16;
+    for (index, label) in crate::app::features::views::VIEWS.iter().enumerate() {
+        let key = crate::app::features::views::VIEW_KEYS[index];
+        let text = if compact && index + 1 != current {
+            format!("{key}")
+        } else {
+            format!("{key} {label}")
+        };
+        let end = column + len(&text);
+        strip.push((text, column, end));
+        // Compact: one space between the numbers is enough to tell them apart.
+        column = end + if compact { 1 } else { 2 };
+    }
+    let divider = column;
+    let (prev_mark, next_mark) = pager_marks();
+    let room = width.saturating_sub(divider + 1);
+    // Split the hints into pages; `starts[p]` is the first hint of page p.
+    let fits = |from: usize| -> usize {
+        let mut used = if from > 0 { 2 + len(prev_mark) } else { 0 };
+        let mut taken = 0;
+        for (offset, hint) in hints[from..].iter().enumerate() {
+            let last = from + offset + 1 == hints.len();
+            let need = 2 + len(hint) + if last { 0 } else { 2 + len(next_mark) };
+            if used + need > room && taken > 0 {
+                break;
+            }
+            used += 2 + len(hint);
+            taken += 1;
+        }
+        taken
+    };
+    let mut starts = vec![0usize];
+    while let Some(&from) = starts.last() {
+        let next = from + fits(from).max(1);
+        if next >= hints.len() {
+            break;
+        }
+        starts.push(next);
+    }
+    let pages = starts.len();
+    let page = page.min(pages - 1);
+    let from = starts[page];
+    let to = starts.get(page + 1).copied().unwrap_or(hints.len());
+
+    let mut column = divider + 1;
+    let pager = |mark: &str, column: &mut u16| {
+        let zone = (*column + 2, *column + 2 + len(mark));
+        *column = zone.1;
+        zone
+    };
+    let prev = (page > 0).then(|| pager(prev_mark, &mut column));
+    let mut shown = Vec::new();
+    for hint in &hints[from..to] {
+        shown.push((hint.clone(), column + 2));
+        column += 2 + len(hint);
+    }
+    let next = (page + 1 < pages).then(|| pager(next_mark, &mut column));
+    TitleLayout {
+        strip,
+        divider,
+        prev,
+        hints: shown,
+        next,
+        page,
+        pages,
+    }
+}
+
+/// Undo view: the list and the details under it (ten rows by default:
+/// what it was, the steps with their commands, limits and state), less
+/// only when the terminal is too short for both.
+///
+/// Returns the list, the Changes pane beside it and the Details. The
+/// Changes pane is empty (width 0) when hidden or when the terminal is
+/// narrower than `SIDE_PANES_FROM` columns: the list needs its width.
+pub(crate) fn undo_regions_in(area: Rect, splits: Splits, show_changes: bool) -> (Rect, Rect, Rect) {
+    let mut sizes = splits.undo;
+    // Title row, status row and at least five rows of list stay.
+    sizes.details_height = (sizes.details_height)
+        .min(area.height.saturating_sub(7))
+        .max(3);
+    list_side_details(area, sizes, show_changes && area.width >= SIDE_PANES_FROM)
+}
+
+/// Terminal width from which the Undo and the Refs views have room for
+/// the panes beside their list.
+const SIDE_PANES_FROM: u16 = 100;
+
+/// Row of the undo list (from the first one drawn) under screen row `y`.
+pub(crate) fn undo_row_at(list_rect: Rect, y: u16) -> Option<usize> {
+    let row = y.checked_sub(list_rect.y + 1)?;
+    (y + 1 < list_rect.bottom()).then_some(usize::from(row))
+}
+
+/// Refs screen: the list; beside it the commits of the selected ref and,
+/// under them, the changes of the selected commit; the details.
+///
+/// The side column is empty (width 0) when hidden with `v` or when the
+/// terminal is narrower than `SIDE_PANES_FROM` columns.
+pub(crate) fn refs_regions_in(area: Rect, splits: Splits, show_side: bool) -> (Rect, Rect, Rect, Rect) {
+    let sizes = splits.refs;
+    let (list, beside, details) =
+        list_side_details(area, sizes, show_side && area.width >= SIDE_PANES_FROM);
+    let side = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(sizes.top_pct),
+            Constraint::Percentage(100 - sizes.top_pct),
+        ])
+        .split(beside);
+    (list, side[0], side[1], details)
+}
+
+/// Row of the commits pane (from the first one drawn) under screen row `y`.
+pub(crate) fn refs_commit_row_at(commits_rect: Rect, y: u16) -> Option<usize> {
+    undo_row_at(commits_rect, y)
+}
+
+/// Rows of the refs list pane that are not refs: the top border and the
+/// column header under it.
+const REFS_LIST_TOP: u16 = 2;
+
+/// List row (from the first one drawn) under screen row `y`; `None` on the
+/// border, the header or below the pane.
+pub(crate) fn refs_row_at(list_rect: Rect, y: u16) -> Option<usize> {
+    let row = y.checked_sub(list_rect.y + REFS_LIST_TOP)?;
+    (y + 1 < list_rect.bottom()).then_some(usize::from(row))
 }
 
 /// Lines one mouse wheel notch scrolls a bordered pane: three, less in a
@@ -158,8 +346,20 @@ pub(crate) fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
 
 // ── App wrappers (live terminal size) ────────────────────────────────────────
 
+// Tests: the terminal size the layout sees, for the test's own thread.
+// Without it the size is that of whatever terminal runs the tests, or none.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SCREEN: std::cell::Cell<Option<Rect>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl App {
     pub(crate) fn screen_area() -> Option<Rect> {
+        #[cfg(test)]
+        if let Some(area) = TEST_SCREEN.with(|area| area.get()) {
+            return Some(area);
+        }
         let (width, height) = terminal::size().ok()?;
         Some(Rect::new(0, 0, width, height))
     }
@@ -187,6 +387,16 @@ impl App {
 
     pub(crate) fn commit_details_region(&self) -> Option<Rect> {
         Some(commit_details_region_in(Self::screen_area()?, self.splits))
+    }
+
+    pub(crate) fn undo_regions(&self) -> Option<(Rect, Rect, Rect)> {
+        let show = self.undo_view.as_ref().is_some_and(|view| !view.hide_changes);
+        Some(undo_regions_in(Self::screen_area()?, self.splits, show))
+    }
+
+    pub(crate) fn refs_regions(&self) -> Option<(Rect, Rect, Rect, Rect)> {
+        let show = self.refs.as_ref().is_some_and(|refs| !refs.side.hidden);
+        Some(refs_regions_in(Self::screen_area()?, self.splits, show))
     }
 
     pub(crate) fn stash_regions(&self) -> Option<(Rect, Rect, Rect)> {
@@ -370,6 +580,7 @@ impl App {
                     | Mode::EditCommitMessage
                     | Mode::EditCommitField
                     | Mode::SquashMessage
+                    | Mode::RefChoice
                     | Mode::Confirm(..)
             )
     }
@@ -396,7 +607,7 @@ impl App {
     pub(crate) fn list_title_suffix(&self) -> String {
         if self.search.filter_active && !self.search.matches.is_empty() {
             format!(
-                "\u{25B8} filtered {} (f: remove) ",
+                "\u{25B8} filtered {} (z: remove) ",
                 self.search.matches.len()
             )
         } else {
@@ -477,12 +688,7 @@ mod tests {
         height: 40,
     };
 
-    const SPLITS: Splits = Splits {
-        list_pct: 40,
-        diff_info_pct: 40,
-        details_height: 8,
-        files_pct: 30,
-    };
+    const SPLITS: Splits = Splits::DEFAULT;
 
     #[test]
     fn commit_list_fills_width_without_diff() {
@@ -1037,6 +1243,25 @@ pub fn help_close_rect(popup: Rect) -> Rect {
 /// popup's buttons (search, confirm, editor).
 pub fn help_ok_rect(popup: Rect) -> Rect {
     Rect::new(popup.x + 2, popup.y + popup.height.saturating_sub(2), 6, 1)
+}
+
+/// Choice popup: as tall as its question, input and options need.
+pub fn choice_popup_rect_in(
+    choice: &crate::app::features::ref_actions::RefChoice,
+    area: Rect,
+) -> Rect {
+    let question = choice.lines.len() + usize::from(!choice.lines.is_empty());
+    let input = if choice.input.is_some() { 2 } else { 0 };
+    // Borders, the blank row on top, and blank + hint at the bottom.
+    let height = (question + input + choice.options.len() + 5) as u16;
+    let width = 70.min(area.width.saturating_sub(2));
+    let height = height.min(area.height.saturating_sub(2));
+    Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    )
 }
 
 /// Edit popup rect — ONE source for renderer and hit-testing.

@@ -2,7 +2,7 @@
 //! status, HEAD, and the branch/tag labels. Taken on a background thread by
 //! `app/features/repo_watch.rs` and compared with what the UI shows.
 
-use super::{FileStatus, RefLabel, Result, load_ref_labels, load_status};
+use super::{CommitStats, FileStatus, RefLabel, Result, load_ref_labels, load_status};
 use git2::Repository;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -22,13 +22,30 @@ pub struct RepoSnapshot {
     pub ref_labels: HashMap<String, Vec<RefLabel>>,
     /// How long the reading took — the caller spaces its readings by it.
     pub took: Duration,
+    /// Files by kind and lines, staged and not: read only for the staging
+    /// screen (`repo_snapshot_with_stats`).
+    pub stats: Option<(CommitStats, CommitStats)>,
 }
 
-/// Reads only: libgit2 status does not write the index and takes no
-/// `index.lock`, so a `git` command running next to it is not disturbed.
+/// Reads only: `git status` runs with `--no-optional-locks`, writes no
+/// index and takes no `index.lock`, so a `git` command running next to it is not disturbed.
 pub fn repo_snapshot(repo_path: &Path) -> Result<RepoSnapshot> {
+    read_snapshot(repo_path, false)
+}
+
+/// [`repo_snapshot`] with the counters of the staging screen (two more
+/// `git diff` runs).
+pub fn repo_snapshot_with_stats(repo_path: &Path) -> Result<RepoSnapshot> {
+    read_snapshot(repo_path, true)
+}
+
+fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
     let started = Instant::now();
     let files = load_status(repo_path)?;
+    let stats = match with_stats {
+        true => Some(super::change_stats_of(repo_path, &files)?),
+        false => None,
+    };
     let repo = Repository::discover(repo_path)?;
     let head_ref = repo.head().ok();
     let head = head_ref
@@ -43,6 +60,7 @@ pub fn repo_snapshot(repo_path: &Path) -> Result<RepoSnapshot> {
     Ok(RepoSnapshot {
         files,
         stamp,
+        stats,
         head,
         branch,
         ref_labels: load_ref_labels(repo_path),

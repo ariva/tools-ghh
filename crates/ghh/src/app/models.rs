@@ -39,6 +39,13 @@ pub enum ConfirmAction {
     StashPop { entry: crate::git::StashEntry },
     /// Delete a stash without applying it.
     StashDrop { entry: crate::git::StashEntry },
+    /// A branch action (switch, delete, undo): the caller wrote the prompt
+    /// and decided whether it is a DANGER one.
+    RefOp {
+        op: crate::app::features::ref_actions::RefOp,
+        lines: Vec<String>,
+        danger: bool,
+    },
 }
 
 impl ConfirmAction {
@@ -50,7 +57,20 @@ impl ConfirmAction {
                 | ConfirmAction::Squash { .. }
                 | ConfirmAction::Move { .. }
                 | ConfirmAction::StashDrop { .. }
+                | ConfirmAction::RefOp { danger: true, .. }
         )
+    }
+
+    /// Title of the confirm popup.
+    pub fn title(&self) -> &'static str {
+        use crate::app::features::ref_actions::RefOp;
+        match self {
+            ConfirmAction::RefOp {
+                op: RefOp::Undo { .. },
+                ..
+            } => "Confirm Undo",
+            _ => "Confirm",
+        }
     }
 
     pub fn prompt_lines(&self) -> Vec<String> {
@@ -124,6 +144,7 @@ impl ConfirmAction {
                 "Its changes are deleted without being applied.".into(),
                 "This cannot be undone from this tool.".into(),
             ],
+            ConfirmAction::RefOp { lines, .. } => lines.clone(),
         }
     }
 }
@@ -142,6 +163,13 @@ pub enum Mode {
     Move,
     /// Stash browser: list, patch, details; apply / pop / drop.
     Stash,
+    /// Branches and tags: lists with details, filter, preview.
+    Refs,
+    /// View 0: the undo journal as a list (`App::undo_view`).
+    UndoList,
+    /// Popup with several answers and, for some, a name to type
+    /// (`App::ref_choice`): switch with changes, new branch, rename.
+    RefChoice,
     /// Multi-line commit message editor opened from the staging view.
     EditCommitMessage,
     /// Multi-line message editor opened from within the commit-edit popup.
@@ -324,6 +352,10 @@ pub enum ContextMenuAction {
     /// Drill into that merge with this commit selected (M / Shift+Enter).
     DrillIntoMerge,
     PasteClipboard,
+    /// Open the branches / tags screen on a ref at this commit.
+    ShowRefsHere,
+    NewBranchHere,
+    NewTagHere,
     EditCommit,
     SquashFromHere,
 }
@@ -352,6 +384,9 @@ impl ContextMenuAction {
             Self::CopyDiffPatch => "Copy diff/patch",
             Self::GotoMergeCommit => "Go to merge commit  m",
             Self::DrillIntoMerge => "Drill into merge  M",
+            Self::ShowRefsHere => "Branches / tags at this commit",
+            Self::NewBranchHere => "New branch here\u{2026}",
+            Self::NewTagHere => "New tag here\u{2026}",
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",

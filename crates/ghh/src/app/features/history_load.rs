@@ -81,6 +81,9 @@ pub(crate) fn spawn_initial_history_loader(
 impl App {
     pub fn maybe_finish_history_load(&mut self) {
         self.maybe_poll_repo();
+        self.maybe_poll_refs();
+        self.maybe_poll_undo_changes();
+        self.maybe_finish_net_job();
         if let Some(rx) = self.initial_history_loader_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(HistoryBatch::FirstPage(commits, load_duration, timings))) => {
@@ -549,6 +552,177 @@ mod tests {
         app.apply_progressive_commits(commits, "test.apply");
         app.head_hash = Some(app.commits[0].hash.clone());
         app
+    }
+
+    /// Squash mode: v shows and hides the diff pane without touching the
+    /// marks, and base and marked rows carry a marker at the start of the
+    /// row, each in its colour.
+    #[test]
+    fn squash_mode_toggles_the_diff_and_marks_rows_at_the_start() {
+        use crate::app::models::Mode;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::style::Color;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut commits = linear_chain(4);
+        for (i, c) in commits.iter_mut().enumerate() {
+            c.message = format!("subject-{i}");
+        }
+        let mut app = test_app_with(commits, "squash-marks");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.list_state.select(Some(0));
+        app.show_commit_diff = true; // open from the commit list
+        app.handle_key(key(KeyCode::Char('C')));
+        assert!(matches!(app.mode(), Mode::Squash));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Char(' ')));
+
+        app.handle_key(key(KeyCode::Char('v')));
+        assert!(!app.show_commit_diff, "v hides the pane in squash mode");
+        app.handle_key(key(KeyCode::Char('v')));
+        assert!(app.show_commit_diff);
+        app.handle_key(key(KeyCode::Char('v')));
+        let squash = app.squash.as_ref().unwrap();
+        assert_eq!(squash.base_idx, 0);
+        assert!(squash.squash_set.contains(&1), "marks untouched");
+        assert!(matches!(app.mode(), Mode::Squash));
+
+        let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::render(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        // The marker cell of the row a subject is drawn on: first cell
+        // with a coloured background left of the hash.
+        let marker = |subject: &str| -> Option<(String, Color)> {
+            (0..20u16).find_map(|y| {
+                let row: String = (0..160).map(|x| buffer[(x, y)].symbol()).collect();
+                row.contains(subject).then(|| {
+                    (0..20u16).find_map(|x| {
+                        let cell = &buffer[(x, y)];
+                        matches!(cell.bg, Color::Yellow | Color::Magenta)
+                            .then(|| (cell.symbol().to_string(), cell.bg))
+                    })
+                })?
+            })
+        };
+        assert_eq!(marker("subject-0"), Some(("B".into(), Color::Yellow)));
+        assert_eq!(marker("subject-1"), Some(("S".into(), Color::Magenta)));
+        assert_eq!(marker("subject-2"), None, "unmarked rows have no marker");
+        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            text.contains("[BASE]") && text.contains("[S]"),
+            "end marks stay"
+        );
+        assert!(text.contains("v: diff") && text.contains("B = kept"));
+
+        // The letter stands where the commit dot was: the row is exactly as
+        // long and starts at the same columns as outside squash mode.
+        let row_of = |buffer: &ratatui::buffer::Buffer, subject: &str| -> String {
+            (0..20u16)
+                .map(|y| {
+                    (0..160)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|row| row.contains(subject))
+                .unwrap()
+        };
+        // Screen column, not byte offset: the dot is three bytes, a letter one.
+        let column_of =
+            |row: &str, needle: &str| -> usize { row[..row.find(needle).unwrap()].chars().count() };
+        let in_squash = row_of(&buffer, "subject-1");
+        let hash_column = column_of(&in_squash, "hash1");
+
+        // Move mode has the key too.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(matches!(app.mode(), Mode::Normal));
+        terminal
+            .draw(|frame| crate::ui::render(frame, &mut app))
+            .unwrap();
+        let outside = row_of(terminal.backend().buffer(), "subject-1");
+        assert_eq!(
+            column_of(&outside, "hash1"),
+            hash_column,
+            "the list does not move when squash mode starts or ends"
+        );
+        assert!(!outside.contains("[S]"));
+        app.move_state = Some(crate::app::models::MoveState {
+            chain: vec![0, 1, 2, 3],
+            from: 0,
+            pos: 0,
+        });
+        app.nav.push(Mode::Move);
+        let before = app.show_commit_diff;
+        app.handle_key(key(KeyCode::Char('v')));
+        assert_ne!(app.show_commit_diff, before);
+        assert!(app.move_state.is_some());
+    }
+
+    /// Inside a merge the first key hint says how to get out, and Esc
+    /// does it: pane focus first, then one drill level per press.
+    #[test]
+    fn esc_leaves_a_merge_view_and_the_hint_says_so() {
+        use crate::app::models::CommitListFocus;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app_with(merge_chain(), "esc-drill");
+        let press = |app: &mut App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        let first_hint = |app: &App| app.title_layout(u16::MAX).hints[0].0.clone();
+        assert_eq!(first_hint(&app), "h/?: help", "top level: no way-out hint");
+
+        // Row 1 is the merge in this chain: Enter drills in.
+        app.list_state.select(Some(1));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.drill_stack.len(), 1, "{:?}", app.status_message);
+        assert_eq!(first_hint(&app), "Esc/Backspace: back to all commits");
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .contains("Esc / Backspace: back")
+        );
+
+        // With the focus in the diff pane Esc first returns to the list.
+        press(&mut app, KeyCode::Char('v'));
+        app.commit_list_focus = CommitListFocus::Diff;
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+        assert_eq!(app.drill_stack.len(), 1, "still inside");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.drill_stack.is_empty(), "now back");
+        assert!(app.show_commit_diff, "the diff pane stayed open");
+        assert_eq!(first_hint(&app), "h/?: help");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.drill_stack.is_empty(), "top level: Esc does nothing");
+    }
+
+    /// Esc gives the focus back to the list and leaves the diff pane open;
+    /// only v hides it.
+    #[test]
+    fn esc_returns_focus_and_keeps_the_diff_pane() {
+        use crate::app::models::CommitListFocus;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = test_app_with(merge_chain(), "esc-diff");
+        let press = |app: &mut App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        press(&mut app, KeyCode::Char('v'));
+        assert!(app.show_commit_diff);
+        for focus in [
+            CommitListFocus::DiffInfo,
+            CommitListFocus::Files,
+            CommitListFocus::Diff,
+        ] {
+            app.commit_list_focus = focus;
+            press(&mut app, KeyCode::Esc);
+            assert!(app.show_commit_diff, "Esc closes nothing");
+            assert_eq!(app.commit_list_focus, CommitListFocus::List);
+        }
+        press(&mut app, KeyCode::Esc);
+        assert!(app.show_commit_diff, "Esc on the list: still open");
+        press(&mut app, KeyCode::Char('v'));
+        assert!(!app.show_commit_diff, "v hides it");
     }
 
     /// After a history rewrite (edit/squash/commit) the hashes change and

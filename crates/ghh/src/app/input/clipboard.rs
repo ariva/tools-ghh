@@ -15,6 +15,24 @@ impl App {
             Mode::EditCommitMessage => self.paste_commit_message_editor(&text),
             Mode::EditCommitField => self.paste_commit_field_editor(&text),
             Mode::SquashMessage => self.paste_squash_message_editor(&text),
+            Mode::RefChoice => {
+                if let Some(choice) = self.ref_choice.as_mut()
+                    && let Some((_, name)) = choice.input.as_mut()
+                {
+                    crate::app::editor::line::insert_text(name, &mut choice.cursor, &text);
+                    choice.error = None;
+                }
+            }
+            Mode::Refs => {
+                if let Some(refs) = self.refs.as_mut().filter(|refs| refs.filter_input) {
+                    crate::app::editor::line::insert_text(
+                        &mut refs.filter,
+                        &mut refs.filter_cursor,
+                        &text,
+                    );
+                    refs.rebuild_rows();
+                }
+            }
             _ => {}
         }
     }
@@ -29,6 +47,8 @@ impl App {
                 .unwrap_or(false),
             Mode::EditCommitMessage | Mode::EditCommitField => self.commit_msg_editor.is_some(),
             Mode::SquashMessage => self.squash_msg.is_some(),
+            Mode::RefChoice => (self.ref_choice.as_ref()).is_some_and(|choice| choice.input.is_some()),
+            Mode::Refs => self.refs_filter_input(),
             _ => false,
         }
     }

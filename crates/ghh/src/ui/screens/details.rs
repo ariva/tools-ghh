@@ -200,6 +200,28 @@ pub fn status_line_content(app: &App) -> Line<'static> {
     let mut line = status_line_messages(app);
     // First and always there while it is true: every other segment is
     // replaced by the next action, this one must not be.
+    // A network command in the background: named for as long as it runs.
+    if let Some(job) = &app.net_job {
+        if !line.spans.is_empty() {
+            line.spans.insert(
+                0,
+                Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+            );
+        }
+        line.spans.insert(
+            0,
+            Span::styled(
+                format!(
+                    "{}\u{2026} ({} s)",
+                    job.label,
+                    job.started.elapsed().as_secs()
+                ),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        );
+    }
     if let Some(notice) = &app.repo_watch.notice {
         if !line.spans.is_empty() {
             line.spans.insert(
@@ -251,7 +273,7 @@ fn status_line_messages(app: &App) -> Line<'static> {
                 Style::default().fg(Color::White),
             ),
             Span::styled(
-                "  \u{2014}  Space / \u{2190}\u{2192} to expand",
+                "  \u{2014}  Space to expand",
                 Style::default().fg(Color::DarkGray),
             ),
         ]);
@@ -279,7 +301,7 @@ fn status_line_messages(app: &App) -> Line<'static> {
             ));
         }
         spans.push(Span::styled(
-            "  n/N: next/prev match  f: toggle filter  F: clear search",
+            "  n/N: next/prev match  z: only matches  Z: clear search",
             Style::default().fg(Color::DarkGray),
         ));
     }

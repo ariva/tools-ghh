@@ -41,8 +41,16 @@ pub fn render_search_popup(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     frame.render_widget(Clear, popup);
+    // In a merge view the search is about that view, and says so.
+    let title = match &app.search.scope {
+        Some((_, indices)) => format!(
+            " Search this merge view: {} commits  (Enter: search  Tab: complete/next  Esc: close) ",
+            indices.len()
+        ),
+        None => " Search Commits  (Enter: search  Tab: complete/next  Esc: close) ".to_string(),
+    };
     let block = Block::default()
-        .title(" Search Commits  (Enter: search  Tab: complete/next  Esc: close) ")
+        .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
     frame.render_widget(block, popup);

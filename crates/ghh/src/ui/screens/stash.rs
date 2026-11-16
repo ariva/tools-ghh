@@ -20,7 +20,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
         6,
     ));
     frame.render_widget(title, chunks[0]);
-    super::details::render_status(frame, app, chunks[3]);
+    super::details::render_view_status(frame, app, chunks[3]);
 
     let Some(stash) = app.stash.as_mut() else {
         return;

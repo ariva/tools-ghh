@@ -510,6 +510,7 @@ impl App {
         }
         if !self.drill_stack.is_empty() {
             self.drill_stack.clear();
+            self.clear_scoped_search();
             self.rebuild_visible();
             if let Some(row) = self.visible_row_of(commit_idx) {
                 self.list_state.select(Some(row));
@@ -1003,6 +1004,7 @@ impl App {
         let Some(frame) = self.drill_stack.pop() else {
             return;
         };
+        let search_cleared = self.clear_scoped_search();
         self.rebuild_visible();
         let target = collapsed_row_position(&self.visible, &frame.merge_hash)
             .or(frame.saved_selected)
@@ -1020,7 +1022,18 @@ impl App {
         }
         self.schedule_selected_stats_load();
         let short = &frame.merge_hash[..frame.merge_hash.len().min(8)];
-        self.status_message = Some(format!("Back from branch of {short}."));
+        self.status_message = Some(if search_cleared {
+            format!(
+                "Back from branch of {short}. Search results of that merge view cleared; / Enter searches {}.",
+                if self.drill_stack.is_empty() {
+                    "the whole repository"
+                } else {
+                    "this view"
+                }
+            )
+        } else {
+            format!("Back from branch of {short}.")
+        });
     }
 }
 

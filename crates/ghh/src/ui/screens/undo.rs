@@ -26,7 +26,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         7,
     ));
     frame.render_widget(title, chunks[0]);
-    super::details::render_status(frame, app, chunks[3]);
+    super::details::render_view_status(frame, app, chunks[3]);
 
     let keep = app.undo.keep();
     let Some(view) = app.undo_view.as_mut() else {

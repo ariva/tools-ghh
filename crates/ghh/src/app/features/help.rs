@@ -183,6 +183,10 @@ impl App {
                     "M-Bksp     clear field (also Ctrl+U)".into(),
                     "Dates      To pre-fills from From on focus".into(),
                     "File opts  action filter + full-history checkbox when a file is set".into(),
+                    "Scope      in a merge view (Enter on a merge) the search looks at".into(),
+                    "           the commits of that view only; the title says so.".into(),
+                    "           Leaving the view clears those results, not the input".into(),
+                    "           Everywhere else: the whole repository".into(),
                     "── Fields ──".into(),
                 ];
                 // Field matching rules come from hint_for — the same text the

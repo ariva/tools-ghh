@@ -107,7 +107,7 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
         spans.push(Span::styled(HINT, Style::default().fg(Color::DarkGray)));
         frame.render_widget(Paragraph::new(Line::from(spans)), chunks[3]);
     } else {
-        super::details::render_status(frame, app, chunks[3]);
+        super::details::render_view_status(frame, app, chunks[3]);
     }
 }
 

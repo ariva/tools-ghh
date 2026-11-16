@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is like `gitk` for the terminal, with more features:
 a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
@@ -388,6 +388,23 @@ per-file stat).
 Mouse: click selects / focuses, wheel scrolls the pane under the cursor. Pop and drop
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
+
+## Search inside a merge view
+
+After `Enter` on a merge (or `M`) the list shows only what that merge
+brought in. A search started there looks at those commits and nothing
+else: the popup title reads "Search this merge view: N commits", `n`/`N`
+and the `z` filter stay inside the view, suggestions come from its
+commits, and a File search asks git for that merge only instead of every
+branch (on a repository of 500k commits: 0.03 s instead of 7 s). The
+result line says "this merge view only". No match there says so too;
+`Esc`, then `Backspace` out of the view, and `/` `Enter` searches the whole
+repository with the same input. Leaving the merge view (`Esc`,
+`Backspace`, a click on the path above the list, a jump with `m`) clears
+the results found in it — matches, highlight and the `z` filter — and
+keeps what you typed: `/` shows the same input, `Enter` runs it on the
+list you are back in. Results of a search made before entering the view
+are kept.
 
 ## Search: clearing an input field
 

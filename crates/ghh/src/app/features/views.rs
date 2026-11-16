@@ -931,6 +931,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// What the status row says about the commit list — the search
+    /// position with its keys, the hint of a collapsed row, the loading
+    /// count — is said in the commit list only; a message is said everywhere.
+    #[test]
+    fn commit_list_status_stays_in_the_commit_list() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut app, dir) = app("views-status");
+        let last_row = |app: &mut App| -> String {
+            let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::render(frame, app))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..160).map(|x| buffer[(x, 39)].symbol().to_string()).collect()
+        };
+        let list_status = |app: &App| -> String {
+            (crate::ui::screens::details::status_line_content(app).spans.iter())
+                .map(|span| span.content.to_string())
+                .collect()
+        };
+        // A search with matches, and history still being read.
+        app.search.matches = vec![0, 1, 2];
+        app.history_loading = true;
+        for view in ['2', '3', '4', '6', '0'] {
+            app.history_loading = false; // views open only on a loaded list
+            press(&mut app, '1');
+            press(&mut app, view);
+            app.history_loading = true;
+            app.status_message = Some("A message of the view.".into());
+            let row = last_row(&mut app);
+            assert!(row.contains("A message of the view."), "view {view}: {row}");
+            for foreign in ["Search", "n/N", "only matches", "loading full history"] {
+                assert!(!row.contains(foreign), "{foreign:?} in view {view}: {row}");
+            }
+            // No message: an empty row, not the loading count.
+            app.status_message = None;
+            assert_eq!(last_row(&mut app).trim(), "", "view {view}");
+        }
+        // The commit list still says all of it.
+        let status = list_status(&app);
+        assert!(status.contains("Search 1/3") && status.contains("n/N"), "{status}");
+        // The cursor on a collapsed branch there: its hint is the list's too.
+        app.visible = vec![crate::app::models::VisibleRow::CollapsedBranch {
+            merge_hash: "m".into(),
+            count: 5,
+        }];
+        app.list_state.select(Some(0));
+        assert!(list_status(&app).contains("5 commits hidden"));
+        app.status_message = Some("Still the view's own.".into());
+        let row = last_row(&mut app);
+        assert!(row.contains("Still the view's own.") && !row.contains("hidden"), "{row}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// One rule: PgUp / PgDn (and p / P, g / G) drive the pane that has
     /// the focus — the list first, the pane beside it after Tab.
     #[test]

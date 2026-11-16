@@ -508,14 +508,19 @@ pub fn get_commit_full_message(repo_path: &Path, hash: &str) -> Result<String> {
 }
 
 /// Multiple pathspecs are a union: a commit matches if it touched any of them.
+///
+/// `range` limits the walk to those revisions (`"<merge>^1..<merge>"`: the
+/// commits a merge brought in); `None` walks every branch and tag.
 pub fn matching_commit_hashes_for_file(
     repo_path: &Path,
     patterns: &[&str],
     full_history: bool,
     diff_filter: Option<char>,
+    range: Option<&str>,
 ) -> Result<HashSet<String>> {
     let mut command = Command::new("git");
-    command.arg("-C").arg(repo_path).args(["log", "--all"]);
+    command.arg("-C").arg(repo_path).arg("log");
+    command.arg(range.unwrap_or("--all"));
     // --full-history: without it git's history simplification drops merge
     // commits from pathspec logs, so file search misses merges that touch
     // the file (found via 366029b in big-dummy-repo). Slower; the popup
@@ -1171,7 +1176,7 @@ mod tests {
         repo.reference("refs/heads/main", merge, true, "test")
             .unwrap();
         let hashes =
-            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], true, None).unwrap();
+            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], true, None, None).unwrap();
         assert!(hashes.contains(&base.to_string()));
         assert!(hashes.contains(&side.to_string()));
         assert!(
@@ -1181,8 +1186,21 @@ mod tests {
         assert!(!hashes.contains(&main.to_string()), "main didn't touch it");
         // Fast mode documents the tradeoff: the merge is simplified away.
         let fast =
-            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], false, None).unwrap();
+            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], false, None, None).unwrap();
         assert!(!fast.contains(&merge.to_string()), "fast mode skips merges");
+        // A merge view: only what the merge brought in is walked — the
+        // side commit and the merge, not the base under both.
+        let range = format!("{merge}^1..{merge}");
+        let inside =
+            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], true, None, Some(&range))
+                .unwrap();
+        assert!(inside.contains(&side.to_string()) && inside.contains(&merge.to_string()));
+        assert!(!inside.contains(&base.to_string()), "outside the merge");
+        // A range git cannot resolve is an error the caller falls back from.
+        assert!(
+            super::matching_commit_hashes_for_file(&dir, &["x"], true, None, Some("nope^1..nope"))
+                .is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1218,7 +1236,7 @@ mod tests {
         repo.reference("refs/heads/main", deleted, true, "test")
             .unwrap();
         let by = |filter: Option<char>| {
-            super::matching_commit_hashes_for_file(&dir, &["file.txt"], true, filter).unwrap()
+            super::matching_commit_hashes_for_file(&dir, &["file.txt"], true, filter, None).unwrap()
         };
         let all = by(None);
         assert!(all.contains(&added.to_string()));

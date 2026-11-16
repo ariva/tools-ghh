@@ -195,9 +195,22 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(status_line_content(app)), area);
 }
 
+/// Status row of the views that are not the commit list (branches and
+/// tags, stashes, undo): the message, a running network command and the
+/// notice of an outside change. What belongs to the commit list — the
+/// search position with its keys, the hint of a collapsed row, the
+/// loading count — is not shown there: none of it acts in those views.
+pub fn render_view_status(frame: &mut Frame, app: &App, area: Rect) {
+    frame.render_widget(Paragraph::new(status_line(app, false)), area);
+}
+
 /// Compute the status bar content for the main commit-list view.
 pub fn status_line_content(app: &App) -> Line<'static> {
-    let mut line = status_line_messages(app);
+    status_line(app, true)
+}
+
+fn status_line(app: &App, commit_list: bool) -> Line<'static> {
+    let mut line = status_line_messages(app, commit_list);
     // First and always there while it is true: every other segment is
     // replaced by the next action, this one must not be.
     // A network command in the background: named for as long as it runs.
@@ -242,7 +255,7 @@ pub fn status_line_content(app: &App) -> Line<'static> {
     line
 }
 
-fn status_line_messages(app: &App) -> Line<'static> {
+fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
     let loading_line = || {
         Line::from(vec![
             Span::styled("Loading ", Style::default().fg(Color::Yellow)),
@@ -257,7 +270,8 @@ fn status_line_messages(app: &App) -> Line<'static> {
         ])
     };
 
-    if let Some(sel) = app.list_state.selected()
+    if commit_list
+        && let Some(sel) = app.list_state.selected()
         && let Some(VisibleRow::CollapsedBranch { count, .. }) = app.visible.get(sel)
     {
         let count = *count;
@@ -283,7 +297,7 @@ fn status_line_messages(app: &App) -> Line<'static> {
     // matches are cleared (Reset, F, new empty search), so it can never go
     // stale the way a stored status string did.
     let mut spans: Vec<Span> = Vec::new();
-    if !app.search.matches.is_empty() {
+    if commit_list && !app.search.matches.is_empty() {
         spans.push(Span::styled(
             format!(
                 "Search {}/{}",
@@ -316,7 +330,7 @@ fn status_line_messages(app: &App) -> Line<'static> {
             spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
         }
         spans.push(Span::styled(msg.clone(), style));
-        if app.history_loading {
+        if commit_list && app.history_loading {
             spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
             spans.push(Span::styled(
                 match app.history_total_count {
@@ -333,7 +347,7 @@ fn status_line_messages(app: &App) -> Line<'static> {
         return Line::from(spans);
     }
 
-    if spans.is_empty() && app.history_loading {
+    if commit_list && spans.is_empty() && app.history_loading {
         return loading_line();
     }
 

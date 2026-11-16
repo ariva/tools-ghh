@@ -98,6 +98,12 @@ pub struct SearchState {
     pub file_full_history: bool,
     /// File search filters on this change action (All = any).
     pub file_action: FileAction,
+    /// A merge view is open: the search looks at its commits only. The
+    /// merge and the commit indices of the view, sorted. Set when the
+    /// popup opens and when a search runs; `None` = the whole repository.
+    pub scope: Option<(String, Vec<usize>)>,
+    /// `matches` come from a merge view, not from the whole repository.
+    pub matches_scoped: bool,
 }
 
 /// Which change action file search filters on (git --diff-filter).
@@ -487,6 +493,8 @@ impl Default for SearchState {
             executed_terms: None,
             file_full_history: true,
             file_action: FileAction::default(),
+            scope: None,
+            matches_scoped: false,
         }
     }
 }
@@ -524,6 +532,7 @@ impl SearchState {
         self.match_pos = 0;
         self.active_file_patterns.clear();
         self.executed_terms = None;
+        self.matches_scoped = false;
     }
 
     pub fn next_match(&mut self, forward: bool) -> Option<usize> {
@@ -1217,12 +1226,28 @@ impl App {
         self.search.button_focus = None;
         self.search.notice = None;
         self.search.open_backup = Some(self.search.values.clone());
+        // In a merge view the search is about that view; suggestions
+        // ranked for the whole list before are not its suggestions.
+        self.search.scope = self.search_scope();
+        self.search.suggestion_cache = None;
         if self.search_file_candidates.is_empty()
             && let Ok(files) = git::list_repo_files(&self.repo_path)
         {
             self.search_file_candidates = files;
         }
         self.nav.push(Mode::Search);
+    }
+
+    /// What a search looks at: inside a merge view, the merge and the
+    /// commits it brought in — what the view is built from, so a branch
+    /// collapsed inside it counts. `None` outside one: every commit.
+    pub(crate) fn search_scope(&mut self) -> Option<(String, Vec<usize>)> {
+        let merge = self.drill_stack.last()?.merge_hash.clone();
+        let mut indices: Vec<usize> = self.drill_scope_depths(&merge).into_keys().collect();
+        indices.extend(self.commit_position(&merge));
+        indices.sort_unstable();
+        indices.dedup();
+        Some((merge, indices))
     }
 
     /// Fuzzy-ranked suggestions for the active field, with matched char
@@ -1288,6 +1313,20 @@ impl App {
     where
         F: Fn(&git::CommitInfo) -> &str + Sync,
     {
+        // A merge view: its commits only, few enough for one pass.
+        if let Some((_, indices)) = &self.search.scope {
+            let texts = indices
+                .iter()
+                .filter_map(|&idx| self.commits.get(idx))
+                .map(&extract);
+            let mut seen = HashSet::new();
+            return fuzzy_rank_scored(texts, query, usize::MAX, substring_only)
+                .into_iter()
+                .filter(|(_, candidate, _)| seen.insert(candidate.clone()))
+                .take(SUGGESTION_FETCH)
+                .map(|(_, candidate, positions)| (candidate, positions))
+                .collect();
+        }
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -1517,6 +1556,11 @@ impl App {
             }
         };
         self.search.notice = None;
+        // A merge view on screen: the search is about its commits, and
+        // git walks only what the merge brought in, not every branch.
+        self.search.scope = self.search_scope();
+        let scope = self.search.scope.clone();
+        let range = scope.as_ref().map(|(merge, _)| format!("{merge}^1..{merge}"));
 
         // Hash sets that need the repo: file pathspec log + branch/tag refs.
         let search_started = std::time::Instant::now();
@@ -1526,12 +1570,21 @@ impl App {
         } else {
             let patterns: Vec<&str> = query.file_patterns.iter().map(String::as_str).collect();
             let file_started = std::time::Instant::now();
-            match git::matching_commit_hashes_for_file(
-                &self.repo_path,
-                &patterns,
-                self.search.file_full_history,
-                self.search.file_action.diff_filter(),
-            ) {
+            let file_search = |range: Option<&str>| {
+                git::matching_commit_hashes_for_file(
+                    &self.repo_path,
+                    &patterns,
+                    self.search.file_full_history,
+                    self.search.file_action.diff_filter(),
+                    range,
+                )
+            };
+            // A range git does not take (no first parent) is not an error
+            // of the search: every branch is walked, the view still limits.
+            match file_search(range.as_deref()).or_else(|err| match range {
+                Some(_) => file_search(None),
+                None => Err(err),
+            }) {
                 Ok(hashes) => {
                     file_search_elapsed = Some(file_started.elapsed());
                     Some(hashes)
@@ -1560,14 +1613,23 @@ impl App {
 
         self.search.clear_matches();
         self.search.executed_terms = Some(query.executed_terms());
-        self.search.matches = parallel_filter_indices(&self.commits, |commit| {
+        let matches = |commit: &git::CommitInfo| {
             query.matches(
                 commit,
                 file_hashes.as_ref(),
                 branch_hashes.as_ref(),
                 tag_hashes.as_ref(),
             )
-        });
+        };
+        self.search.matches = match &scope {
+            Some((_, indices)) => indices
+                .iter()
+                .copied()
+                .filter(|&idx| self.commits.get(idx).is_some_and(&matches))
+                .collect(),
+            None => parallel_filter_indices(&self.commits, matches),
+        };
+        self.search.matches_scoped = scope.is_some();
         self.search.match_pos = 0;
         self.search.active_file_patterns = query.file_patterns.clone();
         self.file_status_cache.clear();
@@ -1607,9 +1669,13 @@ impl App {
         if self.search.matches.is_empty() {
             // Stay in the popup so the inputs can be adjusted; the status
             // line is hidden behind it, so tell the user right here.
-            self.search.notice = Some(format!(
-                "No matches in {timing_suffix}. Adjust the search or Esc to close."
-            ));
+            self.search.notice = Some(match &self.search.scope {
+                Some((_, indices)) => format!(
+                    "No matches in this merge view ({} commits, {timing_suffix}). Esc, then Backspace: search the whole repository.",
+                    indices.len()
+                ),
+                None => format!("No matches in {timing_suffix}. Adjust the search or Esc to close."),
+            });
             if self.search.filter_active {
                 self.search.filter_active = false;
                 self.rebuild_visible();
@@ -1621,7 +1687,12 @@ impl App {
             self.search.matches.len()
         );
         self.status_message = Some(format!(
-            "Search: {} matches in {timing_suffix}",
+            "Search{}: {} matches in {timing_suffix}",
+            if self.search.matches_scoped {
+                " (this merge view only)"
+            } else {
+                ""
+            },
             self.search.matches.len()
         ));
         self.search.open_backup = None; // search accepted: keep the edits
@@ -1640,6 +1711,20 @@ impl App {
             // above is a one-shot transient, which is what status_message
             // is for.
         }
+    }
+
+    /// A merge view is left: the results found in it go with it — matches,
+    /// highlight, the `z` filter. The inputs stay, so `/` `Enter` runs the
+    /// same search where the user now is. Results of a search made
+    /// outside a merge view are not touched. Call before the list is
+    /// rebuilt; returns whether anything was dropped.
+    pub(crate) fn clear_scoped_search(&mut self) -> bool {
+        if !self.search.matches_scoped {
+            return false;
+        }
+        self.search.clear_matches();
+        self.search.filter_active = false;
+        true
     }
 
     /// Clear the whole search from the list (key: F): matches, filter, done.

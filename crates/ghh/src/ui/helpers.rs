@@ -67,6 +67,18 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
     };
     let view = Style::default().fg(Color::Cyan);
     let quiet = Style::default().fg(Color::DarkGray);
+    // The program's name first, as it always was: bold yellow. A click
+    // on it opens the About popup.
+    put(&mut spans, 0, "\u{2502}".into(), quiet);
+    put(
+        &mut spans,
+        layout.name.0,
+        crate::app::layout::APP_NAME.into(),
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    );
+    put(&mut spans, layout.name.1 + 1, "\u{2502}".into(), quiet);
     for (index, (text, start, _)) in layout.strip.iter().enumerate() {
         let style = if index + 1 == current {
             Style::default()

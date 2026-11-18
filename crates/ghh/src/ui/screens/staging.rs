@@ -48,6 +48,7 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             .map(|f| {
                 let (ch_color, label) = match f.stage_state {
                     StageState::Staged => (Color::Green, " staged"),
+                    StageState::Unstaged if f.status_char == 'U' => (Color::Magenta, " conflict"),
                     StageState::Unstaged => (Color::Red, " unstaged"),
                     StageState::Untracked => (Color::DarkGray, " untracked"),
                 };
@@ -212,12 +213,15 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
         Some(s) => s,
         None => return,
     };
+    // A pull stopped on a conflict: this is where its files are resolved.
+    let pull_notice = (app.pull_state.as_ref()).map(crate::app::features::pull::unfinished_notice);
     let status_text = staging
         .status_msg
         .as_deref()
         // What the screen itself says (an error) comes first; the reading
         // is short, and a general message shows again when it is in.
         .or(staging.refreshing.then_some(REFRESHING))
+        .or(pull_notice.as_deref())
         .or(app.status_message.as_deref())
         .unwrap_or("");
     let status_style =

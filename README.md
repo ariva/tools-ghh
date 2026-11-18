@@ -63,7 +63,7 @@ from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
 
 ```text
-1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  …keys of the view on screen…
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  …keys of the view on screen…
 ```
 
 | Key | View | Also |
@@ -76,6 +76,9 @@ around both ends, and a mouse click on a name in that line goes there too.
 | `6` | stashes | `S` |
 | `0` | undo list: the recorded branch and tag changes | `u` |
 
+- The line starts with the program's name; a click on `ghh` opens the
+  About popup: full name, version, build hash and date, author, license,
+  where the source and the settings file are. Any key or click closes it.
 - The view on screen is highlighted in that line.
 - The letters work from every view too, not only from the commit list:
   `B`, `T`, `s`, `S`, and `u` for the undo list. `U` undoes the newest
@@ -334,6 +337,25 @@ Changing branches:
   here…", "Branches / tags at this commit".
 - The lists follow branches and tags changed in another terminal; a branch
   checked out in another worktree is marked `w` and left alone.
+- Reset (soft) to a commit: in the commit list, `.` (or right click) on
+  the commit to go back to, "Reset branch to here, keep changes staged…".
+  The commits above it leave the branch and their changes stay, staged —
+  ready to be committed again as one or re-split
+  (`git reset --soft <commit>`). ghh looks at your uncommitted changes
+  first: staged ones would mix with what the reset stages, so it offers to
+  stash them before. Then a DANGER confirm (No is the default) says how
+  many commits go, how many of them are already pushed (a force-push will
+  be needed) and whether one is a merge. `U` undoes it.
+- The same menu has "Pull into the current branch" (key `F`).
+- Pull: `F`, from every view, brings the current branch up to date with
+  the branch it tracks. It fetches in the background and fast-forwards by
+  itself; uncommitted changes are kept (when the pull rewrites a file you
+  changed it asks: stash, pull, put back). When both branches have new
+  commits it asks once — rebase or merge — with the likely answer on top
+  (from git's `pull.rebase`, the `pull_mode` setting, or what your commits
+  are) and the reason shown. A conflict stops the pull without losing
+  anything: resolve in your editor, mark resolved in staging (`Space`),
+  `F` continues — or aborts back to exactly before. `U` undoes a pull.
 - Push only part of your work: in the commit list `w` on a commit pushes
   the current branch up to that commit; the newer ones stay local
   (`git push origin <commit>:refs/heads/<branch>`). It asks first and is

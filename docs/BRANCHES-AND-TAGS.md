@@ -20,7 +20,7 @@ section mixes both, the planned bits say so.
 
 - [Looking](#looking): [open](#open-the-screen) · [columns](#columns) · [filter](#filter) · [sort](#sort) · [preview and details](#preview-and-details) · [keys](#keys-today)
 - [Changing](#changing): [switch](#switch) · [remote branch](#check-out-a-remote-branch) · [uncommitted changes](#uncommitted-changes) · [create, rename, delete](#create-rename-delete) · [tags](#tags) · [confirmations](#confirmations)
-- [Remote](#remote): [fetch](#fetch) · [push](#push) · [delete on the remote](#delete-on-the-remote)
+- [Remote](#remote): [fetch](#fetch) · [pull](#pull) · [push](#push) · [delete on the remote](#delete-on-the-remote)
 - [Undo](#undo)
 - [Rules that always hold](#rules-that-always-hold)
 
@@ -35,7 +35,7 @@ screen, so `2`, `3` or `4` opens them from the commit list, from staging
 and from the stashes as well.
 
 ```text
-1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
 ┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
 │    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
 │  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
@@ -358,6 +358,7 @@ need one fails with git's message instead.
 | Key | Action |
 |---|---|
 | `f` | fetch all remotes, with tags, pruning remote branches that are gone there; works in every view, not only here |
+| `F` | pull into the checked-out branch: fetch its remote, then fast-forward; works in every view |
 | `w` | push the selected local branch or tag |
 | `X` | delete the selected branch or tag on the remote |
 
@@ -368,6 +369,177 @@ remotes. The status line then says `Fetched: 2 updated, 1 new, 0 pruned.`
 The title of the remote list says how fresh it is —
 `Remote branches (19) · sort: updated · fetched 3 h ago (f)` — because
 that list is only as true as the last fetch.
+
+### Pull
+
+`F` brings the checked-out branch up to date with the branch it tracks.
+It works from every view. ghh fetches that remote in the background,
+looks at how the two branches stand, and does what needs no decision:
+
+| Here | On the remote | What `F` does |
+|---|---|---|
+| nothing new | nothing new | `Already up to date with origin/main.` |
+| new commits | nothing new | `Nothing to pull: main is 3 ahead of origin/main` — `w` pushes |
+| nothing new | new commits | fast-forward, no question: `Pulled 5 commits into main from origin/main (fast-forward, now 7c1d2aa). U: undo` |
+| new commits | new commits | the branches diverged: one question, rebase or merge — see [both have new commits](#both-have-new-commits) |
+
+```mermaid
+flowchart TD
+    A[F] --> B{detached HEAD, or a rebase /<br>merge in progress?}
+    B -- yes --> B1[Refused: the status line says why]
+    B -- no --> C{branch tracks<br>a remote branch?}
+    C -- no --> C1{same name exists<br>on the remote?}
+    C1 -- no --> C2[Says so; ^ in the branches view sets an upstream]
+    C1 -- yes --> C3[Confirm: track it and pull?]
+    C3 -- no --> Z[Nothing changed]
+    C3 -- yes --> D
+    C -- yes --> D[Fetch that remote, in the background]
+    D -- fails --> D1[git's message, nothing changed]
+    D -- ok --> E{what it tracks<br>still there?}
+    E -- gone --> E1[Says so, nothing changed]
+    E -- yes --> G{new commits<br>here / there}
+    G -- none / none --> G1[Already up to date]
+    G -- here only --> G2[Nothing to pull: N ahead]
+    G -- both --> G3[Question: rebase / merge / cancel]
+    G -- there only --> H{uncommitted changes in<br>files the pull rewrites?}
+    H -- no --> I[Fast-forward]
+    H -- yes --> H1[Choice: stash, pull, put back / cancel]
+    H1 -- cancel --> Z
+    H1 -- stash --> I
+    I --> R[History reloads; status: Pulled N commits ... U: undo]
+```
+
+Uncommitted changes are never lost by a pull:
+
+```mermaid
+flowchart TD
+    A{uncommitted changes?} -- no --> X[nothing to protect]
+    A -- yes --> C{in files the pull rewrites?}
+    C -- no --> C1[left alone: they are still there after the pull]
+    C -- yes --> C2[asked: stash, pull, put back / cancel]
+    C2 -- cancel --> Z[nothing changed]
+    C2 -- stash --> E[stashed, pulled, stash applied again]
+    E -- applies --> G[your changes are back, on top of what came in]
+    E -- does not apply --> H[the pull is done; your changes stay in the stash list,<br>the status line says so: S shows them]
+```
+
+```text
+┌ Pull main ─────────────────────────────────────────────────┐
+│                                                            │
+│  origin/main has 5 new commits (fast-forward).             │
+│  2 of your uncommitted files are changed by them:          │
+│  src/search.rs, README.md                                  │
+│                                                            │
+│  > Stash my changes, pull, put them back                   │
+│    Cancel                                                  │
+│                                                            │
+└────────────────────────────────────────────────────────────┘
+```
+
+- There is no "discard my changes" answer: a pull throws nothing away.
+- A branch that tracks nothing: when the remote has a branch of the same
+  name, ghh proposes to track it and pull (one confirm); otherwise it
+  says so, and `^` in the branches view sets an upstream.
+- What the branch tracks was deleted on the remote: said, nothing changed.
+- Refused before anything runs: a detached HEAD; a rebase, merge,
+  cherry-pick, revert or bisect in progress; another network command
+  still running.
+- `U` undoes the pull: the branch goes back to the commit it was on
+  (`git reset --keep`, so uncommitted changes stay). Refused when the
+  branch has moved since. The commits stay on the remote; `F` brings
+  them again.
+- Only the remote of the tracked branch is fetched (`f` fetches all).
+- From a shell the same is `git fetch origin` and
+  `git merge --ff-only origin/main`.
+
+#### Both have new commits
+
+Your branch and the remote one have each moved on. That is the one real
+choice of a pull, so ghh asks — once, with the likely answer on top and
+the reason for it under the options:
+
+```text
+┌ Pull main ─────────────────────────────────────────────────┐
+│                                                            │
+│  main and origin/main have diverged:                       │
+│  3 only here, 5 only on origin/main.                       │
+│  Incoming: "search: tabs", "fix null in parser", …         │
+│  Your 2 uncommitted changes are stashed first              │
+│  and put back afterwards.                                  │
+│  Rebase is preselected: your commits are not shared yet.   │
+│                                                            │
+│  > Rebase my 3 commits onto origin/main                    │
+│    Merge origin/main into main   (one merge commit)        │
+│    Cancel                                                  │
+│                                                            │
+└────────────────────────────────────────────────────────────┘
+```
+
+What is on top, first rule that applies:
+
+| Rule | On top | The popup says |
+|---|---|---|
+| git's `branch.<name>.rebase` or `pull.rebase` is set | what it says (`false` = merge) | `…: pull.rebase = true in git's config.` |
+| ghh setting `pull_mode` is `rebase` or `merge` | that one — and when nothing speaks against it, no question at all | `…: pull_mode = rebase in ghh's settings.` |
+| one of your commits is a merge commit | merge (a rebase would flatten it) | `Merge is preselected: 1 of your commits is a merge.` |
+| one of your commits is already on another remote branch | merge (a rebase would rewrite a shared commit); the rebase option reads `(rewrites 1 shared)` | `Merge is preselected: 1 of your commits is already shared.` |
+| otherwise | rebase | `Rebase is preselected: your commits are not shared yet.` |
+
+- Uncommitted changes are stashed before a rebase or a merge and put
+  back afterwards; the popup says so before you answer.
+- The rebase or merge runs in the background:
+  `Pulling main: rebasing onto origin/main… (1 s)`.
+- Done: `Pulled 5 commits into main from origin/main (your commits
+  rebased on top, now 7c1d2aa). U: undo` — `U` puts the branch back at the
+  commit it was on before, also after a rebase.
+
+#### A conflict
+
+A rebase or merge that cannot go on stops, and ghh says where:
+
+```text
+┌ Pull main: conflict ───────────────────────────────────────┐
+│                                                            │
+│  The rebase with origin/main stopped on a conflict.        │
+│  In conflict: src/search.rs, src/ui/list.rs                │
+│  Resolve them in your editor, then mark each               │
+│  resolved in staging (5, Space).                           │
+│                                                            │
+│    Continue          (needs every conflict resolved)       │
+│    Abort the pull    (everything as it was before)         │
+│  > Decide later      (F reopens this)                      │
+│                                                            │
+└────────────────────────────────────────────────────────────┘
+```
+
+```mermaid
+flowchart TD
+    K[Conflict popup] -- decide later --> L[Popup closes; every status line says the pull is unfinished;<br>F reopens the popup]
+    L --> K
+    K -- abort --> M[git rebase --abort / git merge --abort] --> M1[stash put back] --> M2[Everything as before the pull]
+    K -- continue --> N{conflicts left?}
+    N -- yes --> N1[Popup again: Not continued, N files still in conflict] --> K
+    N -- no --> O[git rebase --continue / the merge is concluded]
+    O -- the next commit conflicts --> K
+    O -- done --> P[stash put back]
+    P -- applies --> R[Pulled ... U: undo]
+    P -- does not apply --> R2[Pull done; your changes stay in the stash list, S shows them]
+```
+
+- Resolving is done in your editor. Staging (`5`) lists the files in
+  conflict first, marked `[U] … conflict`; `Space` on one marks it
+  resolved (`git add`).
+- While a pull is unfinished every view says so on its status line:
+  `Pull of main is unfinished (rebase stopped on a conflict). F: continue
+  or abort`. `F` opens the popup again; it fetches nothing then.
+- No commit can be made from staging while the rebase or merge is open
+  (it would end a merge as an ordinary commit): continue with `F`.
+- Abort puts back exactly what was there before the pull: the branch,
+  the files, and the uncommitted changes that were stashed for it.
+- ghh may be closed in between: the unfinished pull, with the stash that
+  belongs to it, is remembered in `.git/ghh/pull.json`.
+- Finished or aborted in a shell meanwhile: `F` notices, puts the stash
+  back and says how it ended.
 
 ### Push
 
@@ -431,7 +603,7 @@ View `0` (key `u`, from every view) shows everything that is recorded, newest fi
 can be undone on its own, in any order:
 
 ```text
-1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: undo the selected change  U: undo the newest  d: forget
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: undo the selected change  U: undo the newest  d: forget
 ┌ Undo (4 of at most 20 kept) ───────────────────────────────────────────────────────────────────────┐
 │> 2 min ago   Deleted branch feature/search    can undo: Recreates feature/search at 7c1d2aa.      │
 │  10 min ago  Renamed done to finished         can undo: Renames it back to done.                  │

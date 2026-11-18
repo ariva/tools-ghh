@@ -60,6 +60,7 @@ impl App {
             "E: move".into(),
             "r: reload".into(),
             "f: fetch".into(),
+            "F: pull".into(),
             "w: push up to here".into(),
             "-: previous branch".into(),
             "U: undo".into(),
@@ -98,6 +99,7 @@ impl App {
                     ("d: delete", local || tags),
                     ("U: undo", true),
                     ("f: fetch", true),
+                    ("F: pull", true),
                     ("w: push", local || tags),
                     ("X: delete on remote", true),
                     ("^: upstream", local),
@@ -183,6 +185,10 @@ impl App {
     pub(crate) fn click_title(&mut self, column: u16, width: u16) -> bool {
         let layout = self.title_layout(width);
         let within = |zone: Option<(u16, u16)>| zone.is_some_and(|(a, b)| (a..b).contains(&column));
+        if within(Some(layout.name)) {
+            self.show_about = true;
+            return true;
+        }
         let hit = if within(layout.prev) {
             TitleHit::PreviousHints
         } else if within(layout.next) {
@@ -244,6 +250,7 @@ impl App {
             KeyCode::Char('<') => self.page_hints(false),
             KeyCode::Char('U') => self.request_undo(),
             KeyCode::Char('f') => self.fetch_remotes(),
+            KeyCode::Char('F') => self.pull(),
             KeyCode::Char('-') => self.switch_to_previous_branch(),
             _ => return false,
         }
@@ -512,7 +519,7 @@ mod tests {
         assert_eq!(all[0], "h/?: help", "help first: always on page one");
 
         // Wide enough: one page, no pagers, full strip.
-        let wide = app.title_layout(260);
+        let wide = app.title_layout(400);
         assert_eq!((wide.pages, wide.prev, wide.next), (1, None, None));
         assert_eq!(wide.hints.len(), all.len());
         assert_eq!(wide.strip[1].0, "2 Local");
@@ -983,6 +990,68 @@ mod tests {
         app.status_message = Some("Still the view's own.".into());
         let row = last_row(&mut app);
         assert!(row.contains("Still the view's own.") && !row.contains("hidden"), "{row}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The first line starts with the program's name, in every view and at
+    /// every width; a click on it opens About, and any key or click closes
+    /// that without reaching the screen behind.
+    #[test]
+    fn name_first_and_a_click_on_it_opens_about() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        use ratatui::layout::Rect;
+        use ratatui::style::Color;
+        use ratatui::{Terminal, backend::TestBackend};
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("views-name");
+        for width in [200u16, 160, 99, 60] {
+            let text = drawn(&app, width);
+            assert!(text.starts_with("\u{2502} ghh \u{2502} 1 List"), "{width}: {text}");
+            let layout = app.title_layout(width);
+            assert_eq!(layout.name, (2, 5));
+            assert_eq!(layout.strip[0].1, 8, "the views start after it");
+        }
+        let line = crate::ui::helpers::view_title(&app.title_layout(160), 1);
+        let name = line.spans.iter().find(|span| span.content == "ghh").unwrap();
+        assert_eq!(name.style.fg, Some(Color::Yellow));
+
+        // The views are still where a click finds them.
+        let layout = app.title_layout(160);
+        let (_, start, _) = layout.strip[5].clone();
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), start + 1, 0);
+        assert_eq!(app.current_view(), Some(6));
+        assert!(!app.show_about);
+
+        // A click on the name, from any view.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 3, 0);
+        assert!(app.show_about && app.current_view() == Some(6));
+        let mut terminal = Terminal::new(TestBackend::new(160, 40)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::render(frame, &mut app))
+            .unwrap();
+        let screen: String = (terminal.backend().buffer().content().iter())
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains(" About ") && screen.contains("GIT Handy Helper"));
+        assert!(screen.contains(&format!("Version   {}", env!("CARGO_PKG_VERSION"))));
+        // A key closes it and does nothing else: 1 is not a view switch here.
+        press(&mut app, '1');
+        assert!(!app.show_about);
+        assert_eq!(app.current_view(), Some(6));
+        // q closes it too, and does not quit.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 2, 0);
+        assert!(app.show_about);
+        assert!(!app.process_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)));
+        assert!(!app.show_about);
+        // A click anywhere closes it and selects nothing behind.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 2, 0);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), start + 1, 0);
+        assert!(!app.show_about && app.current_view() == Some(6));
+        // The dividers around the name are no buttons.
+        for column in [0, 1, 5, 6] {
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), column, 0);
+            assert!(!app.show_about, "column {column}");
+        }
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

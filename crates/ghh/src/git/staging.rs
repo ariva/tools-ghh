@@ -69,9 +69,17 @@ fn parse_status(out: &str) -> Vec<FileStatus> {
         }
         // "1 XY sub mH mI mW hH hI path": the path is the ninth field and
         // may hold spaces.
+        // "u XY sub m1 m2 m3 mW h1 h2 h3 path": a file in conflict (a merge
+        // or rebase stopped on it). Listed as not staged, marked U.
+        if let Some(unmerged) = record.strip_prefix("u ") {
+            if let Some(path) = unmerged.splitn(10, ' ').nth(9) {
+                push(path, StageState::Unstaged, 'U');
+            }
+            continue;
+        }
         let mut fields = record.splitn(9, ' ');
         if fields.next() != Some("1") {
-            continue; // unmerged (`u`), ignored (`!`), headers
+            continue; // ignored (`!`), headers
         }
         let (Some(xy), Some(path)) = (fields.next(), fields.nth(6)) else {
             continue;
@@ -84,18 +92,25 @@ fn parse_status(out: &str) -> Vec<FileStatus> {
             push(path, StageState::Unstaged, tree);
         }
     }
-    // Stable: git hands the records over by path already.
-    files.sort_by_key(|file| match file.stage_state {
-        StageState::Staged => 0,
-        StageState::Unstaged => 1,
-        StageState::Untracked => 2,
-    });
+    // Stable: git hands the records over by path already. Files in
+    // conflict first: they are what has to be dealt with.
+    files.sort_by_key(status_rank);
     files
 }
 
 #[cfg(test)]
 fn change_stats(repo_path: &Path) -> Result<(CommitStats, CommitStats)> {
     change_stats_of(repo_path, &load_status(repo_path)?)
+}
+
+/// Order of the groups in every list of uncommitted files.
+pub fn status_rank(file: &FileStatus) -> u8 {
+    match (&file.stage_state, file.status_char) {
+        (StageState::Unstaged, 'U') => 0,
+        (StageState::Staged, _) => 1,
+        (StageState::Unstaged, _) => 2,
+        (StageState::Untracked, _) => 3,
+    }
 }
 
 /// What is staged (index against HEAD) and what is not (working tree
@@ -481,7 +496,7 @@ mod tests {
             format!("1 .D {hashes} gone.txt"),
             format!("1 D. {hashes} removed.txt"),
             format!("1 T. {hashes} typechange"),
-            "u UU N... 100644 100644 100644 100644 1 2 3 conflict.txt".to_string(),
+            "u UU N... 100644 100644 100644 100644 1 2 3 the conflict.txt".to_string(),
             "? sub dir/untracked file.txt".to_string(),
             "? nested-repository/".to_string(),
             "# branch.head main".to_string(),
@@ -496,6 +511,7 @@ mod tests {
         assert_eq!(
             got,
             [
+                entry("the conflict.txt", StageState::Unstaged, 'U'),
                 entry("both sides.txt", StageState::Staged, 'M'),
                 entry("dir/new.rs", StageState::Staged, 'A'),
                 entry("removed.txt", StageState::Staged, 'D'),

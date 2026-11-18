@@ -235,6 +235,23 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
             ),
         );
     }
+    // A pull that stopped on a conflict: said in every view until it is
+    // continued or aborted.
+    if let Some(pull) = &app.pull_state {
+        if !line.spans.is_empty() {
+            line.spans.insert(
+                0,
+                Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+            );
+        }
+        line.spans.insert(
+            0,
+            Span::styled(
+                crate::app::features::pull::unfinished_notice(pull),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+        );
+    }
     if let Some(notice) = &app.repo_watch.notice {
         if !line.spans.is_empty() {
             line.spans.insert(

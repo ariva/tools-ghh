@@ -237,6 +237,8 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
                 out.push(entry(Unstaged, status));
             }
         }
+        // A conflict marked resolved: the file is staged as changed.
+        (Unstaged, 'U') => out.push(entry(Staged, 'M')),
         (Untracked, _) => out.push(entry(Staged, 'A')),
         (Unstaged, status) => match files.iter().filter(same_path).find(|f| f.stage_state == Staged) {
             // Staged as new, deleted since: nothing is left of it.
@@ -254,12 +256,7 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
             None => out.push(entry(Staged, status)),
         },
     }
-    let group = |f: &git::FileStatus| match f.stage_state {
-        Staged => 0,
-        Unstaged => 1,
-        Untracked => 2,
-    };
-    out.sort_by(|a, b| (group(a), &a.path).cmp(&(group(b), &b.path)));
+    out.sort_by(|a, b| (git::status_rank(a), &a.path).cmp(&(git::status_rank(b), &b.path)));
     out
 }
 
@@ -419,6 +416,20 @@ impl App {
     /// Validate the message/staged state, then either commit directly (`-y`)
     /// or push a confirmation popup.
     pub(crate) fn request_commit(&mut self, msg: String, has_staged: bool) -> bool {
+        // A commit made now would end a merge as an ordinary commit and
+        // break a rebase: the operation is finished where it was started.
+        if let Some(operation) = git::operation_in_progress(&self.repo_path) {
+            if let Some(s) = self.staging.as_mut() {
+                s.status_msg = Some(format!(
+                    "A {operation} is in progress: no commit from here. {}",
+                    match self.pull_state {
+                        Some(_) => "F continues or aborts the pull.",
+                        None => "Finish or abort it first.",
+                    }
+                ));
+            }
+            return false;
+        }
         if msg.is_empty() {
             if let Some(s) = self.staging.as_mut() {
                 s.status_msg = Some("Commit message is empty.".into());

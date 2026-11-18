@@ -282,6 +282,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         popups::render_choice_popup(frame, choice, area, &super::helpers::ref_kinds(app));
     }
 
+    if app.show_about {
+        popups::render_about_popup(frame, area);
+    }
     if app.show_help && app.context_menu.is_none() {
         popups::render_help_popup(
             frame,

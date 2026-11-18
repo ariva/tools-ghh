@@ -136,6 +136,11 @@ pub fn push_branch(
     net_git(repo_path, &args).map(|_| ())
 }
 
+/// Fetch one remote, pruning what is gone there.
+pub fn fetch_remote(repo_path: &Path, remote: &str) -> Result<()> {
+    net_git(repo_path, &["fetch", "--prune", remote]).map(|_| ())
+}
+
 /// Push the branch only up to `hash`: `remote_branch` on the remote moves
 /// to that commit, the newer local commits stay local. Never forced: git
 /// refuses when the remote branch is not under that commit.

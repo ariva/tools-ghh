@@ -244,6 +244,10 @@ pub struct RepoSettings {
     /// How many undo entries are kept (1-200). Default 20.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undo_keep: Option<usize>,
+    /// Pull (`F`) when both branches have new commits: "ask" (default),
+    /// "rebase" or "merge". git's own `pull.rebase` comes first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_mode: Option<String>,
 }
 
 impl RepoSettings {
@@ -268,6 +272,7 @@ impl RepoSettings {
         take!(watch_secs);
         take!(main_branch);
         take!(undo_journal);
+        take!(pull_mode);
         take!(undo_keep);
     }
 
@@ -448,6 +453,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if entry.undo_journal == defaults.undo_journal {
         entry.undo_journal = None;
+    }
+    if entry.pull_mode == defaults.pull_mode {
+        entry.pull_mode = None;
     }
     if entry.undo_keep == defaults.undo_keep {
         entry.undo_keep = None;
@@ -827,6 +835,13 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // How many branch changes the undo list (view 0) keeps: 1-200.
       // Default: 20. Older ones are dropped.
       undo_keep: 20,
+
+      // Pull (F) when your branch and the remote one both have new
+      // commits: "ask" (default) shows the question with one answer
+      // preselected; "rebase" or "merge" preselects that one and, when
+      // nothing speaks against it, does it without asking. git's own
+      // pull.rebase / branch.<name>.rebase, when set, come first.
+      pull_mode: "ask",
     },
   },
 }

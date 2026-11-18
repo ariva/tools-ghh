@@ -39,7 +39,9 @@ impl App {
                 KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab => {
                     self.context_menu = None;
                 }
-                KeyCode::Up => {
+                // The list keys of every list. Up and Down go around the
+                // ends; the page keys and Home / End stop at them.
+                KeyCode::Up | KeyCode::Char('k') => {
                     if let Some(menu) = self.context_menu.as_mut() {
                         menu.selected = menu
                             .selected
@@ -47,9 +49,27 @@ impl App {
                             .unwrap_or(menu.actions.len() - 1);
                     }
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::Char('j') => {
                     if let Some(menu) = self.context_menu.as_mut() {
                         menu.selected = (menu.selected + 1) % menu.actions.len();
+                    }
+                }
+                KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Char('g' | 'G' | 'p' | 'P') => {
+                    const PAGE: usize = 5;
+                    if let Some(menu) = self.context_menu.as_mut() {
+                        let last = menu.actions.len().saturating_sub(1);
+                        menu.selected = match key.code {
+                            KeyCode::Home | KeyCode::Char('g') => 0,
+                            KeyCode::End | KeyCode::Char('G') => last,
+                            KeyCode::PageUp | KeyCode::Char('P') => {
+                                menu.selected.saturating_sub(PAGE)
+                            }
+                            _ => (menu.selected + PAGE).min(last),
+                        };
                     }
                 }
                 KeyCode::Char(shortcut @ '0'..='9') => {
@@ -68,6 +88,11 @@ impl App {
                 }
                 _ => {}
             }
+            return false;
+        }
+        // About: any key closes it, and is not a key of the screen behind.
+        if self.show_about {
+            self.show_about = false;
             return false;
         }
         if self.show_help {

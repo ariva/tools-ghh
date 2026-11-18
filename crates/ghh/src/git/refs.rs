@@ -452,6 +452,60 @@ pub fn count_commits(repo_path: &Path, rev_list: &[&str]) -> usize {
         .unwrap_or(0)
 }
 
+/// What `branch` is configured to track: `(remote, branch on it)`. Read
+/// from the configuration, not from the refs, so a branch whose upstream
+/// was deleted on the remote still says what it tracked. `None`: it
+/// tracks nothing, or a local branch.
+pub fn tracked_branch(repo_path: &Path, branch: &str) -> Option<(String, String)> {
+    let config = |key: &str| {
+        git(repo_path, &["config", "--get", &format!("branch.{branch}.{key}")])
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let remote = config("remote").filter(|remote| remote != ".")?;
+    let merge = config("merge")?;
+    Some((remote, merge.strip_prefix("refs/heads/")?.to_string()))
+}
+
+/// Commits only in `ours` and only in `theirs`: `(ahead, behind)`.
+pub fn ahead_behind(repo_path: &Path, ours: &str, theirs: &str) -> Option<(usize, usize)> {
+    let out = git(
+        repo_path,
+        &["rev-list", "--left-right", "--count", &format!("{ours}...{theirs}")],
+    )
+    .ok()?;
+    let mut counts = out.split_whitespace().map(|n| n.parse().ok());
+    Some((counts.next()??, counts.next()??))
+}
+
+/// Paths that differ between two commits.
+pub fn files_between(repo_path: &Path, from: &str, to: &str) -> Vec<String> {
+    git(repo_path, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", from, to])
+        .map(|out| out.lines().map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// Move the checked-out branch forward to `to`, which must contain it.
+/// Uncommitted changes in files the move does not touch are carried
+/// along; when it would touch one, git refuses and nothing has changed.
+pub fn fast_forward(repo_path: &Path, to: &str) -> Result<()> {
+    git(repo_path, &["merge", "--ff-only", to]).map(|_| ())
+}
+
+/// Put the checked-out branch at `to`, keeping uncommitted changes: git
+/// refuses, changing nothing, when a changed file differs between the
+/// two commits.
+pub fn reset_keep(repo_path: &Path, to: &str) -> Result<()> {
+    git(repo_path, &["reset", "--keep", to]).map(|_| ())
+}
+
+/// Put the checked-out branch at `to` and touch nothing else: the files
+/// stay as they are, and what the commits left behind changed is staged.
+pub fn reset_soft(repo_path: &Path, to: &str) -> Result<()> {
+    git(repo_path, &["reset", "--soft", to]).map(|_| ())
+}
+
 pub fn upstream_of(repo_path: &Path, branch: &str) -> Option<String> {
     git(
         repo_path,

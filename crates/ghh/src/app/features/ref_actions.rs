@@ -93,12 +93,38 @@ pub enum RefOp {
         object: String,
         label: String,
     },
+    /// Soft reset of the current branch to a commit (DANGER).
+    ResetSoft(crate::app::features::reset::PendingReset),
+    /// Pull (`F`) on a branch that tracks nothing: make it track
+    /// `upstream`, then pull.
+    TrackAndPull {
+        branch: String,
+        upstream: String,
+    },
 }
 
 /// What an option of the choice popup does when accepted.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChoiceAction {
     Cancel,
+    /// Pull: stash the uncommitted changes, fast-forward, put them back.
+    PullStash {
+        branch: String,
+        upstream: String,
+    },
+    /// Pull, both sides have commits: rebase or merge.
+    PullIntegrate {
+        branch: String,
+        upstream: String,
+        rebase: bool,
+        keep_merges: bool,
+    },
+    /// Soft reset: what to do with the uncommitted changes was chosen;
+    /// the DANGER confirm follows.
+    ResetSoft(crate::app::features::reset::PendingReset),
+    /// Conflict popup of a pull.
+    PullContinue,
+    PullAbort,
     Switch(PendingSwitch),
     /// Remote proposal: local branch named by the input, tracking `remote`.
     SwitchNewTracking {
@@ -159,7 +185,7 @@ pub struct RefChoice {
     pub selected: usize,
 }
 
-fn option(label: impl Into<String>, action: ChoiceAction) -> ChoiceOption {
+pub(crate) fn option(label: impl Into<String>, action: ChoiceAction) -> ChoiceOption {
     ChoiceOption {
         label: label.into(),
         danger: false,
@@ -177,7 +203,7 @@ fn fit(text: &str) -> String {
 }
 
 impl App {
-    fn open_choice(&mut self, mut choice: RefChoice) {
+    pub(crate) fn open_choice(&mut self, mut choice: RefChoice) {
         choice.cursor = choice.input.as_ref().map_or(0, |(_, text)| text.chars().count());
         self.ref_choice = Some(choice);
         self.nav.push(Mode::RefChoice);
@@ -822,6 +848,8 @@ impl App {
             RefOp::Undo { id } => self.execute_undo(&id),
             RefOp::Forget { id } => self.forget_undo_entry(&id),
             RefOp::Push(what) => self.execute_push(what),
+            RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
+            RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
             RefOp::DeleteOnRemote {
                 remote,
                 full_ref,
@@ -885,6 +913,31 @@ impl App {
         };
         match chosen.action.clone() {
             ChoiceAction::Cancel => self.close_choice(),
+            ChoiceAction::PullStash { branch, upstream } => {
+                self.close_choice();
+                self.fast_forward_pull(branch, upstream, true);
+            }
+            ChoiceAction::PullIntegrate {
+                branch,
+                upstream,
+                rebase,
+                keep_merges,
+            } => {
+                self.close_choice();
+                self.integrate_pull(branch, upstream, rebase, keep_merges);
+            }
+            ChoiceAction::ResetSoft(pending) => {
+                self.close_choice();
+                self.confirm_reset_soft(pending);
+            }
+            ChoiceAction::PullContinue => {
+                self.close_choice();
+                self.continue_pull();
+            }
+            ChoiceAction::PullAbort => {
+                self.close_choice();
+                self.abort_pull();
+            }
             ChoiceAction::Switch(pending) => {
                 self.close_choice();
                 self.continue_switch(pending);

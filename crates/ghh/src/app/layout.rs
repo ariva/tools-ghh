@@ -134,6 +134,9 @@ const COMPACT_STRIP_BELOW: u16 = 100;
 /// Drawing (`ui::helpers::view_title`) and click testing both read this.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TitleLayout {
+    /// Columns `[start, end)` of the program name, first on the line: a
+    /// click on it opens the About popup.
+    pub name: (u16, u16),
     /// Text and columns `[start, end)` of each strip item, view 1 first.
     pub strip: Vec<(String, u16, u16)>,
     /// Column of the `│` between strip and hints.
@@ -148,6 +151,9 @@ pub(crate) struct TitleLayout {
     pub page: usize,
     pub pages: usize,
 }
+
+/// The program's name at the start of the first line.
+pub(crate) const APP_NAME: &str = "ghh";
 
 /// Text of the two pagers.
 pub(crate) fn pager_marks() -> (&'static str, &'static str) {
@@ -170,7 +176,9 @@ pub(crate) fn title_layout(
     let len = |text: &str| text.chars().count() as u16;
     let compact = width < COMPACT_STRIP_BELOW;
     let mut strip = Vec::new();
-    let mut column = 0u16;
+    // "│ ghh │ " comes first: the name between two dividers, then the views.
+    let name = (2, 2 + len(APP_NAME));
+    let mut column = name.1 + 3;
     for (index, label) in crate::app::features::views::VIEWS.iter().enumerate() {
         let key = crate::app::features::views::VIEW_KEYS[index];
         let text = if compact && index + 1 != current {
@@ -228,6 +236,7 @@ pub(crate) fn title_layout(
     }
     let next = (page + 1 < pages).then(|| pager(next_mark, &mut column));
     TitleLayout {
+        name,
         strip,
         divider,
         prev,

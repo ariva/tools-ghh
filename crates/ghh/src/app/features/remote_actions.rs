@@ -46,6 +46,14 @@ pub(crate) enum NetDone {
     Record(UndoAction),
     /// The undo entry with this id was carried out: remove it.
     UndoDone { id: String },
+    /// A rebase / merge step of a pull ended: see how.
+    PullStep,
+    /// The fetch of a pull (`F`): go on with the pull itself.
+    Pull {
+        branch: String,
+        remote: String,
+        remote_branch: String,
+    },
 }
 
 /// A network command in flight.
@@ -114,6 +122,12 @@ impl App {
             Ok(Ok(said)) => {
                 let repo = self.repo_path.clone();
                 match job.done {
+                    NetDone::Pull {
+                        branch,
+                        remote,
+                        remote_branch,
+                    } => return self.pull_after_fetch(branch, remote, remote_branch),
+                    NetDone::PullStep => return self.pull_step_done(said),
                     NetDone::Refresh => {}
                     NetDone::Record(action) => self.undo.record(&repo, action),
                     NetDone::UndoDone { id } => {

@@ -17,6 +17,13 @@ impl App {
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         let right_click = mouse.kind == MouseEventKind::Down(MouseButton::Right);
 
+        if self.show_about {
+            // Any click closes it; the wheel does nothing behind it.
+            if click {
+                self.show_about = false;
+            }
+            return false;
+        }
         if self.show_help {
             return self.mouse_in_help(mouse);
         }

@@ -67,6 +67,21 @@ pub enum UndoAction {
         old: String,
         new: String,
     },
+    /// A pull moved `branch` from `before` to `after` (`commits` came in).
+    Pulled {
+        branch: String,
+        before: String,
+        after: String,
+        commits: usize,
+    },
+    /// A soft reset moved `branch` back from `before` to `after`;
+    /// `commits` left the branch, their changes were left staged.
+    ResetSoft {
+        branch: String,
+        before: String,
+        after: String,
+        commits: usize,
+    },
     /// A branch or tag deleted on a remote (`refs/heads/x`, `refs/tags/v`).
     RemoteDeleted {
         remote: String,
@@ -103,6 +118,22 @@ impl UndoAction {
             Self::TagDeleted { name, .. } => format!("Deleted tag {name}"),
             Self::TagCreated { name, .. } => format!("Created tag {name}"),
             Self::TagRenamed { old, new } => format!("Renamed tag {old} to {new}"),
+            Self::Pulled {
+                branch, commits, ..
+            } => format!(
+                "Pulled {commits} commit{} into {branch}",
+                if *commits == 1 { "" } else { "s" }
+            ),
+            Self::ResetSoft {
+                branch,
+                after,
+                commits,
+                ..
+            } => format!(
+                "Reset {branch} to {} ({commits} commit{})",
+                short(after),
+                if *commits == 1 { "" } else { "s" }
+            ),
             Self::RemoteDeleted {
                 remote, full_ref, ..
             } => format!("Deleted {} on {remote}", ref_words(full_ref)),
@@ -138,6 +169,14 @@ impl UndoAction {
                 Some(saved) => ChangesOf::Stash(saved.clone()),
                 None => ChangesOf::Between(from.clone(), to.clone()),
             }),
+            // What the pull brought in.
+            Self::Pulled { before, after, .. } => {
+                Some(ChangesOf::Between(before.clone(), after.clone()))
+            }
+            // What the commits that left the branch had changed.
+            Self::ResetSoft { before, after, .. } => {
+                Some(ChangesOf::Between(after.clone(), before.clone()))
+            }
             Self::BranchRenamed { .. } | Self::UpstreamSet { .. } | Self::TagRenamed { .. } => None,
         }
     }
@@ -170,6 +209,9 @@ impl UndoAction {
             Self::TagDeleted { name, .. } => format!("Recreates tag {name} as it was."),
             Self::TagCreated { name, .. } => format!("Deletes tag {name} again."),
             Self::TagRenamed { old, .. } => format!("Renames the tag back to {old}."),
+            Self::Pulled { branch, before, .. } | Self::ResetSoft { branch, before, .. } => {
+                format!("Moves {branch} back to {}.", short(before))
+            }
             Self::RemoteDeleted { remote, .. } => {
                 format!("Pushes it back to {remote} (needs the network).")
             }
@@ -261,6 +303,14 @@ impl UndoAction {
                 format!("push {} back to {remote}", ref_words(full_ref)),
                 format!("git push {remote} {}:{full_ref}", short(object)),
             )],
+            Self::Pulled { branch, before, .. } => vec![step(
+                format!("move {branch} back to {}, keeping uncommitted changes", short(before)),
+                format!("git reset --keep {}", short(before)),
+            )],
+            Self::ResetSoft { branch, before, .. } => vec![step(
+                format!("move {branch} forward again to {}; files and index stay", short(before)),
+                format!("git reset --soft {}", short(before)),
+            )],
             Self::TagRenamed { old, new } => vec![
                 step(
                     format!("point tag {old} at what {new} holds"),
@@ -282,6 +332,12 @@ impl UndoAction {
                 snapshot: Some(_), ..
             } => Some("nothing; untracked files were never touched by the discard"),
             Self::RemoteDeleted { .. } => Some("what others did on the remote while it was gone"),
+            Self::Pulled { .. } => {
+                Some("nothing; the commits stay on the remote branch, F pulls them again")
+            }
+            Self::ResetSoft { .. } => {
+                Some("nothing of the commits; a stash made for the reset stays in the stash list")
+            }
             _ => None,
         }
     }
@@ -333,6 +389,16 @@ impl UndoAction {
             Self::TagDeleted { object, .. } => format!("Was at {}", commit(object)),
             Self::TagCreated { object, .. } => format!("Created at {}", commit(object)),
             Self::TagRenamed { old, new } => format!("Tag {old} is called {new} now"),
+            Self::Pulled { branch, before, after, .. } => format!(
+                "{branch} went from {} to {}",
+                short(before),
+                commit(after)
+            ),
+            Self::ResetSoft { branch, before, after, .. } => format!(
+                "{branch} went back from {} to {}",
+                commit(before),
+                short(after)
+            ),
             Self::RemoteDeleted { remote, object, .. } => {
                 format!("Was at {} on {remote}", commit(object))
             }
@@ -343,6 +409,9 @@ impl UndoAction {
     fn keep_hash(&self) -> Option<&str> {
         match self {
             Self::BranchDeleted { hash, .. } => Some(hash),
+            // After a rebase the commits before it are on no branch; after
+            // a reset the commits that left it are not either.
+            Self::Pulled { before, .. } | Self::ResetSoft { before, .. } => Some(before),
             Self::TagDeleted { object, .. } | Self::RemoteDeleted { object, .. } => Some(object),
             Self::Switched {
                 snapshot: Some(snapshot),
@@ -433,6 +502,33 @@ impl UndoAction {
             Self::RemoteDeleted { object, .. } => git::commit_summary(repo, object)
                 .is_none()
                 .then(|| format!("commit {} is no longer in this repository", short(object))),
+            Self::Pulled {
+                branch: name,
+                before,
+                after,
+                ..
+            }
+            | Self::ResetSoft {
+                branch: name,
+                before,
+                after,
+                ..
+            } => {
+                if let Some(operation) = git::operation_in_progress(repo) {
+                    Some(format!("a {operation} is in progress"))
+                } else if git::current_branch(repo).as_deref() != Some(name.as_str()) {
+                    Some(format!("you are no longer on {name}"))
+                } else if branch(name).as_deref() != Some(after.as_str()) {
+                    Some(format!(
+                        "{name} has moved since the {}",
+                        if matches!(self, Self::Pulled { .. }) { "pull" } else { "reset" }
+                    ))
+                } else if git::ref_hash(repo, before).is_none() {
+                    Some(format!("commit {} is no longer in the repository", short(before)))
+                } else {
+                    None
+                }
+            }
             Self::TagRenamed { old, new } => {
                 if git::tag_object(repo, new).is_none() {
                     Some(format!("tag {new} does not exist any more"))
@@ -521,6 +617,14 @@ impl UndoAction {
             Self::TagRenamed { old, new } => {
                 rename_tag(repo, new, old)?;
                 Ok(format!("Renamed tag {new} back to {old}."))
+            }
+            Self::Pulled { branch, before, .. } => {
+                git::reset_keep(repo, before)?;
+                Ok(format!("{branch} is back at {} (before the pull).", short(before)))
+            }
+            Self::ResetSoft { branch, before, .. } => {
+                git::reset_soft(repo, before)?;
+                Ok(format!("{branch} is at {} again (before the reset).", short(before)))
             }
             Self::RemoteDeleted {
                 remote,

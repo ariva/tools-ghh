@@ -358,8 +358,12 @@ pub enum ContextMenuAction {
     NewTagHere,
     /// Push the current branch up to this commit and no further (`w`).
     PushUpToHere,
+    /// Pull into the current branch (`F`).
+    Pull,
     EditCommit,
     SquashFromHere,
+    /// Soft reset of the current branch to this commit.
+    ResetSoftHere,
 }
 
 impl ContextMenuAction {
@@ -370,7 +374,10 @@ impl ContextMenuAction {
     /// Rewrites history — rendered below a divider so the eye learns the
     /// fence between "look" and "touch".
     pub fn is_destructive(self) -> bool {
-        matches!(self, Self::EditCommit | Self::SquashFromHere)
+        matches!(
+            self,
+            Self::EditCommit | Self::SquashFromHere | Self::ResetSoftHere
+        )
     }
 
     pub fn label(self, clipboard_available: bool) -> &'static str {
@@ -392,6 +399,8 @@ impl ContextMenuAction {
             Self::PushUpToHere => "Push the branch up to here\u{2026} (w)",
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",
+            Self::Pull => "Pull into the current branch  F",
+            Self::ResetSoftHere => "Reset branch to here, keep changes staged\u{2026} (soft)",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",
             Self::PasteClipboard => "No clipboard",
         }

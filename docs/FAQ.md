@@ -50,6 +50,9 @@ file, and `just check` fails on a number out of order.
 | 1.31 | `PgUp` / `PgDn` scroll the wrong pane. | they act on the pane that has the focus (yellow border), like `j`/`k`, `p`/`P` and `g`/`G`; `Tab` moves the focus | |
 | 1.32 | I hid the commits pane with `v` in local branches. Why is it still there in remote branches? | every view has its own `v`: commit list, local branches, remote branches, tags, undo. Each is kept while you move between views and after a restart | [settings](SETTINGS.md) |
 | 1.33 | I have ten local commits and want to push only the first four. | in the commit list put the cursor on the fourth and press `w` (or `.` → "Push the branch up to here…"): the branch is pushed up to that commit, the rest stays local. From a shell: `git push origin <commit>:refs/heads/<branch>` | [branches and tags](BRANCHES-AND-TAGS.md#push-only-up-to-a-commit) |
+| 1.34 | How do I pull? | `F` in any view: it fetches the remote of the current branch and fast-forwards. Uncommitted changes are kept; when the pull rewrites a file you changed it asks first (stash, pull, put back). When both sides have new commits it asks once: rebase or merge. `U` undoes a pull | [branches and tags](BRANCHES-AND-TAGS.md#pull) |
+| 1.35 | A pull stopped on a conflict. What now? | resolve the files in your editor; in staging (`5`) they are on top, marked `[U]` — `Space` marks one resolved; then `F` and Continue. Or `F` and Abort: everything is as before the pull, uncommitted changes included. The status line of every view reminds you until then | [branches and tags](BRANCHES-AND-TAGS.md#a-conflict) |
+| 1.36 | Can pull always rebase (or always merge) without asking? | `pull_mode: "rebase"` or `"merge"` in the settings, or git's own `pull.rebase`. A rebase still asks when it would rewrite a commit that is already on another remote branch | [settings](SETTINGS.md) |
 
 ## 2. Finding commits
 
@@ -81,6 +84,7 @@ force-push afterwards. Each asks before doing anything.
 | 3.7 | A move stopped on a conflict. Now what? | fix the files, stage them, press `E`: continue or abort. Plain `git rebase --continue` / `--abort` works too | [README](../README.md#move-a-commit-up-or-down-e) |
 | 3.8 | Why can't I move this commit? | only commits above the newest merge can move, and the working tree must be clean | |
 | 3.9 | I rewrote something by mistake. How do I get it back? | `git reflog` in a shell shows the branch before the change; `git reset --hard <that hash>` returns to it | |
+| 3.10 | How do I take my last commits apart again but keep their changes? | in the commit list, `.` on the commit to go back to, "Reset branch to here, keep changes staged…" (a soft reset: `git reset --soft <commit>`). The commits above leave the branch, their changes are staged. Uncommitted changes of your own can be stashed first; it asks as DANGER and `U` undoes it | [README](../README.md) |
 
 ## 4. Staging and stashes
 
@@ -129,6 +133,7 @@ force-push afterwards. Each asks before doing anything.
 | 6.8 | The help popup is cut off at the bottom. | it scrolls when the terminal is too short for it: `j`/`k`, `PgDn`/`PgUp` (or `p`/`P`), `g`/`G`, or the mouse wheel; the title says so and the right border shows where you are | |
 | 6.9 | "Repository changed outside ghh. r: reload" does not go away. | HEAD is not the commit the list was loaded for; `r` reloads. It also goes away when HEAD is back where it was | [README](../README.md#changes-made-outside-ghh-r) |
 | 6.10 | `Ctrl+Shift+Enter` in the message editor adds a line instead of saving. | the terminal does not tell `Ctrl+Shift+Enter` from `Enter`; use `Ctrl+S`, or `Esc` and then `Enter` | [README](../README.md#message-editor) |
+| 6.11 | Which version of ghh is this? | click `ghh` at the start of the first line: the About popup shows version, build hash and date, author, license and where the source is. From a shell: `ghh --version` | |
 
 ## Keeping this file and the help popup in step
 

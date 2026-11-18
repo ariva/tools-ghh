@@ -83,6 +83,8 @@ pub struct App {
     pub undo_view: Option<crate::app::features::undo::UndoViewState>,
     /// The network command running in the background, if any.
     pub net_job: Option<crate::app::features::remote_actions::NetJob>,
+    /// A pull whose rebase / merge stopped on a conflict (`F` goes on).
+    pub pull_state: Option<crate::app::features::pull::PullState>,
     pub working_tree: crate::app::features::working_tree::WorkingTreeState,
     /// Background readings of the repository and the "changed outside" notice.
     pub repo_watch: crate::app::features::repo_watch::RepoWatchState,
@@ -104,6 +106,8 @@ pub struct App {
     pub show_commit_diff: bool,
     pub commit_list_focus: CommitListFocus,
     pub show_help: bool,
+    /// The About popup is open (a click on `ghh` in the first line).
+    pub show_about: bool,
     /// Page of key hints shown on the first screen row (narrow terminals).
     pub(crate) hints_page: usize,
     /// First help line shown, when the text is longer than the popup.
@@ -211,6 +215,7 @@ impl App {
             undo,
             undo_view: None,
             net_job: None,
+            pull_state: None,
             working_tree: Default::default(),
             repo_watch: crate::app::features::repo_watch::RepoWatchState::new(
                 settings.resolved.watch_secs,
@@ -229,6 +234,7 @@ impl App {
             show_commit_diff,
             commit_list_focus: CommitListFocus::List,
             show_help: false,
+            show_about: false,
             hints_page: 0,
             help_scroll: 0,
             context_menu: None,
@@ -307,6 +313,7 @@ impl App {
             logs: self.settings.resolved.logs.clone(),
             main_branch: self.settings.resolved.main_branch.clone(),
             undo_journal: self.settings.resolved.undo_journal.clone(),
+            pull_mode: self.settings.resolved.pull_mode.clone(),
             undo_keep: self.settings.resolved.undo_keep,
             watch_secs: self.settings.resolved.watch_secs,
             splits: Some(self.splits),

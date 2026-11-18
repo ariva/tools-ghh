@@ -65,6 +65,7 @@ impl App {
         actions.push(ContextMenuAction::ShowRefsHere);
         actions.push(ContextMenuAction::NewBranchHere);
         actions.push(ContextMenuAction::NewTagHere);
+        actions.push(ContextMenuAction::PushUpToHere);
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
         actions.push(ContextMenuAction::SquashFromHere);
@@ -131,6 +132,7 @@ impl App {
             ContextMenuAction::ShowRefsHere => self.show_refs_at_selected_commit(),
             ContextMenuAction::NewBranchHere => self.ask_new_ref_at_selected_commit(false),
             ContextMenuAction::NewTagHere => self.ask_new_ref_at_selected_commit(true),
+            ContextMenuAction::PushUpToHere => self.ask_push_up_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {
                     self.enter_edit();
@@ -206,6 +208,7 @@ impl App {
             | ContextMenuAction::ShowRefsHere
             | ContextMenuAction::NewBranchHere
             | ContextMenuAction::NewTagHere
+            | ContextMenuAction::PushUpToHere
             | ContextMenuAction::EditCommit
             | ContextMenuAction::SquashFromHere => String::new(),
         };

@@ -437,6 +437,21 @@ pub fn current_branch(repo_path: &Path) -> Option<String> {
 }
 
 /// What `branch` tracks (`origin/main`), if anything.
+/// `ancestor` is `descendant` or lies under it in the history.
+pub fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> bool {
+    git(repo_path, &["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
+}
+
+/// How many commits `rev_list` arguments name (`["a..b"]`, `["x", "--not", "--remotes=origin"]`).
+pub fn count_commits(repo_path: &Path, rev_list: &[&str]) -> usize {
+    let mut args = vec!["rev-list", "--count"];
+    args.extend(rev_list);
+    git(repo_path, &args)
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 pub fn upstream_of(repo_path: &Path, branch: &str) -> Option<String> {
     git(
         repo_path,

@@ -131,6 +131,8 @@ impl App {
                         "           terminal); a click on …› or ‹… does the same",
                         "── Other ──",
                         "f          fetch all remotes (background; works in every view)",
+                        "w          push the current branch up to the selected commit:",
+                        "           newer commits stay local (asks first, never forced)",
                         "r, F5      reload the list (after a commit, pull or branch",
                         "           switch outside ghh; row 0 and labels follow alone)",
                         "h / ?      open help",

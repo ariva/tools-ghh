@@ -334,6 +334,10 @@ Changing branches:
   here…", "Branches / tags at this commit".
 - The lists follow branches and tags changed in another terminal; a branch
   checked out in another worktree is marked `w` and left alone.
+- Push only part of your work: in the commit list `w` on a commit pushes
+  the current branch up to that commit; the newer ones stay local
+  (`git push origin <commit>:refs/heads/<branch>`). It asks first and is
+  never forced.
 - The remote: `f` fetches (with prune; `f` works in every view), `w` pushes the branch or tag
   (asks; never forced), `X` deletes it on the remote (DANGER). They run in
   the background; the status line names the one running. Every flow, popup

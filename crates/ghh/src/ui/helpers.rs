@@ -381,6 +381,140 @@ mod selection_geometry_tests {
     }
 }
 
+/// Names of the branches and tags ghh knows, with what each is: the
+/// names a question in a popup can be about.
+pub type RefKinds = std::collections::HashMap<String, crate::git::RefKind>;
+
+/// Every branch and tag that has a label in the commit list.
+pub fn ref_kinds(app: &crate::app::App) -> RefKinds {
+    (app.ref_labels.values().flatten())
+        .map(|label| (label.name.clone(), label.kind))
+        .collect()
+}
+
+/// A line of a question (confirm and choice popups) with what it names
+/// set off in colour. The text itself is not changed; `base` is the style
+/// of everything else.
+///
+/// - a branch or tag ghh knows: local branch blue, remote branch orange,
+///   tag light yellow — also a name the popup had to cut (`feature/lo...`)
+///   and a `<remote>/…` branch that does not exist yet (a first push);
+/// - a commit hash: yellow;
+/// - a commit message (between double quotes): plain, not bold;
+/// - the author right after it (`"message" (Author)`): cyan.
+pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<'static>> {
+    use crate::git::RefKind;
+    const LOCAL: Color = Color::Indexed(75);
+    const REMOTE: Color = Color::Indexed(172);
+    let kind_colour = |kind: &RefKind| match kind {
+        RefKind::Branch => LOCAL,
+        RefKind::RemoteBranch => REMOTE,
+        RefKind::Tag => Color::LightYellow,
+    };
+    // Remotes: what the known remote branches start with, and `origin`.
+    let is_remote = |name: &str| {
+        name == "origin"
+            || refs.iter().any(|(known, kind)| {
+                *kind == RefKind::RemoteBranch
+                    && known.split('/').next() == Some(name)
+            })
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut plain = String::new();
+    let flush = |spans: &mut Vec<Span<'static>>, plain: &mut String| {
+        if !plain.is_empty() {
+            spans.push(Span::styled(std::mem::take(plain), base));
+        }
+    };
+    // A word without what a sentence puts around it: "(main)", "topic?".
+    let colour_of = |word: &str| -> Option<Color> {
+        if let Some(kind) = refs.get(word) {
+            return Some(kind_colour(kind));
+        }
+        // Cut by the popup: the start of exactly the names it could be.
+        if let Some(stem) = word.strip_suffix("...").filter(|stem| stem.len() >= 3) {
+            let mut kinds = refs
+                .iter()
+                .filter(|(known, _)| known.starts_with(stem))
+                .map(|(_, kind)| kind);
+            if let Some(first) = kinds.next() {
+                return Some(kind_colour(first));
+            }
+        }
+        // A branch on a remote that is not there yet: `origin/new-branch`.
+        if let Some((remote, branch)) = word.split_once('/')
+            && !branch.is_empty()
+            && is_remote(remote)
+        {
+            return Some(REMOTE);
+        }
+        let hash = (7..=40).contains(&word.len())
+            && word.chars().all(|c| c.is_ascii_hexdigit())
+            && word.chars().any(|c| c.is_ascii_digit());
+        hash.then_some(Color::Yellow)
+    };
+    let mut rest = line;
+    while !rest.is_empty() {
+        // A commit message: from one double quote to the next; and the
+        // author in brackets right after it.
+        if let Some(inner) = rest.strip_prefix('"')
+            && let Some(end) = inner.find('"')
+        {
+            plain.push('"');
+            flush(&mut spans, &mut plain);
+            spans.push(Span::styled(
+                inner[..end].to_string(),
+                base.remove_modifier(Modifier::BOLD),
+            ));
+            plain.push('"');
+            rest = &inner[end + 1..];
+            if let Some(author) = rest.strip_prefix(" (")
+                && let Some(close) = author.find(')')
+            {
+                plain.push_str(" (");
+                flush(&mut spans, &mut plain);
+                spans.push(Span::styled(author[..close].to_string(), base.fg(Color::Cyan)));
+                plain.push(')');
+                rest = &author[close + 1..];
+            }
+            continue;
+        }
+        let stop = rest
+            .char_indices()
+            .find(|(at, c)| c.is_whitespace() || (*c == '"' && *at > 0))
+            .map_or(rest.len(), |(at, _)| at);
+        if stop == 0 {
+            // Whitespace, or a quote that opens nothing.
+            let c = rest.chars().next().unwrap_or(' ');
+            plain.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let word = &rest[..stop];
+        rest = &rest[stop..];
+        let around: &[char] = &['(', ')', '[', ']', '\'', '?', ',', ':', ';', '!'];
+        let core = word.trim_matches(around);
+        // A full stop ends a sentence, and is part of a name like v1.2 or
+        // of the three that mark a cut name.
+        let core = if refs.contains_key(core) || core.ends_with("...") {
+            core
+        } else {
+            core.trim_end_matches('.')
+        };
+        match (colour_of(core), word.find(core)) {
+            (Some(colour), Some(at)) if !core.is_empty() => {
+                plain.push_str(&word[..at]);
+                flush(&mut spans, &mut plain);
+                spans.push(Span::styled(core.to_string(), base.fg(colour)));
+                plain.push_str(&word[at + core.len()..]);
+            }
+            _ => plain.push_str(word),
+        }
+    }
+    flush(&mut spans, &mut plain);
+    spans
+}
+
 /// A one-line input with its cursor, for a field `width` cells wide: the
 /// character under the cursor is shown black on yellow (a yellow cell
 /// after the last one), and a text longer than the field scrolls so the

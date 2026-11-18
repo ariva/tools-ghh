@@ -474,6 +474,9 @@ impl App {
             KeyCode::Char('n') => self.move_search_match(true),
             KeyCode::Char('N') => self.move_search_match(false),
             // z "zooms" the list to the search matches, Z drops the search.
+            // w is push, as in the branches view: here the current branch
+            // up to the selected commit.
+            KeyCode::Char('w') => self.ask_push_up_to_selected(),
             KeyCode::Char('z') => self.toggle_search_filter(),
             KeyCode::Char('Z') => self.clear_search_results(),
             KeyCode::Char('r') | KeyCode::F(5) => {

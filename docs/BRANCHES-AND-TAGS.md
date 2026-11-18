@@ -384,6 +384,33 @@ a tag pushes the tag.
   history was rewritten) fails with git's message and changes nothing.
 - A push cannot be undone from ghh; the confirm says so.
 
+#### Push only up to a commit
+
+In the commit list, `w` on a commit (or "Push the branch up to here…" in
+the `.` menu) pushes the current branch up to that commit and no further:
+ten local commits, the cursor on the fourth, four go and six stay local.
+
+```text
+┌ Confirm ──────────────────────────────────────────────┐
+│  Push feature to origin/feature up to 7c1d2aa?        │
+│  "search: tabs" (Ned Flanders)                        │
+│  4 commits go, 6 newer stay local.                    │
+│  Cannot be undone from ghh: nothing is ever forced.   │
+└───────────────────────────────────────────────────────┘
+```
+
+- The local branch is not touched; afterwards the `origin/feature` label
+  sits on that commit in the list and the status line says how many
+  commits are still local.
+- A branch that was never pushed: the remote branch is created at that
+  commit and the local one tracks it afterwards.
+- Refused before anything is asked, with the reason: a detached HEAD, a
+  commit that is not on the current branch, a commit the remote already
+  has, no remote.
+- The remote branch has commits that are not under the selected one: the
+  confirm says git will refuse, and it does — nothing changes.
+- The same from a shell: `git push origin 7c1d2aa:refs/heads/feature`.
+
 ### Delete on the remote
 
 `X` on a remote branch deletes that branch on its remote. `X` on a local

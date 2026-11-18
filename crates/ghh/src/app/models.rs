@@ -356,6 +356,8 @@ pub enum ContextMenuAction {
     ShowRefsHere,
     NewBranchHere,
     NewTagHere,
+    /// Push the current branch up to this commit and no further (`w`).
+    PushUpToHere,
     EditCommit,
     SquashFromHere,
 }
@@ -387,6 +389,7 @@ impl ContextMenuAction {
             Self::ShowRefsHere => "Branches / tags at this commit",
             Self::NewBranchHere => "New branch here\u{2026}",
             Self::NewTagHere => "New tag here\u{2026}",
+            Self::PushUpToHere => "Push the branch up to here\u{2026} (w)",
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",

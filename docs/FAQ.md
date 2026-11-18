@@ -49,6 +49,7 @@ file, and `just check` fails on a number out of order.
 | 1.30 | Can I make a pane wider or taller? | drag the border between two panes with the mouse, in every view. Each view (commit list, staging, stashes, branches and tags, undo) keeps its own sizes; they are saved on quit and restored | [settings](SETTINGS.md) |
 | 1.31 | `PgUp` / `PgDn` scroll the wrong pane. | they act on the pane that has the focus (yellow border), like `j`/`k`, `p`/`P` and `g`/`G`; `Tab` moves the focus | |
 | 1.32 | I hid the commits pane with `v` in local branches. Why is it still there in remote branches? | every view has its own `v`: commit list, local branches, remote branches, tags, undo. Each is kept while you move between views and after a restart | [settings](SETTINGS.md) |
+| 1.33 | I have ten local commits and want to push only the first four. | in the commit list put the cursor on the fourth and press `w` (or `.` → "Push the branch up to here…"): the branch is pushed up to that commit, the rest stays local. From a shell: `git push origin <commit>:refs/heads/<branch>` | [branches and tags](BRANCHES-AND-TAGS.md#push-only-up-to-a-commit) |
 
 ## 2. Finding commits
 

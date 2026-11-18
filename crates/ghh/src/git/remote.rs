@@ -136,6 +136,15 @@ pub fn push_branch(
     net_git(repo_path, &args).map(|_| ())
 }
 
+/// Push the branch only up to `hash`: `remote_branch` on the remote moves
+/// to that commit, the newer local commits stay local. Never forced: git
+/// refuses when the remote branch is not under that commit.
+/// (`git push <remote> <hash>:refs/heads/<branch>`)
+pub fn push_commit(repo_path: &Path, remote: &str, hash: &str, remote_branch: &str) -> Result<()> {
+    let refspec = format!("{hash}:refs/heads/{remote_branch}");
+    net_git(repo_path, &["push", remote, &refspec]).map(|_| ())
+}
+
 pub fn push_tag(repo_path: &Path, remote: &str, tag: &str) -> Result<()> {
     let refspec = format!("refs/tags/{tag}");
     net_git(repo_path, &["push", remote, &refspec]).map(|_| ())

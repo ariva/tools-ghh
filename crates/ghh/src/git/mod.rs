@@ -23,6 +23,7 @@ pub use history::{
 };
 pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageState};
 pub use refs::{
+    count_commits, is_ancestor,
     ChangesOf, changes_text,
     MergeInfo, RefEntry, RefGroup, RefLogLine, apply_snapshot, branch_name_problem,
     checkout_history, commit_summary, commits_only_on, create_branch, create_tag, current_branch,
@@ -32,6 +33,7 @@ pub use refs::{
     switch_new_tracking, tag_name_problem, tag_object, upstream_of,
 };
 pub use remote::{
+    push_commit,
     default_remote, delete_on_remote, fetch_prune, last_fetch, push_branch, push_object, push_tag,
     remote_object, split_remote_branch,
 };

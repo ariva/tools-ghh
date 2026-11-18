@@ -60,6 +60,7 @@ impl App {
             "E: move".into(),
             "r: reload".into(),
             "f: fetch".into(),
+            "w: push up to here".into(),
             "-: previous branch".into(),
             "U: undo".into(),
             format!("l: view {}", self.commit_list_view.label()),

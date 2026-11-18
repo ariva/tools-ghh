@@ -475,7 +475,11 @@ impl App {
             Mode::Confirm(action, _) => action,
             _ => return None,
         };
-        let popup = confirm_popup_rect_in(action.is_dangerous(), Self::screen_area()?);
+        let popup = confirm_popup_rect_in(
+            action.is_dangerous(),
+            action.prompt_lines().len(),
+            Self::screen_area()?,
+        );
         let button_y = popup.y
             + action.prompt_lines().len() as u16
             + if action.is_dangerous() { 4 } else { 3 };
@@ -1271,8 +1275,14 @@ pub fn edit_popup_rect_in(area: Rect) -> Rect {
 
 /// Confirm popup rect for a given action shape — ONE source for renderer
 /// and hit-testing.
-pub fn confirm_popup_rect_in(dangerous: bool, area: Rect) -> Rect {
-    crate::ui::helpers::centered_rect(58, if dangerous { 10 } else { 9 }, area)
+///
+/// As tall as the question needs: borders, a blank row, the DANGER row,
+/// the `lines` of the prompt, a blank row and the buttons. A fixed height
+/// cut the buttons off a prompt of five lines.
+pub fn confirm_popup_rect_in(dangerous: bool, lines: usize, area: Rect) -> Rect {
+    let danger_row = u16::from(dangerous);
+    let needed = lines as u16 + 5 + danger_row;
+    crate::ui::helpers::centered_rect(58, needed.max(9 + danger_row), area)
 }
 
 /// Multiline editor popup rect (commit/squash message editors) — ONE source

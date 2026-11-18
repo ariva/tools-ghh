@@ -27,6 +27,15 @@ pub enum PushWhat {
         remote: String,
         name: String,
     },
+    /// The current branch, but only up to one of its commits.
+    BranchUpTo {
+        remote: String,
+        local: String,
+        remote_branch: String,
+        hash: String,
+        /// First push: the local branch tracks the remote one afterwards.
+        set_upstream: bool,
+    },
 }
 
 /// What happens in the app when a network command ended well.
@@ -216,6 +225,92 @@ impl App {
         }
     }
 
+    /// `w` in the commit list: push the current branch up to the selected
+    /// commit and no further, after a confirm. What is newer stays local.
+    pub(crate) fn ask_push_up_to_selected(&mut self) {
+        let repo = self.repo_path.clone();
+        let Some(commit) = self.selected_commit().cloned() else {
+            self.status_message = Some("Select the commit to push up to.".into());
+            return;
+        };
+        let Some(branch) = git::current_branch(&repo) else {
+            self.status_message = Some("Not on a branch (detached HEAD): nothing to push.".into());
+            return;
+        };
+        let at = short(&commit.hash).to_string();
+        if !git::is_ancestor(&repo, &commit.hash, &format!("refs/heads/{branch}")) {
+            self.status_message = Some(format!("{at} is not on {branch}: not pushed."));
+            return;
+        }
+        // The branch it tracks, when that still exists on the remote.
+        let tracked = git::upstream_of(&repo, &branch).and_then(|upstream| {
+            let hash = git::ref_hash(&repo, &format!("refs/remotes/{upstream}"))?;
+            let (remote, remote_branch) = git::split_remote_branch(&repo, &upstream)?;
+            Some((remote, remote_branch, hash))
+        });
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let (remote, remote_branch, set_upstream, goes, warning) = match tracked {
+            Some((remote, remote_branch, there)) => {
+                if git::is_ancestor(&repo, &commit.hash, &there) {
+                    self.status_message = Some(format!(
+                        "Nothing to push: {at} is already on {remote}/{remote_branch}."
+                    ));
+                    return;
+                }
+                let goes = git::count_commits(&repo, &[&format!("{there}..{}", commit.hash)]);
+                let warning = (!git::is_ancestor(&repo, &there, &commit.hash)).then(|| {
+                    format!("{remote}/{remote_branch} has other commits: git will refuse.")
+                });
+                (remote, remote_branch, false, goes, warning)
+            }
+            None => {
+                let Some(remote) = git::default_remote(&repo) else {
+                    self.status_message = Some("No remote to push to.".into());
+                    return;
+                };
+                let known = format!("--remotes={remote}");
+                let goes = git::count_commits(&repo, &[&commit.hash, "--not", &known]);
+                let first = Some(format!("First push: {branch} will track {remote}/{branch}."));
+                (remote, branch.clone(), true, goes, first)
+            }
+        };
+        let stay = git::count_commits(&repo, &[&format!("{}..refs/heads/{branch}", commit.hash)]);
+        let mut lines = vec![
+            fit(&format!("Push {branch} to {remote}/{remote_branch} up to {at}?")),
+            // The message gives way, so the line still ends with its
+            // quote and the author.
+            {
+                let author = crate::ui::helpers::truncate(&commit.author_name, 18);
+                let room = 52usize.saturating_sub(author.chars().count() + 5);
+                let message = crate::ui::helpers::truncate(&commit.message, room);
+                format!("\"{message}\" ({author})")
+            },
+            // What goes and what stays, set apart: it is the answer to
+            // "how much am I about to share".
+            String::new(),
+            fit(&format!(
+                "{goes} commit{} go{}, {stay} newer stay{} local.",
+                plural(goes),
+                if goes == 1 { "es" } else { "" },
+                if stay == 1 { "s" } else { "" }
+            )),
+            String::new(),
+        ];
+        lines.extend(warning.map(|text| fit(&text)));
+        lines.push("Cannot be undone from ghh: nothing is ever forced.".into());
+        self.confirm_net(
+            RefOp::Push(PushWhat::BranchUpTo {
+                remote,
+                local: branch,
+                remote_branch,
+                hash: commit.hash,
+                set_upstream,
+            }),
+            lines,
+            false,
+        );
+    }
+
     /// `X`: delete the selected branch or tag on the remote — DANGER.
     pub(crate) fn ask_delete_on_remote(&mut self) {
         let Some(entry) = self.refs.as_ref().and_then(|refs| refs.selected()).cloned() else {
@@ -305,6 +400,40 @@ impl App {
                 self.start_net_job(label, NetDone::Refresh, move |repo| {
                     git::push_branch(repo, &remote, &local, &remote_branch, set_upstream)?;
                     Ok(format!("Pushed {local} to {remote}/{remote_branch}."))
+                });
+            }
+            PushWhat::BranchUpTo {
+                remote,
+                local,
+                remote_branch,
+                hash,
+                set_upstream,
+            } => {
+                let at = short(&hash).to_string();
+                let label = format!("Pushing {local} up to {at} to {remote}");
+                self.start_net_job(label, NetDone::Refresh, move |repo| {
+                    // Asked a moment ago; the branch may have been rewritten since.
+                    let branch_ref = format!("refs/heads/{local}");
+                    if !git::is_ancestor(repo, &hash, &branch_ref) {
+                        return Err(git::Error::Cli(format!("{at} is no longer on {local}")));
+                    }
+                    git::push_commit(repo, &remote, &hash, &remote_branch)?;
+                    let mut said = format!("Pushed {local} up to {at} to {remote}/{remote_branch}.");
+                    if set_upstream {
+                        let upstream = format!("{remote}/{remote_branch}");
+                        match git::set_upstream(repo, &local, Some(&upstream)) {
+                            Ok(()) => said.push_str(&format!(" {local} tracks it now.")),
+                            Err(e) => said.push_str(&format!(" Tracking not set: {e}")),
+                        }
+                    }
+                    let stay = git::count_commits(repo, &[&format!("{hash}..{branch_ref}")]);
+                    if stay > 0 {
+                        said.push_str(&format!(
+                            " {stay} commit{} still local.",
+                            if stay == 1 { "" } else { "s" }
+                        ));
+                    }
+                    Ok(said)
                 });
             }
             PushWhat::Tag { remote, name } => {
@@ -402,6 +531,122 @@ mod tests {
     fn confirm_is(app: &App, danger: bool, yes: bool) -> bool {
         matches!(app.mode(), Mode::Confirm(ConfirmAction::RefOp { danger: d, .. }, y)
             if *d == danger && *y == yes)
+    }
+
+    /// `w` in the commit list pushes the current branch up to the selected
+    /// commit and no further; what is newer stays local.
+    #[test]
+    fn push_up_to_the_selected_commit() {
+        use crate::git::refs::testing::commit;
+        let dir = repo("net-push-upto");
+        let origin = dir.parent().unwrap().join("origin.git");
+        let on_origin = |full: &str| git::ref_hash(&origin, full);
+        let local = |full: &str| git::ref_hash(&dir, full);
+        for n in 1..=4 {
+            commit(&dir, "m.txt", &format!("local {n}"));
+        }
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let reload = |app: &mut App| {
+            let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+            app.replace_commits(commits);
+        };
+        let select = |app: &mut App, message: &str| -> String {
+            let idx = (app.commits.iter())
+                .position(|c| c.message == message)
+                .unwrap_or_else(|| panic!("{message} not in the list"));
+            app.select_commit_idx(idx);
+            assert_eq!(app.selected_commit_index(), Some(idx));
+            app.commits[idx].hash.clone()
+        };
+        let question = |app: &App| match app.mode() {
+            Mode::Confirm(action, _) => action.prompt_lines().join("\n"),
+            _ => panic!("no question asked: {:?}", app.status_message),
+        };
+        reload(&mut app);
+        let tip = local("refs/heads/main").unwrap();
+        let before = on_origin("refs/heads/main");
+
+        // Two of the four: asked first, Yes preselected, No changes nothing.
+        let second = select(&mut app, "local 2");
+        press(&mut app, KeyCode::Char('w'));
+        assert!(confirm_is(&app, false, true));
+        let text = question(&app);
+        assert!(text.contains(&format!("Push main to origin/main up to {}?", &second[..7])), "{text}");
+        assert!(text.contains("\"local 2\" (Tester)"), "{text}");
+        assert!(text.contains("2 commits go, 2 newer stay local."), "{text}");
+        assert!(text.contains("nothing is ever forced"), "{text}");
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.net_job.is_none());
+        assert_eq!(on_origin("refs/heads/main"), before);
+
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.net_job.as_ref().unwrap().label.contains("Pushing main up to"));
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/main").as_deref(), Some(second.as_str()));
+        assert_eq!(local("refs/heads/main").as_deref(), Some(tip.as_str()), "local as it was");
+        assert!(status(&app).contains("Pushed main up to") && status(&app).contains("2 commits still local."), "{}", status(&app));
+        // The label of the remote branch is on that commit now.
+        let labels = app.ref_labels.get(&second).cloned().unwrap_or_default();
+        assert!(labels.iter().any(|label| label.name == "origin/main"), "{labels:?}");
+
+        // What is on the remote already is not pushed again.
+        select(&mut app, "local 1");
+        press(&mut app, KeyCode::Char('w'));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(status(&app).contains("already on origin/main"), "{}", status(&app));
+        // One more, counted from what the remote has now.
+        select(&mut app, "local 3");
+        press(&mut app, KeyCode::Char('w'));
+        assert!(question(&app).contains("1 commit goes, 1 newer stays local."), "{}", question(&app));
+        press(&mut app, KeyCode::Esc);
+        // No commit under the cursor; a detached HEAD.
+        app.list_state.select(None);
+        press(&mut app, KeyCode::Char('w'));
+        assert!(status(&app).contains("Select the commit"));
+        run(&dir, &["checkout", "-q", "--detach"]);
+        select(&mut app, "local 3");
+        press(&mut app, KeyCode::Char('w'));
+        assert!(status(&app).contains("Not on a branch"));
+        run(&dir, &["checkout", "-q", "main"]);
+        // A commit of another branch is not on this one.
+        let other = local("refs/heads/topic").unwrap();
+        assert!(!git::is_ancestor(&dir, &other, "refs/heads/main"));
+
+        // A branch that was never pushed: its first commit only, and it
+        // tracks the remote branch afterwards.
+        run(&dir, &["checkout", "-q", "-b", "fresh"]);
+        commit(&dir, "f.txt", "fresh 1");
+        commit(&dir, "f.txt", "fresh 2");
+        reload(&mut app);
+        let first = select(&mut app, "fresh 1");
+        press(&mut app, KeyCode::Char('w'));
+        let text = question(&app);
+        assert!(text.contains("First push: fresh will track origin/fresh."), "{text}");
+        assert!(text.contains("1 newer stays local."), "{text}");
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/fresh").as_deref(), Some(first.as_str()));
+        assert_eq!(git::upstream_of(&dir, "fresh").as_deref(), Some("origin/fresh"));
+        assert!(status(&app).contains("fresh tracks it now"), "{}", status(&app));
+
+        // The remote branch is not under the commit: said before, refused
+        // by git, nothing changed anywhere.
+        run(&dir, &["checkout", "-q", "main"]);
+        run(&dir, &["reset", "-q", "--hard", "HEAD~3"]);
+        commit(&dir, "m.txt", "another way");
+        reload(&mut app);
+        let diverged = select(&mut app, "another way");
+        press(&mut app, KeyCode::Char('w'));
+        assert!(question(&app).contains("has other commits: git will refuse."), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert!(status(&app).contains("failed, nothing changed"), "{}", status(&app));
+        assert_eq!(on_origin("refs/heads/main").as_deref(), Some(second.as_str()));
+        assert_eq!(local("refs/heads/main").as_deref(), Some(diverged.as_str()));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

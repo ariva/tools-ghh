@@ -250,7 +250,8 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
     }
 
     if render_mode_popup && let Mode::Confirm(action, yes_selected) = &app.mode() {
-        super::popups::render_confirm_popup(frame, action, *yes_selected, area);
+        let refs = super::helpers::ref_kinds(app);
+        super::popups::render_confirm_popup(frame, action, *yes_selected, area, &refs);
     }
 
     if render_mode_popup
@@ -278,7 +279,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         && matches!(app.mode(), Mode::RefChoice)
         && let Some(choice) = &app.ref_choice
     {
-        popups::render_choice_popup(frame, choice, area);
+        popups::render_choice_popup(frame, choice, area, &super::helpers::ref_kinds(app));
     }
 
     if app.show_help && app.context_menu.is_none() {

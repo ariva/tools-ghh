@@ -122,6 +122,9 @@ pub enum ChoiceAction {
     /// Soft reset: what to do with the uncommitted changes was chosen;
     /// the DANGER confirm follows.
     ResetSoft(crate::app::features::reset::PendingReset),
+    /// Quit, with another ghh's session on disk: keep it / save this one.
+    QuitKeepSession,
+    QuitSaveSession,
     /// Conflict popup of a pull.
     PullContinue,
     PullAbort,
@@ -929,6 +932,14 @@ impl App {
             ChoiceAction::ResetSoft(pending) => {
                 self.close_choice();
                 self.confirm_reset_soft(pending);
+            }
+            ChoiceAction::QuitKeepSession => {
+                self.close_choice();
+                self.quit_with_session_answer(false);
+            }
+            ChoiceAction::QuitSaveSession => {
+                self.close_choice();
+                self.quit_with_session_answer(true);
             }
             ChoiceAction::PullContinue => {
                 self.close_choice();

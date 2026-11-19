@@ -83,6 +83,18 @@ pub struct App {
     pub undo_view: Option<crate::app::features::undo::UndoViewState>,
     /// The network command running in the background, if any.
     pub net_job: Option<crate::app::features::remote_actions::NetJob>,
+    /// Session read at start whose second step waits for the history.
+    pub session_pending: Option<crate::app::features::session::Session>,
+    /// What the branches lists remember while their screen is closed.
+    pub refs_memo: crate::app::features::session::RefsMemo,
+    /// A commit message typed and not committed, for the next staging.
+    pub commit_draft_memo: String,
+    /// This ghh's id and the session it started from, when it keeps one.
+    pub session_guard: Option<crate::app::features::session::SessionGuard>,
+    /// A popup answered "quit": the key that closed it ends the program.
+    pub quit_now: bool,
+    /// Quitting asks first (`confirm_quit`; never in an automated run).
+    pub confirm_quit: bool,
     /// A pull whose rebase / merge stopped on a conflict (`F` goes on).
     pub pull_state: Option<crate::app::features::pull::PullState>,
     pub working_tree: crate::app::features::working_tree::WorkingTreeState,
@@ -216,6 +228,12 @@ impl App {
             undo_view: None,
             net_job: None,
             pull_state: None,
+            session_pending: None,
+            refs_memo: Default::default(),
+            commit_draft_memo: String::new(),
+            confirm_quit: false,
+            session_guard: None,
+            quit_now: false,
             working_tree: Default::default(),
             repo_watch: crate::app::features::repo_watch::RepoWatchState::new(
                 settings.resolved.watch_secs,
@@ -314,6 +332,9 @@ impl App {
             main_branch: self.settings.resolved.main_branch.clone(),
             undo_journal: self.settings.resolved.undo_journal.clone(),
             pull_mode: self.settings.resolved.pull_mode.clone(),
+            restore_session: self.settings.resolved.restore_session,
+            confirm_quit: self.settings.resolved.confirm_quit,
+            session_conflict: self.settings.resolved.session_conflict.clone(),
             undo_keep: self.settings.resolved.undo_keep,
             watch_secs: self.settings.resolved.watch_secs,
             splits: Some(self.splits),
@@ -405,7 +426,9 @@ impl App {
             }
             Mode::SquashMessage => ScreenId::SquashMessageEditor,
             Mode::Confirm(ConfirmAction::Commit { .. }, _) => ScreenId::Staging,
-            Mode::Confirm(ConfirmAction::RemoveOrSegment { .. }, _) => ScreenId::CommitList,
+            Mode::Confirm(ConfirmAction::RemoveOrSegment { .. } | ConfirmAction::Quit, _) => {
+                ScreenId::CommitList
+            }
             Mode::Confirm(ConfirmAction::SaveEdit, _) => ScreenId::CommitEdit,
             Mode::Confirm(ConfirmAction::SaveEditFromMessageEditor, _) => {
                 ScreenId::CommitEditMessage

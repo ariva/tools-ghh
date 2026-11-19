@@ -75,6 +75,15 @@ const HELP_INFO: &str = concat!(
     env!("GIT_HELPER_BUILD_DATE"),
 );
 
+/// What `ghh --version` prints: name, description, author, version, build,
+/// and the settings file this user's ghh reads.
+fn version_text() -> String {
+    format!(
+        "{VERSION_INFO}\nConfig: {}",
+        settings::global_settings_path().display()
+    )
+}
+
 #[derive(Parser)]
 #[command(name = env!("CARGO_BIN_NAME"))]
 #[command(version = VERSION_INFO)]
@@ -143,6 +152,18 @@ struct Cli {
     #[arg(long)]
     stats: bool,
 
+    /// Start without restoring the last session (view, selection, search)
+    /// of this repository, once. The setting `restore_session: false`
+    /// turns restoring off for good.
+    #[arg(long)]
+    fresh: bool,
+
+    /// Start from the previous session of this repository: the one that
+    /// was replaced when two ghh were open on it and you chose to save
+    /// the other one's on quit.
+    #[arg(long = "previous-session", conflicts_with = "fresh")]
+    previous_session: bool,
+
     /// Write a .ghh-settings.json override into the repo on exit (afterwards
     /// the existing file keeps auto-updating without this flag).
     #[arg(long = "save-local-settings")]
@@ -203,7 +224,14 @@ fn run() -> Result<()> {
             (32 * 1024 * 1024) as libc::ssize_t,
         );
     }
-    let cli = Cli::parse();
+    // `--version` also says where the settings are read from: known only
+    // when the program runs, so it is put in here and not by the derive.
+    let version: &'static str = Box::leak(version_text().into_boxed_str());
+    let matches = <Cli as clap::CommandFactory>::command()
+        .version(version)
+        .get_matches();
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+        .unwrap_or_else(|error| error.exit());
     // Needs no repository and no terminal setup.
     if let Some(Command::Faq { words, key, json }) = &cli.command {
         faq::run(words, key, *json);
@@ -265,8 +293,12 @@ fn run() -> Result<()> {
         repo_path,
         cli.auto_delay,
         automation_cmds,
-        cli.yes,
-        cli.save_local_settings,
+        StartOptions {
+            yes: cli.yes,
+            save_local_settings: cli.save_local_settings,
+            fresh: cli.fresh,
+            previous_session: cli.previous_session,
+        },
         cli.logs.as_deref(),
         perf.as_mut(),
     )
@@ -274,15 +306,32 @@ fn run() -> Result<()> {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Command-line switches of an interactive start.
+struct StartOptions {
+    /// `--yes`: destructive actions are not asked about.
+    yes: bool,
+    /// `--save-local-settings`.
+    save_local_settings: bool,
+    /// `--fresh`: do not restore the last session.
+    fresh: bool,
+    /// `--previous-session`: restore the session a conflict replaced.
+    previous_session: bool,
+}
+
 fn run_tui(
     repo_path: PathBuf,
     automation_delay: u64,
     automation_cmds: Vec<AutomationCommand>,
-    yes: bool,
-    save_local_settings: bool,
+    options: StartOptions,
     log_path: Option<&str>,
     mut perf: Option<&mut stats::StatsCollector>,
 ) -> Result<()> {
+    let StartOptions {
+        yes,
+        save_local_settings,
+        fresh,
+        previous_session,
+    } = options;
     // Set up tracing before entering raw mode so any startup errors still print.
     // Keep the guard alive: dropping it flushes/closes the log file.
     // Log file: CLI --logs > settings `logs` > default /tmp/ghh/logs.txt;
@@ -329,6 +378,14 @@ fn run_tui(
     let app_init_started = Instant::now();
     let mut app = app::App::new(repo_path, yes);
     app.settings.save_local |= save_local_settings;
+    // A replayed run (`--auto`: tests, benchmarks) starts the same every
+    // time: it reads no session, writes none, and is not asked on quit.
+    let interactive = automation_cmds.is_empty();
+    let keeps_session = interactive && app.settings.resolved.restore_session != Some(false);
+    if keeps_session {
+        app.begin_session(!fresh, previous_session);
+    }
+    app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_app_init(app_init_started.elapsed());
         record_app_stats(&mut app, perf);
@@ -403,6 +460,11 @@ fn run_tui(
     let terminal_restore_started = Instant::now();
     restore_guard.restore(&mut terminal)?;
     app.save_settings();
+    if keeps_session {
+        // Not written over a session another ghh saved in between, unless
+        // the user said so on quit (or the setting does).
+        app.save_session_guarded();
+    }
     // A session-only undo journal ends here, with its hidden refs.
     let repo_path = app.repo_path.clone();
     app.undo.end_session(&repo_path);
@@ -933,6 +995,24 @@ mod cli_tests {
 
     /// `faq` is a subcommand; a directory of that name is still reachable
     /// as `./faq` or `--path faq`.
+    /// `--version` names the program, its version and build, and the
+    /// settings file it reads.
+    #[test]
+    fn version_says_where_the_settings_are() {
+        let text = crate::version_text();
+        for part in [
+            "GIT Handy Helper",
+            concat!("Version: ", env!("CARGO_PKG_VERSION")),
+            "Build hash: ",
+            "Build date: ",
+        ] {
+            assert!(text.contains(part), "{part:?} missing in\n{text}");
+        }
+        let last = text.lines().last().unwrap();
+        assert!(last.starts_with("Config: ") && last.ends_with("ghh-settings.json"), "{last}");
+        assert!(last.contains(&crate::settings::global_settings_path().display().to_string()));
+    }
+
     #[test]
     fn faq_is_a_subcommand_beside_the_repo_argument() {
         use super::Command;

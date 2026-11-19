@@ -20,7 +20,33 @@ impl App {
                 at: EventTime::now(),
             });
         }
-        let should_quit = self.handle_key(key);
+        let answering_quit = matches!(self.mode(), Mode::Confirm(ConfirmAction::Quit, _));
+        let should_quit = self.handle_key(key) || std::mem::take(&mut self.quit_now);
+        // Another ghh saved its session since this one started: that
+        // question comes instead of the plain one below, and its answer
+        // is the answer to both.
+        let asked = self.session_guard.as_ref().is_some_and(|guard| guard.answer.is_some());
+        if should_quit
+            && !asked
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !answering_quit
+            && self.ask_about_session_conflict()
+        {
+            return false;
+        }
+        // `confirm_quit`: q asks first. Ctrl+C never does, and the answer
+        // to the question itself is not asked about again.
+        let should_quit = if should_quit
+            && self.confirm_quit
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && !answering_quit
+            && !asked
+        {
+            self.nav.push(Mode::Confirm(ConfirmAction::Quit, true));
+            false
+        } else {
+            should_quit
+        };
         let screen_after = self.current_screen();
         if screen_before != screen_after {
             self.event_bus.emit(AppEvent::ScreenChange {
@@ -555,6 +581,10 @@ impl App {
 
         let confirmed = match key.code {
             KeyCode::Char('y') | KeyCode::Char('Y') => true,
+            // q on "Quit ghh?" is a yes: q q quits.
+            KeyCode::Char('q') if matches!(self.mode(), Mode::Confirm(ConfirmAction::Quit, _)) => {
+                true
+            }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => false,
             KeyCode::Enter => match self.mode() {
                 Mode::Confirm(_, yes) => *yes,
@@ -583,6 +613,7 @@ impl App {
                 ConfirmAction::DiscardStagingMessageEditor => self.discard_commit_message_editor(),
                 ConfirmAction::DiscardSquashMessageEditor => self.discard_squash_message_editor(),
                 ConfirmAction::Commit { msg } => return self.execute_commit(msg),
+                ConfirmAction::Quit => return true,
                 ConfirmAction::Squash {
                     base_hash,
                     squash_hashes,

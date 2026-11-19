@@ -1,0 +1,1065 @@
+//! The session of one repository: where the user was when ghh was closed,
+//! put back on the next start. Written to `.git/ghh/session.json` — state
+//! of this clone, not configuration.
+//!
+//! Restoring runs in two steps. At once: the view (but staging), the
+//! search inputs, what the branches lists remember, the commit message
+//! draft. When the history has loaded: the order of the list, collapsed
+//! merges, the merge view, the last search, the selected commit, staging.
+//! Whatever is gone by then (a rewritten commit, a deleted branch) falls
+//! back to the default for that one thing.
+
+use crate::app::App;
+use crate::app::features::ref_actions::{ChoiceAction, RefChoice, option};
+use crate::app::features::refs::RefSort;
+use crate::app::features::search::{FileAction, SearchField};
+use crate::app::models::Mode;
+use crate::git::RefGroup;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The file format; another number is another program's file and is ignored.
+const VERSION: u32 = 1;
+
+/// What the branches and tags lists remember between two visits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefsMemo {
+    /// `RefSort::label`.
+    pub sort: String,
+    pub filter: String,
+    /// Selected ref (full name) of each list.
+    pub local: Option<String>,
+    pub remote: Option<String>,
+    pub tags: Option<String>,
+}
+
+impl RefsMemo {
+    fn selected_of(&mut self, group: RefGroup) -> &mut Option<String> {
+        match group {
+            RefGroup::Local => &mut self.local,
+            RefGroup::Remote => &mut self.remote,
+            RefGroup::Tag => &mut self.tags,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchMemo {
+    /// The nine input fields, in `SearchField::ALL` order.
+    pub values: Vec<String>,
+    /// Index into `FileAction::ALL`.
+    pub file_action: usize,
+    pub full_history: bool,
+    /// A search had been run and had matches.
+    pub executed: bool,
+    /// The list showed the matches only (`z`).
+    pub filter: bool,
+    pub match_pos: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub version: u32,
+    /// Which ghh saved this, and its how-manieth save: `<instance>:<n>`.
+    /// Another ghh that started from an older stamp knows by it that
+    /// someone saved in between. Compared for equality only.
+    pub stamp: String,
+    /// When it was saved, seconds since the epoch: shown, never compared.
+    pub saved_at: u64,
+    /// The numbered view on screen, 1-7.
+    pub view: usize,
+    pub selected_commit: Option<String>,
+    pub list_offset: usize,
+    /// `CommitSort::label`.
+    pub commit_order: String,
+    pub collapsed_merges: Vec<String>,
+    /// Merge views the user was inside, outermost first.
+    pub merge_views: Vec<String>,
+    pub search: SearchMemo,
+    pub refs: RefsMemo,
+    /// Selected stash (its commit) and undo entry (its id).
+    pub stash: Option<String>,
+    pub undo: Option<String>,
+    /// A commit message typed in staging and not committed.
+    pub commit_draft: String,
+}
+
+impl Session {
+    fn named(repo: &Path, name: &str) -> Option<PathBuf> {
+        let repository = git2::Repository::discover(repo).ok()?;
+        Some(repository.path().join("ghh").join(name))
+    }
+
+    fn file(repo: &Path) -> Option<PathBuf> {
+        Self::named(repo, "session.json")
+    }
+
+    fn read(file: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(file).ok()?;
+        // A file that does not read, or of another version, is no session.
+        let session: Self = serde_json::from_str(&text).ok()?;
+        (session.version == VERSION).then_some(session)
+    }
+
+    pub fn load(repo: &Path) -> Option<Self> {
+        Self::read(&Self::file(repo)?)
+    }
+
+    /// The session that was replaced after a conflict (`--previous-session`).
+    pub fn load_previous(repo: &Path) -> Option<Self> {
+        Self::read(&Self::named(repo, "session.prev.json")?)
+    }
+
+    pub fn save(&self, repo: &Path) {
+        let Some(file) = Self::file(repo) else {
+            return;
+        };
+        // Written beside the file and moved over it: another ghh on the
+        // same repository that exits at the same moment, or reads while
+        // this one writes, never sees half a file. The last one to exit
+        // is the session the next start finds.
+        let part = file.with_extension(format!("json.{}.part", std::process::id()));
+        let written = file
+            .parent()
+            .map(std::fs::create_dir_all)
+            .transpose()
+            .ok()
+            .and_then(|_| serde_json::to_string_pretty(self).ok())
+            .map(|text| std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &file)));
+        if !matches!(written, Some(Ok(()))) {
+            let _ = std::fs::remove_file(&part);
+            tracing::warn!("session not written to {}", file.display());
+        }
+    }
+}
+
+/// What a ghh that keeps a session knows about the one on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionGuard {
+    /// This ghh, unique among every start of it.
+    pub instance: String,
+    /// Stamp of the session that was on disk at start; `None`: none was.
+    pub base: Option<String>,
+    /// Saves made by this ghh.
+    pub saves: u32,
+    /// Answer to "another ghh saved in between": save this one (true) or
+    /// keep the other; `None` while not asked.
+    pub answer: Option<bool>,
+}
+
+/// How a guarded save ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSave {
+    /// Nobody saved in between: written.
+    Written,
+    /// Another's session was replaced (asked for, or by the setting); it
+    /// is kept as the previous session.
+    Replaced,
+    /// Another's session stays; this one was not written.
+    KeptOther,
+    /// The lock was not obtained in time: not written.
+    LockBusy,
+}
+
+/// The lock around "look at the session on disk, then write": a file
+/// created exclusively, gone when this is dropped.
+struct SessionLock(PathBuf);
+
+impl SessionLock {
+    /// A lock older than this was left by a ghh that died with it.
+    const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+    /// Quitting waits this long for it at most.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+    fn take(repo: &Path) -> Option<Self> {
+        let file = Session::named(repo, "session.lock")?;
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let started = std::time::Instant::now();
+        loop {
+            let made = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file);
+            match made {
+                Ok(mut lock) => {
+                    use std::io::Write;
+                    let _ = writeln!(lock, "{}", std::process::id());
+                    return Some(Self(file));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(&file)
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|at| at.elapsed().ok())
+                        .is_some_and(|age| age > Self::STALE);
+                    if stale {
+                        let _ = std::fs::remove_file(&file);
+                    } else if started.elapsed() > Self::WAIT {
+                        return None;
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl App {
+    /// The branches screen is about to close: keep what it remembers.
+    pub(crate) fn remember_refs(&mut self) {
+        let Some(refs) = self.refs.as_ref() else {
+            return;
+        };
+        let selected = refs.selected().map(|entry| entry.full_name.clone());
+        let group = refs.group;
+        self.refs_memo.sort = refs.sort.label().to_string();
+        self.refs_memo.filter = refs.filter.clone();
+        *self.refs_memo.selected_of(group) = selected;
+    }
+
+    /// The branches screen was opened: sort, filter and selection as they
+    /// were left.
+    pub(crate) fn recall_refs(&mut self) {
+        let memo = self.refs_memo.clone();
+        let Some(refs) = self.refs.as_mut() else {
+            return;
+        };
+        let sort = [RefSort::Updated, RefSort::Name, RefSort::Recent]
+            .into_iter()
+            .find(|sort| sort.label() == memo.sort);
+        if sort.is_none() && memo.filter.is_empty() && memo == RefsMemo::default() {
+            return;
+        }
+        if let Some(sort) = sort {
+            refs.sort = sort;
+        }
+        refs.filter = memo.filter.clone();
+        refs.rebuild_rows();
+        refs.select_named(self.refs_memo.selected_of(refs.group).as_deref());
+    }
+
+    /// Everything a session holds, as it is right now.
+    pub fn capture_session(&mut self) -> Session {
+        self.remember_refs();
+        let draft = match (&self.commit_msg_editor, self.mode()) {
+            (Some(editor), Mode::EditCommitMessage) => editor.text(),
+            _ => (self.staging.as_ref())
+                .map(|staging| staging.commit_msg.clone())
+                .unwrap_or_else(|| self.commit_draft_memo.clone()),
+        };
+        Session {
+            version: VERSION,
+            // Set when it is written.
+            stamp: String::new(),
+            saved_at: 0,
+            view: self.base_view(),
+            selected_commit: self.selected_commit().map(|commit| commit.hash.clone()),
+            list_offset: self.list_state.offset(),
+            commit_order: self.commit_sort.label().to_string(),
+            collapsed_merges: {
+                let mut merges: Vec<String> = self.collapsed_merges.iter().cloned().collect();
+                merges.sort();
+                merges
+            },
+            merge_views: (self.drill_stack.iter())
+                .map(|frame| frame.merge_hash.clone())
+                .collect(),
+            search: SearchMemo {
+                values: self.search.values.to_vec(),
+                file_action: FileAction::ALL
+                    .iter()
+                    .position(|action| *action == self.search.file_action)
+                    .unwrap_or(0),
+                full_history: self.search.file_full_history,
+                executed: !self.search.matches.is_empty(),
+                filter: self.search.filter_active,
+                match_pos: self.search.match_pos,
+            },
+            refs: self.refs_memo.clone(),
+            stash: (self.stash.as_ref())
+                .and_then(|stash| stash.selected())
+                .map(|entry| entry.hash.clone()),
+            undo: (self.undo_view.as_ref())
+                .and_then(|view| view.selected())
+                .map(|row| row.entry.id.clone()),
+            commit_draft: draft,
+        }
+    }
+
+    /// Write the session, whatever is on disk (tests; the program's exit
+    /// goes through `save_session_guarded`).
+    #[cfg(test)]
+    pub fn save_session(&mut self) {
+        let session = self.stamped_session();
+        session.save(&self.repo_path.clone());
+    }
+
+    /// On start: read the session and put back what does not need the
+    /// history; the rest waits in `session_pending`.
+    #[cfg(test)]
+    pub fn restore_session(&mut self) {
+        let Some(session) = Session::load(&self.repo_path) else {
+            return;
+        };
+        self.restore_session_early(session);
+    }
+
+    // ── Several ghh on one repository ────────────────────────────────────
+
+    /// On start of an interactive run that keeps a session: this ghh gets
+    /// its id and notes the stamp of the session on disk — its base. A
+    /// session on disk with another stamp at exit was saved by another
+    /// ghh in between. `restore`: also put that session back (`previous`:
+    /// the one a conflict replaced instead).
+    pub fn begin_session(&mut self, restore: bool, previous: bool) {
+        use std::hash::{BuildHasher, Hasher};
+        // Random per process: pid and time alone repeat across machines
+        // and reboots; the hasher's keys do not.
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u32(std::process::id());
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        hasher.write_u128(nanos);
+        self.session_guard = Some(SessionGuard {
+            instance: format!("{}-{:016x}", std::process::id(), hasher.finish()),
+            base: Session::load(&self.repo_path).map(|session| session.stamp),
+            saves: 0,
+            answer: None,
+        });
+        if !restore {
+            return;
+        }
+        let session = match previous {
+            true => Session::load_previous(&self.repo_path),
+            false => Session::load(&self.repo_path),
+        };
+        match session {
+            Some(session) => self.restore_session_early(session),
+            None if previous => {
+                self.status_message = Some("No previous session is kept for this repository.".into());
+            }
+            None => {}
+        }
+    }
+
+    /// The session on disk when another ghh saved it since this one
+    /// started; `None` when nobody did, or nothing readable is there.
+    pub(crate) fn session_conflict(&self) -> Option<Session> {
+        let guard = self.session_guard.as_ref()?;
+        let on_disk = Session::load(&self.repo_path)?;
+        (Some(&on_disk.stamp) != guard.base.as_ref()).then_some(on_disk)
+    }
+
+    /// `session_conflict` setting: what to do about another's session.
+    fn session_policy(&self) -> &str {
+        match self.settings.resolved.session_conflict.as_deref() {
+            Some("keep") => "keep",
+            Some("overwrite") => "overwrite",
+            _ => "ask",
+        }
+    }
+
+    /// A quitting key was pressed: when another ghh saved a session in
+    /// between and the user was not asked yet, ask. Returns whether the
+    /// question is on screen (the quit waits for its answer).
+    pub(crate) fn ask_about_session_conflict(&mut self) -> bool {
+        let unanswered = (self.session_guard.as_ref()).is_some_and(|guard| guard.answer.is_none());
+        if !unanswered || self.session_policy() != "ask" {
+            return false;
+        }
+        let Some(other) = self.session_conflict() else {
+            return false;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let view = (other.view.checked_sub(1))
+            .and_then(|index| crate::app::features::views::VIEWS.get(index))
+            .copied()
+            .unwrap_or("List");
+        self.open_choice(RefChoice {
+            title: "Quit".into(),
+            lines: vec![
+                "Another ghh saved its session for this repository".into(),
+                format!(
+                    "{} (view: {view}{}).",
+                    crate::app::features::undo::age_text(now.saturating_sub(other.saved_at)),
+                    if other.search.executed { ", with a search" } else { "" }
+                ),
+                "Saving this one replaces it.".into(),
+            ],
+            input: None,
+            cursor: 0,
+            error: None,
+            options: vec![
+                option("Quit, keep the other session", ChoiceAction::QuitKeepSession),
+                option(
+                    "Quit, save this session   (the other is kept as previous)",
+                    ChoiceAction::QuitSaveSession,
+                ),
+                option("Cancel                    (stay in ghh)", ChoiceAction::Cancel),
+            ],
+            selected: 0,
+        });
+        true
+    }
+
+    /// The question was answered with one of the two "Quit" answers.
+    pub(crate) fn quit_with_session_answer(&mut self, save_this: bool) {
+        if let Some(guard) = self.session_guard.as_mut() {
+            guard.answer = Some(save_this);
+        }
+        self.quit_now = true;
+    }
+
+    fn stamped_session(&mut self) -> Session {
+        let mut session = self.capture_session();
+        let (instance, save) = match self.session_guard.as_mut() {
+            Some(guard) => {
+                guard.saves += 1;
+                (guard.instance.clone(), guard.saves)
+            }
+            None => (format!("{}", std::process::id()), 0),
+        };
+        session.stamp = format!("{instance}:{save}");
+        session.saved_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        session
+    }
+
+    /// On exit. The session on disk is replaced only when it is the one
+    /// this ghh started from (nobody saved in between), when the user
+    /// said so, or when the setting says so. Checked and written under a
+    /// lock, so two ghh that exit together are handled one after the other.
+    pub fn save_session_guarded(&mut self) -> SessionSave {
+        let repo = self.repo_path.clone();
+        let Some(lock) = SessionLock::take(&repo) else {
+            tracing::warn!("session not saved: its lock is held by another ghh");
+            return SessionSave::LockBusy;
+        };
+        let other = self.session_conflict();
+        let answer = self.session_guard.as_ref().and_then(|guard| guard.answer);
+        let outcome = match (&other, answer, self.session_policy()) {
+            (None, _, _) => SessionSave::Written,
+            (Some(_), Some(true), _) | (Some(_), None, "overwrite") => SessionSave::Replaced,
+            (Some(_), _, _) => SessionSave::KeptOther,
+        };
+        match outcome {
+            SessionSave::KeptOther => {
+                tracing::info!("session not saved: another ghh saved one in between, it is kept");
+            }
+            _ => {
+                if outcome == SessionSave::Replaced
+                    && let (Some(file), Some(previous)) = (
+                        Session::file(&repo),
+                        Session::named(&repo, "session.prev.json"),
+                    )
+                {
+                    // What is replaced stays one start away.
+                    let _ = std::fs::rename(file, previous);
+                }
+                let session = self.stamped_session();
+                session.save(&repo);
+                // This ghh is the one that saved last now.
+                if let Some(guard) = self.session_guard.as_mut() {
+                    guard.base = Some(session.stamp);
+                }
+            }
+        }
+        drop(lock);
+        outcome
+    }
+
+    pub(crate) fn restore_session_early(&mut self, session: Session) {
+        for (value, saved) in self.search.values.iter_mut().zip(&session.search.values) {
+            value.clone_from(saved);
+        }
+        if let Some(action) = FileAction::ALL.get(session.search.file_action) {
+            self.search.file_action = *action;
+        }
+        self.search.file_full_history = session.search.full_history;
+        self.refs_memo = session.refs.clone();
+        self.commit_draft_memo = session.commit_draft.clone();
+        // Staging needs the loaded history; the other views open now.
+        if matches!(session.view, 2..=4 | 6 | 7) {
+            self.switch_view_to(session.view);
+            if let (Some(stash), Some(hash)) = (self.stash.as_mut(), &session.stash)
+                && let Some(row) = stash.entries.iter().position(|entry| &entry.hash == hash)
+            {
+                let repo = self.repo_path.clone();
+                stash.select(&repo, row);
+            }
+            if let (Some(view), Some(id)) = (self.undo_view.as_mut(), &session.undo)
+                && let Some(row) = view.rows.iter().position(|row| &row.entry.id == id)
+            {
+                view.list_state.select(Some(row));
+            }
+        }
+        self.session_pending = Some(session);
+    }
+
+    /// Once per main-loop turn: when the history is there, the second step.
+    pub(crate) fn maybe_restore_session_late(&mut self) {
+        if self.history_loading || self.session_pending.is_none() {
+            return;
+        }
+        // Another order of the list is another load of it: asked for
+        // here, and this runs again when that load is in.
+        let wants_other_order = (self.session_pending.as_ref())
+            .is_some_and(|s| !s.commit_order.is_empty() && s.commit_order != self.commit_sort.label());
+        if wants_other_order {
+            if let Some(session) = self.session_pending.as_mut() {
+                session.commit_order.clear();
+            }
+            self.toggle_commit_sort();
+            return;
+        }
+        let Some(session) = self.session_pending.take() else {
+            return;
+        };
+        let mut missing: Vec<&str> = Vec::new();
+
+        let known: Vec<String> = (session.collapsed_merges.iter())
+            .filter(|hash| self.commit_position(hash).is_some())
+            .cloned()
+            .collect();
+        if !known.is_empty() {
+            self.collapsed_merges.extend(known);
+            self.rebuild_visible();
+        }
+        for merge in &session.merge_views {
+            let depth = self.drill_stack.len();
+            if let Some(idx) = self.commit_position(merge) {
+                self.select_commit_idx(idx);
+                if self.selected_commit_index() == Some(idx) {
+                    self.drill_into_selected();
+                }
+            }
+            if self.drill_stack.len() == depth {
+                missing.push("the merge view");
+                break;
+            }
+        }
+
+        // The last search: run again where it costs nothing. One with a
+        // file pattern over the whole repository asks git for every
+        // branch (seconds on a large repository): its inputs are back,
+        // running it is the user's call.
+        let mut search_waits = false;
+        if session.search.executed {
+            let file = &session.search.values.get(SearchField::File.index());
+            let slow = file.is_some_and(|value| !value.trim().is_empty())
+                && self.drill_stack.is_empty();
+            if slow {
+                search_waits = true;
+            } else {
+                self.open_search();
+                self.execute_search();
+                if matches!(self.mode(), Mode::Search) {
+                    self.cancel_search(); // no match any more
+                } else {
+                    if session.search.filter && !self.search.filter_active {
+                        self.toggle_search_filter();
+                    }
+                    let last = self.search.matches.len().saturating_sub(1);
+                    self.search.match_pos = session.search.match_pos.min(last);
+                }
+            }
+        }
+
+        if let Some(hash) = &session.selected_commit {
+            match self.commit_position(hash) {
+                Some(idx) => {
+                    self.select_commit_idx(idx);
+                    if self.selected_commit_index() == Some(idx) {
+                        let rows = self.visible.len().saturating_sub(1);
+                        *self.list_state.offset_mut() = session.list_offset.min(rows);
+                    }
+                }
+                None => missing.push("the selected commit"),
+            }
+        }
+        if session.view == 5 && matches!(self.mode(), Mode::Normal) {
+            self.switch_view_to(5);
+        }
+        self.schedule_selected_stats_load();
+        let mut said = String::from("Session restored.");
+        if search_waits {
+            said.push_str(" Last search is in the search fields: / Enter runs it.");
+        }
+        if !missing.is_empty() {
+            said.push_str(&format!(" No longer there: {}.", missing.join(", ")));
+        }
+        self.status_message = Some(said);
+    }
+
+    /// The row a session restored, for its tests.
+    #[cfg(test)]
+    pub(crate) fn selected_hash(&self) -> Option<String> {
+        match self.list_state.selected().and_then(|row| self.visible.get(row)) {
+            Some(crate::app::models::VisibleRow::Commit { idx, .. }) => {
+                Some(self.commits[*idx].hash.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::models::ConfirmAction;
+    use crate::git;
+    use crate::git::refs::testing::{repo, run};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// A repository with a merge in its history, two stashes, and an app
+    /// on it with the history in.
+    fn fixture(name: &str) -> (App, std::path::PathBuf) {
+        let dir = repo(name);
+        run(&dir, &["merge", "-q", "--no-ff", "topic", "-m", "merge topic"]);
+        for n in 1..=2 {
+            std::fs::write(dir.join("a.txt"), format!("stash {n}\n")).unwrap();
+            run(&dir, &["stash", "-q"]);
+        }
+        (started(&dir), dir)
+    }
+
+    /// A start of ghh: the app, its history loaded.
+    fn started(dir: &Path) -> App {
+        let mut app = App::new(dir.to_path_buf(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = git::load_commits(dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        app.head_hash = git::head_commit_hash(dir);
+        app
+    }
+
+    fn press(app: &mut App, c: char) {
+        app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    fn hash_of(app: &App, message: &str) -> String {
+        (app.commits.iter())
+            .find(|c| c.message == message)
+            .unwrap_or_else(|| panic!("{message} not in the list"))
+            .hash
+            .clone()
+    }
+
+    fn select(app: &mut App, message: &str) {
+        let hash = hash_of(app, message);
+        let idx = app.commit_position(&hash).unwrap();
+        app.select_commit_idx(idx);
+    }
+
+    /// Everything the session holds comes back on the next start.
+    #[test]
+    fn session_puts_the_user_back_where_they_were() {
+        let (mut app, dir) = fixture("session-round");
+        // The commit list: a search with its filter on, a selected commit.
+        app.open_search();
+        app.search.values[SearchField::Quick.index()] = "topic".into();
+        app.execute_search();
+        assert!(app.search.matches.len() >= 3, "{:?}", app.status_message);
+        app.toggle_search_filter();
+        app.move_search_match(true);
+        select(&mut app, "topic one");
+        let selected = hash_of(&app, "topic one");
+        // The branches lists: a sort, a filter, a selection in two of them.
+        press(&mut app, '2');
+        let refs = app.refs.as_mut().unwrap();
+        refs.sort = RefSort::Name;
+        refs.filter = "o".into();
+        refs.rebuild_rows();
+        refs.select_named(Some("refs/heads/topic"));
+        press(&mut app, '4');
+        app.refs.as_mut().unwrap().select_named(Some("refs/tags/v2"));
+        // A commit message typed and left.
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        press(&mut app, '5');
+        app.staging.as_mut().unwrap().commit_msg = "half a message".into();
+        // Quit in the stashes view, on the second stash.
+        press(&mut app, '6');
+        press(&mut app, 'j');
+        let stash = app.stash.as_ref().unwrap().selected().unwrap().hash.clone();
+
+        let saved = app.capture_session();
+        assert_eq!((saved.view, saved.version), (6, VERSION));
+        assert_eq!(saved.selected_commit.as_deref(), Some(selected.as_str()));
+        assert_eq!(saved.refs.sort, "name");
+        assert_eq!(saved.refs.local.as_deref(), Some("refs/heads/topic"));
+        assert_eq!(saved.refs.tags.as_deref(), Some("refs/tags/v2"));
+        assert!(saved.search.executed && saved.search.filter && saved.search.match_pos == 1);
+        assert_eq!(saved.commit_draft, "half a message", "kept when staging was left");
+        app.save_session();
+        assert!(dir.join(".git/ghh/session.json").exists());
+        let on_disk = Session::load(&dir).unwrap();
+        assert!(!on_disk.stamp.is_empty() && on_disk.saved_at > 0, "stamped when written");
+        assert_eq!(
+            Session {
+                stamp: String::new(),
+                saved_at: 0,
+                ..on_disk
+            },
+            saved
+        );
+
+        // The next start.
+        let mut next = started(&dir);
+        next.restore_session();
+        // At once: the view with its selection, the inputs, the memos.
+        assert_eq!(next.current_view(), Some(6));
+        assert_eq!(next.stash.as_ref().unwrap().selected().unwrap().hash, stash);
+        assert_eq!(next.search.values[SearchField::Quick.index()], "topic");
+        assert!(next.search.matches.is_empty(), "the search waits for the history");
+        // When the history is in: the list as it was left.
+        next.maybe_restore_session_late();
+        assert!(next.session_pending.is_none());
+        assert_eq!(next.search.matches, app.search.matches);
+        assert!(next.search.filter_active);
+        assert_eq!(next.search.match_pos, 1);
+        assert_eq!(next.selected_hash().as_deref(), Some(selected.as_str()));
+        assert_eq!(next.current_view(), Some(6), "still the view that was left");
+        assert_eq!(next.status_message.as_deref(), Some("Session restored."));
+        // The branches lists remember, each its own selection.
+        press(&mut next, '2');
+        let refs = next.refs.as_ref().unwrap();
+        assert_eq!((refs.sort, refs.filter.as_str()), (RefSort::Name, "o"));
+        assert_eq!(refs.selected().unwrap().full_name, "refs/heads/topic");
+        press(&mut next, '4');
+        assert_eq!(next.refs.as_ref().unwrap().selected().unwrap().full_name, "refs/tags/v2");
+        // The message is there when staging opens.
+        next.initial_history_loader_rx = None;
+        next.history_loading = false;
+        press(&mut next, '5');
+        assert_eq!(next.staging.as_ref().unwrap().commit_msg, "half a message");
+        // Saved again right away, it is the same session.
+        press(&mut next, '6');
+        press(&mut next, 'j');
+        assert_eq!(next.capture_session(), saved);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The merge view, collapsed merges, the order of the list and staging
+    /// as the view need the history: they come in the second step.
+    #[test]
+    fn session_restores_what_needs_the_history() {
+        let (mut app, dir) = fixture("session-late");
+        let merge = hash_of(&app, "merge topic");
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 1);
+        select(&mut app, "topic two");
+        let inside = hash_of(&app, "topic two");
+        let mut saved = app.capture_session();
+        assert_eq!(saved.merge_views, std::slice::from_ref(&merge));
+        saved.view = 5;
+        saved.commit_order = "date".into();
+        saved.commit_draft = "draft".into();
+        saved.save(&dir);
+
+        let mut next = started(&dir);
+        next.restore_session();
+        assert_eq!(next.current_view(), Some(1), "staging waits for the history");
+        // The other order is another load of the list: asked for, and the
+        // rest follows when that load is in.
+        next.maybe_restore_session_late();
+        assert_eq!(next.commit_sort.label(), "date");
+        assert!(next.history_loading && next.session_pending.is_some());
+        next.initial_history_loader_rx = None;
+        next.history_loading = false;
+        let commits = git::load_commits(&dir, next.commit_sort).unwrap();
+        next.replace_commits(commits);
+        next.maybe_restore_session_late();
+        assert_eq!(next.drill_stack.len(), 1);
+        assert_eq!(next.drill_stack[0].merge_hash, merge);
+        assert_eq!(next.selected_hash().as_deref(), Some(inside.as_str()));
+        assert_eq!(next.current_view(), Some(5));
+        assert_eq!(next.staging.as_ref().unwrap().commit_msg, "draft");
+
+        // A collapsed merge, outside of a merge view.
+        let mut collapsed = Session {
+            version: VERSION,
+            view: 1,
+            collapsed_merges: vec![merge.clone(), "0".repeat(40)],
+            ..Default::default()
+        };
+        collapsed.save(&dir);
+        let mut next = started(&dir);
+        let rows = next.visible.len();
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert!(next.collapsed_merges.contains(&merge));
+        assert_eq!(next.collapsed_merges.len(), 1, "a merge that is gone is dropped");
+        assert!(next.visible.len() < rows, "its branch is folded away");
+
+        // What is gone falls back, the rest comes, and it is said once.
+        collapsed.collapsed_merges.clear();
+        collapsed.selected_commit = Some("1".repeat(40));
+        collapsed.merge_views = vec!["2".repeat(40)];
+        collapsed.view = 7;
+        collapsed.save(&dir);
+        let mut next = started(&dir);
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert_eq!(next.current_view(), Some(7));
+        assert!(next.drill_stack.is_empty());
+        assert_eq!(
+            next.status_message.as_deref(),
+            Some("Session restored. No longer there: the merge view, the selected commit.")
+        );
+
+        // A search with a file pattern over the whole repository is not
+        // run by itself: its inputs are back, and the status says so.
+        let mut slow = Session {
+            version: VERSION,
+            view: 1,
+            ..Default::default()
+        };
+        slow.search.values = vec![String::new(); 9];
+        slow.search.values[SearchField::File.index()] = "a.txt".into();
+        slow.search.executed = true;
+        slow.search.full_history = true;
+        slow.save(&dir);
+        let mut next = started(&dir);
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert!(next.search.matches.is_empty());
+        assert_eq!(next.search.values[SearchField::File.index()], "a.txt");
+        assert!(next.status_message.as_deref().unwrap().contains("/ Enter runs it"));
+
+        // No file, a broken file, a file of another version: no session.
+        std::fs::write(dir.join(".git/ghh/session.json"), "{ not json").unwrap();
+        assert_eq!(Session::load(&dir), None);
+        std::fs::write(dir.join(".git/ghh/session.json"), "{\"version\": 99, \"view\": 6}").unwrap();
+        assert_eq!(Session::load(&dir), None);
+        let mut next = started(&dir);
+        next.restore_session();
+        assert!(next.session_pending.is_none() && next.current_view() == Some(1));
+        std::fs::remove_file(dir.join(".git/ghh/session.json")).unwrap();
+        assert_eq!(Session::load(&dir), None);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Several ghh on one repository: the first to exit saves; one that
+    /// would replace a session saved in between asks first, and without
+    /// an answer it does not replace it.
+    #[test]
+    fn a_session_saved_by_another_ghh_is_not_replaced_unasked() {
+        let (_, dir) = fixture("session-two");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let begin = |dir: &Path| {
+            let mut app = started(dir);
+            app.begin_session(true, false);
+            app
+        };
+        let stamp = |dir: &Path| Session::load(dir).map(|session| session.stamp);
+
+        // Two start from the same (no) session.
+        let mut one = begin(&dir);
+        let mut two = begin(&dir);
+        assert_ne!(
+            one.session_guard.as_ref().unwrap().instance,
+            two.session_guard.as_ref().unwrap().instance
+        );
+        assert!(one.session_conflict().is_none());
+        // The first to exit: nobody saved in between, no question.
+        press(&mut one, '6');
+        assert!(one.process_key(key(KeyCode::Char('q'))), "quits at once");
+        assert_eq!(one.save_session_guarded(), SessionSave::Written);
+        let first = stamp(&dir).unwrap();
+        assert!(first.starts_with(&one.session_guard.as_ref().unwrap().instance));
+
+        // The second: asked on q, keeping the other preselected.
+        assert!(two.session_conflict().is_some());
+        assert!(!two.process_key(key(KeyCode::Char('q'))));
+        let choice = two.ref_choice.clone().expect("the question");
+        assert_eq!(choice.title, "Quit");
+        let text = choice.lines.join("\n");
+        assert!(text.contains("Another ghh saved its session"), "{text}");
+        assert!(text.contains("just now (view: Stashes)."), "{text}");
+        assert_eq!(choice.selected, 0);
+        assert!(choice.options[0].label.starts_with("Quit, keep the other session"));
+        assert!(choice.options[1].label.starts_with("Quit, save this session"));
+        assert!(choice.options[2].label.starts_with("Cancel"));
+        // Cancel: still running, not answered.
+        two.ref_choice.as_mut().unwrap().selected = 2;
+        assert!(!two.process_key(key(KeyCode::Enter)));
+        assert!(matches!(two.mode(), Mode::Normal));
+        assert_eq!(two.session_guard.as_ref().unwrap().answer, None);
+        // Keep the other: quits, and the file is the first one's.
+        assert!(!two.process_key(key(KeyCode::Char('q'))));
+        assert!(two.process_key(key(KeyCode::Enter)), "the answer quits");
+        assert_eq!(two.save_session_guarded(), SessionSave::KeptOther);
+        assert_eq!(stamp(&dir).as_deref(), Some(first.as_str()));
+        assert!(Session::load_previous(&dir).is_none());
+
+        // One that started from that session is its descendant: no question.
+        let mut three = begin(&dir);
+        assert_eq!(three.current_view(), Some(6), "restored");
+        let mut four = begin(&dir);
+        press(&mut three, '0');
+        assert!(three.process_key(key(KeyCode::Char('q'))));
+        assert_eq!(three.save_session_guarded(), SessionSave::Written);
+        let third = stamp(&dir).unwrap();
+        assert_ne!(third, first);
+
+        // An exit that cannot ask (Ctrl+C, a closed terminal): the other
+        // session stays.
+        assert!(four.process_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        assert!(four.ref_choice.is_none(), "not asked");
+        assert_eq!(four.save_session_guarded(), SessionSave::KeptOther);
+        assert_eq!(stamp(&dir).as_deref(), Some(third.as_str()));
+
+        // "Save this session": it replaces the other, which is kept as the
+        // previous one — and that question stands in for confirm_quit's.
+        let mut five = begin(&dir);
+        let mut six = begin(&dir);
+        six.confirm_quit = true;
+        press(&mut five, '2');
+        assert_eq!(five.save_session_guarded(), SessionSave::Written);
+        let fifth = stamp(&dir).unwrap();
+        press(&mut six, '4');
+        assert!(!six.process_key(key(KeyCode::Char('q'))));
+        assert_eq!(six.ref_choice.as_ref().unwrap().title, "Quit", "one question, not two");
+        six.ref_choice.as_mut().unwrap().selected = 1;
+        assert!(six.process_key(key(KeyCode::Enter)));
+        assert_eq!(six.save_session_guarded(), SessionSave::Replaced);
+        assert_eq!(Session::load(&dir).unwrap().view, 4);
+        let previous = Session::load_previous(&dir).expect("kept");
+        assert_eq!((previous.stamp.as_str(), previous.view), (fifth.as_str(), 2));
+        // `--previous-session` starts from it.
+        let mut back = started(&dir);
+        back.begin_session(true, true);
+        assert_eq!(back.current_view(), Some(2));
+
+        // The setting answers instead of the user.
+        let last = stamp(&dir).unwrap();
+        let mut keeper = begin(&dir);
+        let mut winner = begin(&dir);
+        let mut other = begin(&dir);
+        assert_eq!(other.save_session_guarded(), SessionSave::Written);
+        let others = stamp(&dir).unwrap();
+        assert_ne!(others, last);
+        keeper.settings.resolved.session_conflict = Some("keep".into());
+        assert!(keeper.process_key(key(KeyCode::Char('q'))), "no question");
+        assert_eq!(keeper.save_session_guarded(), SessionSave::KeptOther);
+        winner.settings.resolved.session_conflict = Some("overwrite".into());
+        assert!(winner.process_key(key(KeyCode::Char('q'))), "no question");
+        assert_eq!(winner.save_session_guarded(), SessionSave::Replaced);
+        assert_eq!(Session::load_previous(&dir).unwrap().stamp, others);
+
+        // Nothing readable on disk is nothing to protect.
+        let mut late = begin(&dir);
+        std::fs::write(dir.join(".git/ghh/session.json"), "{ half").unwrap();
+        assert!(late.session_conflict().is_none());
+        assert_eq!(late.save_session_guarded(), SessionSave::Written);
+        std::fs::remove_file(dir.join(".git/ghh/session.json")).unwrap();
+        assert_eq!(late.save_session_guarded(), SessionSave::Written);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The lock around check-and-write: held by another, the save waits a
+    /// moment and gives up without writing; left by a dead one, it is
+    /// taken over; and it is gone after every save.
+    #[test]
+    fn session_save_is_locked() {
+        let (_, dir) = fixture("session-lock");
+        let mut app = started(&dir);
+        app.begin_session(true, false);
+        let lock = dir.join(".git/ghh/session.lock");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        std::fs::write(&lock, "12345\n").unwrap();
+        let waited = std::time::Instant::now();
+        assert_eq!(app.save_session_guarded(), SessionSave::LockBusy);
+        assert!(waited.elapsed() >= SessionLock::WAIT, "waited for it");
+        assert!(waited.elapsed() < SessionLock::WAIT * 3, "and not for long");
+        assert!(Session::load(&dir).is_none(), "nothing written");
+        assert!(lock.exists(), "another's lock is not removed");
+        // Older than the stale limit: its owner is gone.
+        let old = std::time::SystemTime::now() - SessionLock::STALE * 2;
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert_eq!(app.save_session_guarded(), SessionSave::Written);
+        assert!(Session::load(&dir).is_some());
+        assert!(!lock.exists(), "released");
+        // Many saves at once from as many ghh: one file, readable, and
+        // exactly one of them wrote without replacing anybody.
+        let together = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (dir, together) = (dir.clone(), together.clone());
+                std::thread::spawn(move || {
+                    let mut app = started(&dir);
+                    app.begin_session(false, false);
+                    // All have started from the same session before any exits.
+                    together.wait();
+                    app.save_session_guarded()
+                })
+            })
+            .collect();
+        let outcomes: Vec<SessionSave> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let written = outcomes.iter().filter(|o| **o == SessionSave::Written).count();
+        assert_eq!(written, 1, "{outcomes:?}");
+        assert!(outcomes.iter().all(|o| matches!(o, SessionSave::Written | SessionSave::KeptOther)), "{outcomes:?}");
+        assert!(Session::load(&dir).is_some() && !lock.exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `confirm_quit`: q asks, Ctrl+C does not, and off is as before.
+    #[test]
+    fn quit_asks_first_when_set() {
+        let (mut app, dir) = fixture("session-quit");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(app.process_key(key(KeyCode::Char('q'))), "off: q quits");
+
+        app.confirm_quit = true;
+        assert!(!app.process_key(key(KeyCode::Char('q'))));
+        match app.mode() {
+            Mode::Confirm(action @ ConfirmAction::Quit, true) => {
+                assert_eq!(action.prompt_lines(), ["Quit ghh?"]);
+                assert!(!action.is_dangerous());
+            }
+            _ => panic!("no question"),
+        }
+        // No: back where it was, nothing quit.
+        assert!(!app.process_key(key(KeyCode::Char('n'))));
+        assert!(matches!(app.mode(), Mode::Normal));
+        // Yes (preselected): Enter quits.
+        assert!(!app.process_key(key(KeyCode::Char('q'))));
+        assert!(app.process_key(key(KeyCode::Enter)));
+        // From another view the same question.
+        let mut app = started(&dir);
+        app.confirm_quit = true;
+        press(&mut app, '6');
+        assert!(!app.process_key(key(KeyCode::Char('q'))));
+        assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::Quit, _)));
+        // q on the question is a yes.
+        assert!(app.process_key(key(KeyCode::Char('q'))));
+        // Ctrl+C is never asked about.
+        let mut app = started(&dir);
+        app.confirm_quit = true;
+        assert!(app.process_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}

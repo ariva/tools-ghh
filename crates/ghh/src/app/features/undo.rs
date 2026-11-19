@@ -731,6 +731,21 @@ impl UndoJournal {
         }
     }
 
+    /// Take the journal as it is on disk now. Every change is saved at
+    /// once, so the file is the newest state of all ghh running on this
+    /// repository: an entry another one recorded is there, an entry
+    /// another one undid or forgot is gone. Called before every change of
+    /// ours and before the journal is shown or acted on. A file that
+    /// cannot be read leaves what is in memory.
+    pub fn reload(&mut self) {
+        let read = (self.file.as_deref())
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<Vec<UndoEntry>>(&text).ok());
+        if let Some(entries) = read {
+            self.entries = entries;
+        }
+    }
+
     pub fn last(&self) -> Option<&UndoEntry> {
         self.entries.last()
     }
@@ -765,6 +780,8 @@ impl UndoJournal {
         {
             tracing::warn!("undo: could not protect {}: {e}", short(hash));
         }
+        // On top of what another ghh on this repository wrote meanwhile.
+        self.reload();
         self.entries.push(UndoEntry {
             id,
             at: now(),
@@ -779,7 +796,9 @@ impl UndoJournal {
 
     /// Remove an entry (it was undone, or is to be forgotten) and its
     /// hidden ref. Any entry, not only the newest: each stands on its own.
+    /// `None` also when another ghh on this repository removed it first.
     pub fn remove(&mut self, repo: &Path, id: &str) -> Option<UndoEntry> {
+        self.reload();
         let at = self.entries.iter().position(|entry| entry.id == id)?;
         let entry = self.entries.remove(at);
         git::drop_keep_alive(repo, &entry.id);
@@ -800,15 +819,19 @@ impl UndoJournal {
         let Some(file) = &self.file else {
             return;
         };
+        // Written beside the file and moved over it: a reader never sees
+        // half a journal.
+        let part = file.with_extension(format!("json.{}.part", std::process::id()));
         let written = file
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| {
                 std::fs::write(
-                    file,
+                    &part,
                     serde_json::to_string_pretty(&self.entries).unwrap_or_default(),
                 )
-            });
+            })
+            .and_then(|()| std::fs::rename(&part, file));
         if let Err(e) = written {
             tracing::warn!("undo: journal not saved to {}: {e}", file.display());
         }
@@ -820,6 +843,7 @@ impl UndoJournal {
 impl App {
     /// `U`: ask to take back the newest change, or say why it cannot be.
     pub(crate) fn request_undo(&mut self) {
+        self.undo.reload();
         match self.undo.last().map(|entry| entry.id.clone()) {
             Some(id) => self.request_undo_of(&id),
             None => self.status_message = Some("Nothing to undo.".into()),
@@ -858,7 +882,11 @@ impl App {
 
     /// Confirmed: check again, run the reverse, drop the entry.
     pub(crate) fn execute_undo(&mut self, id: &str) {
+        self.undo.reload();
         let Some(entry) = self.undo.get(id).cloned() else {
+            self.status_message =
+                Some("Not undone: that change was undone or forgotten elsewhere meanwhile.".into());
+            self.refresh_undo_view();
             return;
         };
         if let Some(reason) = entry.action.blocked(&self.repo_path) {
@@ -898,6 +926,10 @@ impl App {
     /// against the repository. Done when the view opens, after a change and
     /// on `r` — not per frame: each check asks git.
     pub(crate) fn refresh_undo_view(&mut self) {
+        // The list is the journal of every ghh on this repository.
+        if self.undo_view.is_some() {
+            self.undo.reload();
+        }
         let Some(view) = self.undo_view.as_mut() else {
             return;
         };
@@ -1354,6 +1386,61 @@ mod tests {
         assert_eq!(view.changes_scroll, 2);
         view.scroll_changes(-1);
         assert_eq!(view.changes_scroll, 1);
+        cleanup(&dir);
+    }
+
+    /// Two ghh on one repository share the journal on disk: neither loses
+    /// what the other recorded, and what one undid is not brought back by
+    /// the other's next save.
+    #[test]
+    fn two_instances_share_the_journal() {
+        let dir = repo("undo-shared");
+        let renamed = |n: u32| UndoAction::BranchRenamed {
+            old: format!("old-{n}"),
+            new: format!("new-{n}"),
+        };
+        let titles = |journal: &UndoJournal| -> Vec<String> {
+            journal.entries().iter().map(|e| e.action.title()).collect()
+        };
+        let mut one = UndoJournal::load(&dir, true, None);
+        let mut two = UndoJournal::load(&dir, true, None);
+        one.record(&dir, renamed(1));
+        // The other one records on top of it, not over it.
+        two.record(&dir, renamed(2));
+        assert_eq!(titles(&two), ["Renamed old-1 to new-1", "Renamed old-2 to new-2"]);
+        assert_eq!(titles(&one).len(), 1, "until it looks again");
+        one.reload();
+        assert_eq!(titles(&one), titles(&two));
+        // One undoes the first entry; the other records: it stays gone.
+        let first = one.entries()[0].id.clone();
+        assert!(one.remove(&dir, &first).is_some());
+        two.record(&dir, renamed(3));
+        assert_eq!(titles(&two), ["Renamed old-2 to new-2", "Renamed old-3 to new-3"]);
+        // And it cannot be undone a second time from the other.
+        assert!(two.remove(&dir, &first).is_none());
+        // A third start reads the same.
+        assert_eq!(titles(&UndoJournal::load(&dir, true, None)), titles(&two));
+        // A file that does not read leaves what is in memory, and the next
+        // change writes a good one again.
+        let file = dir.join(".git/ghh/undo.json");
+        std::fs::write(&file, "{ half").unwrap();
+        two.reload();
+        assert_eq!(titles(&two).len(), 2);
+        two.record(&dir, renamed(4));
+        assert_eq!(titles(&UndoJournal::load(&dir, true, None)).len(), 3);
+        // No part files are left behind.
+        let left: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".part"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        // A session-only journal has no file to share and is not touched.
+        let mut session = UndoJournal::load(&dir, false, None);
+        session.record(&dir, renamed(9));
+        session.reload();
+        assert_eq!(titles(&session), ["Renamed old-9 to new-9"]);
         cleanup(&dir);
     }
 

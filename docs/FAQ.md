@@ -53,6 +53,9 @@ file, and `just check` fails on a number out of order.
 | 1.34 | How do I pull? | `F` in any view: it fetches the remote of the current branch and fast-forwards. Uncommitted changes are kept; when the pull rewrites a file you changed it asks first (stash, pull, put back). When both sides have new commits it asks once: rebase or merge. `U` undoes a pull | [branches and tags](BRANCHES-AND-TAGS.md#pull) |
 | 1.35 | A pull stopped on a conflict. What now? | resolve the files in your editor; in staging (`5`) they are on top, marked `[U]` — `Space` marks one resolved; then `F` and Continue. Or `F` and Abort: everything is as before the pull, uncommitted changes included. The status line of every view reminds you until then | [branches and tags](BRANCHES-AND-TAGS.md#a-conflict) |
 | 1.36 | Can pull always rebase (or always merge) without asking? | `pull_mode: "rebase"` or `"merge"` in the settings, or git's own `pull.rebase`. A rebase still asks when it would rewrite a commit that is already on another remote branch | [settings](SETTINGS.md) |
+| 1.37 | ghh opened in another view than the commit list, with my last search. Why? | it starts where you left: view, selected commit, merge view, search, sort and filter of the branches lists, a commit message not committed. `ghh --fresh` starts plain once; `restore_session: false` in the settings turns it off | [README](../README.md#start-where-you-left) |
+| 1.38 | I run two ghh on the same repository. Do they disturb each other's session? | no. The first to quit saves its session; one that quits later, and would replace a session it did not start from, asks: keep the other (preselected), save this one, or cancel. `Ctrl+C` never replaces another's. A replaced session is kept: `ghh --previous-session`. Setting `session_conflict` answers for you. The undo list is shared: a change made in one can be undone from the other | [README](../README.md#start-where-you-left) |
+| 1.39 | Can ghh ask before it quits? | `confirm_quit: true` in the settings: `q` asks `Quit ghh?` (Yes preselected); `Ctrl+C` quits at once | [settings](SETTINGS.md) |
 
 ## 2. Finding commits
 
@@ -133,7 +136,7 @@ force-push afterwards. Each asks before doing anything.
 | 6.8 | The help popup is cut off at the bottom. | it scrolls when the terminal is too short for it: `j`/`k`, `PgDn`/`PgUp` (or `p`/`P`), `g`/`G`, or the mouse wheel; the title says so and the right border shows where you are | |
 | 6.9 | "Repository changed outside ghh. r: reload" does not go away. | HEAD is not the commit the list was loaded for; `r` reloads. It also goes away when HEAD is back where it was | [README](../README.md#changes-made-outside-ghh-r) |
 | 6.10 | `Ctrl+Shift+Enter` in the message editor adds a line instead of saving. | the terminal does not tell `Ctrl+Shift+Enter` from `Enter`; use `Ctrl+S`, or `Esc` and then `Enter` | [README](../README.md#message-editor) |
-| 6.11 | Which version of ghh is this? | click `ghh` at the start of the first line: the About popup shows version, build hash and date, author, license and where the source is. From a shell: `ghh --version` | |
+| 6.11 | Which version of ghh is this? | click `ghh` at the start of the first line: the About popup shows version, build hash and date, author, license and where the source is. From a shell: `ghh --version` (it also prints the path of the settings file) | |
 
 ## Keeping this file and the help popup in step
 

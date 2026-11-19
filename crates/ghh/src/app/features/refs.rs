@@ -286,6 +286,16 @@ impl RefsState {
         }
     }
 
+    /// Select the ref with this full name when the list has it.
+    pub(crate) fn select_named(&mut self, full_name: Option<&str>) {
+        let row = full_name.and_then(|name| {
+            (self.rows.iter()).position(|&index| self.entries[index].full_name == name)
+        });
+        if let Some(row) = row {
+            self.select_row(row);
+        }
+    }
+
     /// The checked-out branch when the group shows it, else the first row.
     fn select_start(&mut self) {
         let head = self
@@ -444,6 +454,7 @@ impl App {
                 self.refs = Some(state);
                 self.nav.push(Mode::Refs);
                 self.sync_refs_side();
+                self.recall_refs();
             }
             Err(e) => self.status_message = Some(format!("Error loading branches and tags: {e}")),
         }
@@ -567,6 +578,7 @@ impl App {
                     refs.filter.clear();
                     refs.rebuild_rows();
                 } else {
+                    self.remember_refs();
                     self.refs = None;
                     self.nav.pop();
                     self.status_message = None;

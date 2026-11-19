@@ -33,6 +33,8 @@ pub enum ConfirmAction {
         /// "a1b2c3d 2 positions up" — for the prompt.
         summary: String,
     },
+    /// Quit the program (`confirm_quit`).
+    Quit,
     /// A move (rebase) stopped on a conflict: Yes = continue, No = abort.
     MoveConflict { stopped_at: String },
     /// Apply a stash to the working tree and remove it from the stash list.
@@ -145,6 +147,7 @@ impl ConfirmAction {
                 "This cannot be undone from this tool.".into(),
             ],
             ConfirmAction::RefOp { lines, .. } => lines.clone(),
+            ConfirmAction::Quit => vec!["Quit ghh?".into()],
         }
     }
 }

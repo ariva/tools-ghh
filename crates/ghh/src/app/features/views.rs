@@ -313,8 +313,18 @@ impl App {
         // Another view, another set of hints: back to their first page.
         self.hints_page = 0;
         // Between the three lists of the Refs screen nothing is left.
+        if group.is_some() && self.refs.is_some() {
+            self.remember_refs();
+        }
         if let (Some(group), Some(refs)) = (group, self.refs.as_mut()) {
             refs.set_group(group);
+            let named = self.refs_memo.clone();
+            let name = match group {
+                RefGroup::Local => named.local,
+                RefGroup::Remote => named.remote,
+                RefGroup::Tag => named.tags,
+            };
+            refs.select_named(name.as_deref());
             self.sync_refs_side();
             return;
         }
@@ -324,10 +334,12 @@ impl App {
         }
         match self.mode() {
             Mode::Refs => {
+                self.remember_refs();
                 self.refs = None;
                 self.nav.pop();
             }
             Mode::Staging => {
+                self.keep_commit_draft();
                 self.staging = None;
                 self.nav.pop();
                 self.refresh_working_tree();

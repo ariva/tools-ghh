@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is like `gitk` for the terminal, with more features:
 a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
@@ -414,6 +414,71 @@ per-file stat).
 Mouse: click selects / focuses, wheel scrolls the pane under the cursor. Pop and drop
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
+
+## Start where you left
+
+ghh remembers, per repository, where you were when you quit, and puts
+you back there on the next start:
+
+| What | Restored |
+|---|---|
+| view | the numbered view you quit in |
+| commit list | the selected commit and the scroll position, the order (`o`), collapsed merges, the merge view you were inside |
+| search | every input field, the file action and the full-history box; the last search is run again, with its `n`/`N` position and the `z` filter |
+| branches and tags | sort (`o`), filter, the selected branch / tag of each list |
+| stashes, undo | the selected line (when you quit in that view) |
+| staging | a commit message you typed and did not commit |
+
+- The view and the inputs are there at once; what needs the history (the
+  selection, the merge view, the search, staging) follows when it has
+  loaded — on a large repository a moment later.
+- What is gone by then — a rewritten commit, a deleted branch — falls
+  back to the default for that one thing; the status line says
+  `Session restored. No longer there: the selected commit.`
+- A search with a file pattern over the whole repository is not run by
+  itself (it asks git for every branch: seconds on a large repository).
+  Its inputs are back; `/` `Enter` runs it.
+- Not restored: open popups and help, a squash, move or edit in
+  progress, which pane had the focus, the selected file in staging.
+- Kept in `.git/ghh/session.json` of the repository — state of this
+  clone, not configuration.
+- Turn it off: `restore_session: false` in the settings (nothing is read
+  and nothing is written then). Skip it once: `ghh --fresh`.
+- Several ghh on the same repository: each restores what was saved last
+  and then runs on its own. The first to quit saves its session. One that
+  quits after that — and so would replace a session it did not start
+  from — asks first:
+
+  ```text
+  ┌ Quit ──────────────────────────────────────────────────────────┐
+  │  Another ghh saved its session for this repository             │
+  │  2 min ago (view: Staging, with a search).                     │
+  │  Saving this one replaces it.                                  │
+  │                                                                │
+  │  > Quit, keep the other session                                │
+  │    Quit, save this session   (the other is kept as previous)   │
+  │    Cancel                    (stay in ghh)                     │
+  └────────────────────────────────────────────────────────────────┘
+  ```
+
+  - An exit that cannot ask (`Ctrl+C`, a closed terminal, a signal)
+    never replaces another's session: this one is not written then.
+  - A replaced session is not lost: it is kept as the previous one, and
+    `ghh --previous-session` starts from it.
+  - `session_conflict` in the settings answers for you: `"ask"`
+    (default), `"keep"` (theirs always stays), `"overwrite"` (the last to
+    quit wins, no question).
+  - How it knows: every saved session carries a stamp; a ghh remembers
+    the stamp it started from and compares on quit — no clocks, no list
+    of running programs. The check and the write happen under a lock
+    file, so two that quit in the same moment are handled one after the
+    other, and the file is written whole and moved into place.
+  The undo list is shared between them: each reads the journal again
+  before it records, undoes or shows anything, so a change made in one
+  can be undone from the other and nothing one recorded is lost.
+- `confirm_quit: true` in the settings asks `Quit ghh?` before `q` quits
+  (Yes is preselected, so `q` `q` or `q` `Enter` quits; `Ctrl+C` never
+  asks). Off by default.
 
 ## Search inside a merge view
 

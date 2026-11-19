@@ -11,6 +11,7 @@ pub mod remote_actions;
 pub mod repo_watch;
 pub mod reset;
 pub mod search;
+pub mod session;
 pub mod squash;
 pub mod staging;
 pub mod stash;

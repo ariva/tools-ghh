@@ -10,22 +10,33 @@ use ratatui::{
 };
 
 /// Label and value of each line, top to bottom.
-pub fn about_lines() -> Vec<(&'static str, &'static str)> {
-    vec![
+pub fn about_lines() -> Vec<(&'static str, String)> {
+    let fixed = [
         ("Version", env!("CARGO_PKG_VERSION")),
         ("Build", env!("GIT_HELPER_BUILD_HASH")),
         ("Built", env!("GIT_HELPER_BUILD_DATE")),
         ("Author", "Arunas Ivanauskas"),
         ("License", env!("CARGO_PKG_LICENSE")),
         ("Source", env!("CARGO_PKG_REPOSITORY")),
-        ("Settings", "~/.config/ghh/ghh-settings.json"),
-    ]
+    ];
+    let mut lines: Vec<(&'static str, String)> = (fixed.iter())
+        .map(|(label, value)| (*label, value.to_string()))
+        .collect();
+    // The file this user's ghh reads, as `ghh --version` prints it.
+    let config = crate::settings::global_settings_path();
+    lines.push(("Config", config.display().to_string()));
+    lines
 }
 
 pub fn render_about_popup(frame: &mut Frame, area: Rect) {
     let lines = about_lines();
     let description = env!("CARGO_PKG_DESCRIPTION");
-    let width = (description.chars().count() as u16 + 6).min(area.width);
+    let longest = (lines.iter())
+        .map(|(_, value)| value.chars().count() + 12)
+        .max()
+        .unwrap_or(0)
+        .max(description.chars().count());
+    let width = (longest as u16 + 6).min(area.width);
     let height = (lines.len() as u16 + 8).min(area.height);
     let popup = Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
@@ -101,6 +112,8 @@ mod tests {
             "Author    Arunas Ivanauskas",
             "License   MIT",
             "Source    https://",
+            "Config    ",
+            "ghh-settings.json",
             "any key closes",
         ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");

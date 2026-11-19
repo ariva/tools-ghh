@@ -248,6 +248,17 @@ pub struct RepoSettings {
     /// "rebase" or "merge". git's own `pull.rebase` comes first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_mode: Option<String>,
+    /// Put back on start where the user was on exit (view, selection,
+    /// search, …). Default true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_session: Option<bool>,
+    /// Ask before quitting. Default false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_quit: Option<bool>,
+    /// Another ghh saved a session since this one started: "ask"
+    /// (default), "keep" (theirs stays) or "overwrite" (last exit wins).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_conflict: Option<String>,
 }
 
 impl RepoSettings {
@@ -273,6 +284,9 @@ impl RepoSettings {
         take!(main_branch);
         take!(undo_journal);
         take!(pull_mode);
+        take!(restore_session);
+        take!(confirm_quit);
+        take!(session_conflict);
         take!(undo_keep);
     }
 
@@ -385,7 +399,9 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     json5::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-fn global_settings_path() -> PathBuf {
+/// The settings file of this user: `$XDG_CONFIG_HOME/ghh/…`, else
+/// `~/.config/ghh/…`.
+pub fn global_settings_path() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
@@ -456,6 +472,15 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if entry.pull_mode == defaults.pull_mode {
         entry.pull_mode = None;
+    }
+    if entry.restore_session == defaults.restore_session {
+        entry.restore_session = None;
+    }
+    if entry.confirm_quit == defaults.confirm_quit {
+        entry.confirm_quit = None;
+    }
+    if entry.session_conflict == defaults.session_conflict {
+        entry.session_conflict = None;
     }
     if entry.undo_keep == defaults.undo_keep {
         entry.undo_keep = None;
@@ -842,6 +867,26 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // nothing speaks against it, does it without asking. git's own
       // pull.rebase / branch.<name>.rebase, when set, come first.
       pull_mode: "ask",
+
+      // Start where you left: the view, the selected commit, collapsed
+      // merges, the merge view, the search, the sort and filter of the
+      // branches lists, an uncommitted commit message. Kept per
+      // repository in .git/ghh/session.json. true | false. Default: true.
+      // `ghh --fresh` starts without it once.
+      restore_session: true,
+
+      // Ask "Quit ghh?" before quitting with q. true | false.
+      // Default: false. Ctrl+C always quits at once.
+      confirm_quit: false,
+
+      // Several ghh on one repository: another one saved its session
+      // since this one started. "ask" (default): asked on quit, keeping
+      // the other is preselected; "keep": theirs stays, no question;
+      // "overwrite": the last to exit wins, no question. An exit that
+      // cannot ask (Ctrl+C, a closed terminal) never replaces another's
+      // session unless this says "overwrite". A replaced session is kept:
+      // `ghh --previous-session` starts from it.
+      session_conflict: "ask",
     },
   },
 }

@@ -267,7 +267,10 @@ impl App {
         // The last reading of the repository watch is shown at once; a
         // new one corrects it in the background (`Refreshing…`).
         let files = self.working_tree.files.clone();
-        self.staging = Some(StagingState::from_files(&self.repo_path, files));
+        let mut staging = StagingState::from_files(&self.repo_path, files);
+        // A message typed and not committed, also in the session before.
+        staging.commit_msg = std::mem::take(&mut self.commit_draft_memo);
+        self.staging = Some(staging);
         self.nav.push(Mode::Staging);
         self.status_message = None;
         self.refresh_staging();
@@ -284,6 +287,14 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("the staging reading never landed");
+    }
+
+    /// Staging is left with a message typed and not committed: it is
+    /// there again the next time staging opens, also after a restart.
+    pub(crate) fn keep_commit_draft(&mut self) {
+        if let Some(staging) = self.staging.as_ref() {
+            self.commit_draft_memo = staging.commit_msg.clone();
+        }
     }
 
     /// Read the working tree again in the background; the staging screen
@@ -333,6 +344,7 @@ impl App {
                     }
                 }
                 KeyCode::Esc | KeyCode::Backspace => {
+                    self.keep_commit_draft();
                     self.staging = None;
                     self.nav.pop();
                     self.refresh_working_tree();

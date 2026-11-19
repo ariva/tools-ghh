@@ -11,6 +11,9 @@ pane sizes) across sessions.
 | `<repo>/.ghh-settings.json` | Local override for that repo (flat repo-settings object) |
 
 `$XDG_CONFIG_HOME` is honored for the global file's base directory.
+`ghh --version` prints the path of the global file this user's ghh reads
+(`Config: …`); the About popup (a click on `ghh` in the first line) shows it
+too.
 
 Both files are parsed as **JSON5**: hand-edited files may use comments
 (`//`, `/* */`), trailing commas, unquoted keys and single-quoted strings.
@@ -113,6 +116,9 @@ Every field is optional — files only state what they override.
 | `splits.files_pct` | 15–85 | Width of the Files column, % of diff column (rest = patch). Default 30 |
 | `splits.staging`, `splits.stashes`, `splits.refs`, `splits.undo` | object | Sizes of the other views, each its own: `{ list_pct, top_pct, details_height }`. `list_pct` 15–85: list width, % of screen. `top_pct` 15–85: upper pane beside the list, % of that column (branches and tags: commits over changes). `details_height` 3–20: rows of the bottom pane. Defaults: `list_pct` 40 (`refs` 62), `top_pct` 40, `details_height` 8 (`undo` 10). A view uses the ones it has panes for. Written by ghh when a border is dragged; when writing one by hand give all three (a field left out gets 40 / 40 / 8). The four `splits.*` keys above are the commit list's, also in squash and move mode |
 | `pull_mode` | `"ask" \| "rebase" \| "merge"` | Pull (`F`) when your branch and the remote one both have new commits. `"ask"` (default): the question, one answer preselected by what your commits are. `"rebase"` / `"merge"`: that one is preselected, and done without a question when nothing speaks against it (a rebase still asks when it would rewrite a shared commit or flatten a merge). git's own `branch.<name>.rebase` and `pull.rebase`, when set, come before this setting |
+| `restore_session` | bool | Start where you left: view, selected commit, collapsed merges, merge view, search, sort and filter of the branches lists, an uncommitted commit message — kept per repository in `.git/ghh/session.json`. Default `true`. `false`: no session is read and none is written. `ghh --fresh` skips it for one start |
+| `session_conflict` | `"ask" \| "keep" \| "overwrite"` | Several ghh on one repository: another one saved its session since this one started. `"ask"` (default): asked on quit (keep the other is preselected). `"keep"`: the other's session stays, no question. `"overwrite"`: the last to quit wins, no question. An exit that cannot ask (`Ctrl+C`, a closed terminal) replaces another's session only with `"overwrite"`. A replaced session is kept as the previous one (`ghh --previous-session`) |
+| `confirm_quit` | bool | Ask `Quit ghh?` before `q` quits. Default `false`. `Ctrl+C` never asks |
 | `side_panes` | object | `v` in the views with panes beside their list, each on its own: `{ local, remote, tags, undo }`, `true` = shown (default), `false` = hidden. Written by ghh on quit; a key left out is `true`. The commit list's own is `show_details`. Below 100 columns the panes are not drawn whatever is set |
 | `watch_secs` | 0–60 | Seconds between background checks for changes made outside ghh (files, commits, branch switch) while the commit list is shown. `0` = never check (`r` still reloads). Default 2. A check that takes long stretches the wait to ten times its duration |
 | `main_branch` | branch name | Branch the branches screen (`B`) measures "merged" against: `"main"`, `"origin/develop"`. Default: what the remote calls its main branch (`origin/HEAD`), else `main`, else `master`. A name that does not exist is ignored |

@@ -168,6 +168,7 @@ impl App {
         }
         self.maybe_finish_history_count_load();
         self.maybe_finish_commit_graph_warmup();
+        self.maybe_restore_session_late();
     }
 
     /// Switch between topological and strict-date ordering (gitk's "Strictly

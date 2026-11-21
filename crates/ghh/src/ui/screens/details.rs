@@ -25,14 +25,14 @@ pub fn render_working_tree_details(
         )),
         Span::styled(
             "   Enter / s: staging   v: changes   Tab: scroll this list",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::ui::helpers::MUTED),
         ),
     ])];
     lines.extend(working_tree.files.iter().map(|file| {
         let (state, color) = match file.stage_state {
             StageState::Staged => ("staged", Color::Green),
             StageState::Unstaged => ("unstaged", Color::Red),
-            StageState::Untracked => ("untracked", Color::DarkGray),
+            StageState::Untracked => ("untracked", crate::ui::helpers::MUTED),
         };
         Line::from(vec![
             Span::styled(format!("{} ", file.status_char), Style::default().fg(color)),
@@ -51,7 +51,7 @@ pub fn render_working_tree_details(
         .border_style(Style::default().fg(if focused {
             Color::Yellow
         } else {
-            Color::DarkGray
+            crate::ui::helpers::MUTED
         }));
     frame.render_widget(
         Paragraph::new(lines)
@@ -85,7 +85,7 @@ pub fn render_details(
     let block = Block::default()
         .title(" Details ")
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(crate::ui::helpers::MUTED));
 
     let content = match commit {
         None => Paragraph::new("No commit selected").block(block),
@@ -163,7 +163,7 @@ pub fn render_details(
                             "({total_files} file{})",
                             if total_files == 1 { "" } else { "s" }
                         ),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(crate::ui::helpers::MUTED),
                     ),
                     Span::raw("   "),
                     Span::styled(
@@ -175,12 +175,12 @@ pub fn render_details(
                         format!("-{}", s.lines_deleted),
                         Style::default().fg(Color::Red),
                     ),
-                    Span::styled(" lines", Style::default().fg(Color::DarkGray)),
+                    Span::styled(" lines", Style::default().fg(crate::ui::helpers::MUTED)),
                 ]));
             } else {
                 lines.push(Line::from(Span::styled(
                     "Changes: loading...",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::ui::helpers::MUTED),
                 )));
             }
 
@@ -218,7 +218,7 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
         if !line.spans.is_empty() {
             line.spans.insert(
                 0,
-                Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+                Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)),
             );
         }
         line.spans.insert(
@@ -241,7 +241,7 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
         if !line.spans.is_empty() {
             line.spans.insert(
                 0,
-                Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+                Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)),
             );
         }
         line.spans.insert(
@@ -256,7 +256,7 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
         if !line.spans.is_empty() {
             line.spans.insert(
                 0,
-                Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+                Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)),
             );
         }
         line.spans.insert(
@@ -282,7 +282,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
             ),
             Span::styled(
                 "  /  full history still reading...",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::ui::helpers::MUTED),
             ),
         ])
     };
@@ -305,7 +305,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
             ),
             Span::styled(
                 "  \u{2014}  Space to expand",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::ui::helpers::MUTED),
             ),
         ]);
     }
@@ -333,7 +333,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
         }
         spans.push(Span::styled(
             "  n/N: next/prev match  z: only matches  Z: clear search",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::ui::helpers::MUTED),
         ));
     }
 
@@ -344,11 +344,11 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
             Style::default().fg(Color::Green)
         };
         if !spans.is_empty() {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)));
         }
         spans.push(Span::styled(msg.clone(), style));
         if commit_list && app.history_loading {
-            spans.push(Span::styled("  |  ", Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)));
             spans.push(Span::styled(
                 match app.history_total_count {
                     Some(total) => format!(

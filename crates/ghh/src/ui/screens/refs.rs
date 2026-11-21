@@ -16,7 +16,9 @@ use ratatui::{
 
 const DATE_WIDTH: usize = 16;
 const AUTHOR_WIDTH: usize = 14;
+/// The "Merged" column is as wide as its longest cell, within these.
 const MERGED_WIDTH: usize = 7;
+const MERGED_WIDEST: usize = 10;
 
 /// Which columns a list pane of a given width shows, and how wide the
 /// flexible ones are. Columns drop from the right as the pane narrows;
@@ -28,13 +30,21 @@ struct Columns {
     extra: usize,
     /// Commit subject; 0 = hidden.
     subject: usize,
+    /// "Merged": wide enough for the longest cell, so a count is never
+    /// cut ("no +1234" must not read "no +...").
+    merged: usize,
 }
 
 impl Columns {
     fn for_pane(state: &RefsState, width: u16) -> Self {
         // Borders, the "> " cursor column and the "* " marker.
         let room = usize::from(width).saturating_sub(2 + 2 + 2);
-        let fixed = DATE_WIDTH + 1 + MERGED_WIDTH;
+        let merged = (state.rows.iter())
+            .map(|&index| merged_cell(state, &state.entries[index]).0.chars().count())
+            .max()
+            .unwrap_or(0)
+            .clamp(MERGED_WIDTH, MERGED_WIDEST);
+        let fixed = DATE_WIDTH + 1 + merged;
         let author = room >= 64;
         let extra = if room < 50 {
             0
@@ -63,6 +73,7 @@ impl Columns {
             author,
             extra,
             subject: if subject >= 16 { subject } else { 0 },
+            merged,
         }
     }
 }
@@ -104,7 +115,7 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
             room,
             Style::default(),
         ));
-        spans.push(Span::styled(HINT, Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(HINT, Style::default().fg(crate::ui::helpers::MUTED)));
         frame.render_widget(Paragraph::new(Line::from(spans)), chunks[3]);
     } else {
         super::details::render_view_status(frame, app, chunks[3]);
@@ -115,7 +126,7 @@ fn border(focused: bool) -> Style {
     Style::default().fg(if focused {
         Color::Yellow
     } else {
-        Color::DarkGray
+        crate::ui::helpers::MUTED
     })
 }
 
@@ -127,7 +138,19 @@ fn group_label(group: RefGroup) -> &'static str {
     }
 }
 
+/// A count that always fits the column: whole up to 99 999, then in
+/// thousands ("123k") or millions ("12M").
+fn compact_count(count: usize) -> String {
+    match count {
+        0..100_000 => count.to_string(),
+        100_000..10_000_000 => format!("{}k", count / 1_000),
+        _ => format!("{}M", count / 1_000_000),
+    }
+}
+
 /// "main" / "yes" / "no +7" / "no"; empty while it is being counted.
+/// "no +7": not merged into the main branch, 7 of its commits are not
+/// there. The Details pane says the same in a sentence.
 fn merged_cell(state: &RefsState, entry: &RefEntry) -> (String, Color) {
     if state.main.as_deref() == Some(entry.full_name.as_str()) {
         return ("main".into(), Color::Cyan);
@@ -136,10 +159,10 @@ fn merged_cell(state: &RefsState, entry: &RefEntry) -> (String, Color) {
         Some(MergeInfo { merged: true, .. }) => ("yes".into(), Color::Green),
         Some(MergeInfo {
             ahead: Some(ahead), ..
-        }) => (format!("no +{ahead}"), Color::Yellow),
+        }) => (format!("no +{}", compact_count(*ahead)), Color::Yellow),
         Some(_) => ("no".into(), Color::Yellow),
-        None if state.merge_loading() => ("\u{2026}".into(), Color::DarkGray),
-        None => (String::new(), Color::DarkGray),
+        None if state.merge_loading() => ("\u{2026}".into(), crate::ui::helpers::MUTED),
+        None => (String::new(), crate::ui::helpers::MUTED),
     }
 }
 
@@ -223,7 +246,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     if columns.extra > 0 {
         header.push_str(&format!("{} ", pad(extra_title, columns.extra)));
     }
-    header.push_str(&pad("Merged", MERGED_WIDTH));
+    header.push_str(&pad("Merged", columns.merged));
     if columns.subject > 0 {
         header.push_str(" Last commit");
     }
@@ -231,7 +254,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         Paragraph::new(Span::styled(
             header,
             Style::default()
-                .fg(Color::DarkGray)
+                .fg(crate::ui::helpers::MUTED)
                 .add_modifier(Modifier::BOLD),
         )),
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -288,13 +311,13 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
             }
             let (merged, merged_color) = merged_cell(state, entry);
             spans.push(Span::styled(
-                pad(&merged, MERGED_WIDTH),
+                pad(&merged, columns.merged),
                 Style::default().fg(merged_color),
             ));
             if columns.subject > 0 {
                 spans.push(Span::styled(
                     format!(" {}", truncate(&entry.subject, columns.subject)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::ui::helpers::MUTED),
                 ));
             }
             ListItem::new(Line::from(spans))
@@ -317,7 +340,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
             "Nothing matches the filter. Esc clears it."
         };
         frame.render_widget(
-            Paragraph::new(Span::styled(text, Style::default().fg(Color::DarkGray))),
+            Paragraph::new(Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED))),
             list_rect,
         );
         return;
@@ -421,7 +444,7 @@ fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
 }
 
 fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
-    let label = |text: &'static str| Span::styled(text, Style::default().fg(Color::DarkGray));
+    let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(entry) = state.selected() {
         let mut first = vec![
@@ -477,29 +500,52 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
             .as_deref()
             .and_then(|full| state.entries.iter().find(|e| e.full_name == full))
             .map_or("the main branch".to_string(), |main| main.name.clone());
-        let merged = if state.main.as_deref() == Some(entry.full_name.as_str()) {
-            "This is the main branch.".to_string()
+        // The "Merged" column in a sentence: what its cell means for this
+        // ref, and what follows from it.
+        let name = &entry.name;
+        let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+        let merged: Vec<String> = if state.main.as_deref() == Some(entry.full_name.as_str()) {
+            vec![
+                "Merged: main \u{2014} this is the main branch; the others are measured against it."
+                    .to_string(),
+            ]
         } else {
             match state.merge.get(&entry.full_name) {
-                Some(MergeInfo { merged: true, .. }) => format!("Merged into {main_name}."),
+                Some(MergeInfo { merged: true, .. }) => vec![format!(
+                    "Merged: yes \u{2014} every commit of {name} is in {main_name}; deleting {name} loses none."
+                )],
                 Some(MergeInfo {
                     ahead: Some(ahead),
                     behind,
                     ..
-                }) => format!(
-                    "Not merged into {main_name}: {ahead} commit{} only here, {} behind.",
-                    if *ahead == 1 { "" } else { "s" },
-                    behind.unwrap_or(0)
-                ),
-                Some(_) => format!("Not merged into {main_name}."),
-                None if state.main.is_none() => {
-                    "No main branch found (setting: main_branch).".into()
+                }) => {
+                    let mut said = vec![format!(
+                        "Merged: no +{ahead} \u{2014} {} of {name} {} not in {main_name} (marked + in the commits pane).",
+                        commits(*ahead),
+                        if *ahead == 1 { "is" } else { "are" }
+                    )];
+                    match behind.unwrap_or(0) {
+                        0 => said.push(format!("{name} has everything {main_name} has.")),
+                        behind => said.push(format!(
+                            "{main_name} has {} that {name} does not have.",
+                            commits(behind)
+                        )),
+                    }
+                    said
                 }
-                None if state.merge_loading() => format!("Checking against {main_name}\u{2026}"),
-                None => String::new(),
+                Some(_) => vec![format!(
+                    "Merged: no \u{2014} not every commit of {name} is in {main_name} (this git cannot count them)."
+                )],
+                None if state.main.is_none() => {
+                    vec!["Merged: unknown \u{2014} no main branch found (setting: main_branch).".into()]
+                }
+                None if state.merge_loading() => {
+                    vec![format!("Merged: \u{2026} \u{2014} checking against {main_name}.")]
+                }
+                None => Vec::new(),
             }
         };
-        lines.push(Line::raw(merged));
+        lines.extend(merged.into_iter().map(Line::raw));
         lines.push(Line::from(vec![
             label("Last: "),
             Span::styled(
@@ -515,7 +561,7 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
     } else {
         lines.push(Line::styled(
             "Nothing selected.",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::ui::helpers::MUTED),
         ));
     }
     frame.render_widget(
@@ -641,7 +687,8 @@ mod tests {
             "+ 7c1d2aa",
             "refs/heads/feature/search",
             "origin/feature/search (2 to push, 1 to pull)",
-            "Not merged into main: 7 commits only here, 3 behind.",
+            "Merged: no +7 \u{2014} 7 commits of feature/search are not in main (marked + in the commits pane).",
+            "main has 3 commits that feature/search does not have.",
             "Last: 2026-11-25 23:29",
         ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");
@@ -649,6 +696,63 @@ mod tests {
         assert!(
             screen.contains(&format!("{}2 {}1", '\u{2191}', '\u{2193}')),
             "ahead/behind the upstream\n{screen}"
+        );
+    }
+
+    /// The Merged column never cuts its count, whatever its size, and the
+    /// Details pane says in a sentence what each of its cells means.
+    #[test]
+    fn merged_column_shows_whole_counts_and_details_explain_them() {
+        let mut app = app_with_refs("merged");
+        let set = |app: &mut crate::app::App, name: &str, ahead: Option<usize>, behind, merged| {
+            app.refs.as_mut().unwrap().merge.insert(
+                format!("refs/heads/{name}"),
+                MergeInfo {
+                    ahead,
+                    behind,
+                    merged,
+                },
+            );
+        };
+        for (count, cell) in [
+            (27, "no +27"),
+            (1234, "no +1234"),
+            (99_999, "no +99999"),
+            (123_456, "no +123k"),
+            (45_000_000, "no +45M"),
+        ] {
+            set(&mut app, "feature/search", Some(count), Some(0), false);
+            let screen = draw(&mut app, 160);
+            let row = screen
+                .lines()
+                .find(|line| line.contains("feature/search ") && line.contains("Ned Flanders"))
+                .unwrap();
+            assert!(row.contains(&format!(" {cell} ")), "{cell:?} whole in: {row}");
+            assert!(!row.contains("no +..."), "{row}");
+        }
+        // The cell of the selected ref, in words.
+        let details = |app: &mut crate::app::App| -> String {
+            let screen = draw(app, 160);
+            screen
+                .lines()
+                .skip_while(|line| !line.contains(" Details "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        app.refs.as_mut().unwrap().select_by(isize::MIN);
+        assert!(details(&mut app).contains("Merged: main \u{2014} this is the main branch"));
+        app.refs.as_mut().unwrap().select_by(1);
+        set(&mut app, "feature/search", Some(1), Some(0), false);
+        let text = details(&mut app);
+        assert!(text.contains("Merged: no +1 \u{2014} 1 commit of feature/search is not in main"), "{text}");
+        assert!(text.contains("feature/search has everything main has."), "{text}");
+        set(&mut app, "feature/search", None, None, false);
+        assert!(details(&mut app).contains("Merged: no \u{2014} not every commit of feature/search is in main"));
+        app.refs.as_mut().unwrap().select_by(1);
+        let text = details(&mut app);
+        assert!(
+            text.contains("Merged: yes \u{2014} every commit of release/0.4 is in main; deleting release/0.4 loses none."),
+            "{text}"
         );
     }
 

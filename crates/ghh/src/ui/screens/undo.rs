@@ -36,7 +36,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         Style::default().fg(if focused {
             Color::Yellow
         } else {
-            Color::DarkGray
+            crate::ui::helpers::MUTED
         })
     };
     let width = usize::from(list_rect.width).saturating_sub(4);
@@ -77,7 +77,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         frame.render_widget(
             Paragraph::new(Line::styled(
                 "Nothing recorded yet. Switching, creating, renaming or deleting a branch or tag adds a line here.",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::ui::helpers::MUTED),
             ))
             .block(block),
             list_rect,
@@ -110,7 +110,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         );
     }
 
-    let quiet = Style::default().fg(Color::DarkGray);
+    let quiet = Style::default().fg(crate::ui::helpers::MUTED);
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(row) = view.selected() {
         let action = &row.entry.action;

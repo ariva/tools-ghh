@@ -70,7 +70,7 @@ pub fn render_confirm_popup(
         Span::styled("  No  ", no_style),
         Span::styled(
             "      \u{2190}\u{2192} switch  Enter accept",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::ui::helpers::MUTED),
         ),
     ]));
 

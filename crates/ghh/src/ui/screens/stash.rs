@@ -29,7 +29,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
         Style::default().fg(if focused {
             Color::Yellow
         } else {
-            Color::DarkGray
+            crate::ui::helpers::MUTED
         })
     };
 
@@ -73,7 +73,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     );
     frame.render_widget(diff, diff_rect);
 
-    let label = |text: &'static str| Span::styled(text, Style::default().fg(Color::DarkGray));
+    let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(e) = stash.selected() {
         lines.push(Line::from(vec![
@@ -102,7 +102,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     } else {
         lines.push(Line::styled(
             "No stashes — create one with `git stash` (add -u to include untracked files).",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::ui::helpers::MUTED),
         ));
     }
     let details = Paragraph::new(lines).block(

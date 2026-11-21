@@ -397,6 +397,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Help in a message editor: ? in view mode, F1 in both; in edit mode
+    /// ? is text. Closing it leaves the text, the cursor and the mode.
+    #[test]
+    fn editor_has_its_own_help() {
+        let mut app = app_in_squash_editor("help");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let text = |app: &App| app.squash_msg.as_ref().unwrap().editor.text();
+        let insert = |app: &App| app.squash_msg.as_ref().unwrap().editor.insert_mode;
+        let before = text(&app);
+        assert!(!insert(&app), "the squash editor opens in view mode");
+
+        app.process_key(key(KeyCode::Char('?')));
+        assert!(app.show_help);
+        assert_eq!(app.help_title(), "Message Editor Help");
+        let lines = app.help_lines().join("\n");
+        for part in [
+            "── Edit mode [INSERT] ──",
+            "── View mode [VIEW ONLY] ──",
+            "cc, dd     cut the line: removed, kept for paste",
+            "yy         copy the line",
+            "p / P      paste the kept line below / above this line",
+            "Alt+↓ / Alt+↑   move the line down / up (also Alt+j / Alt+k)",
+            "Ctrl+Shift+Enter, Ctrl+S   execute the selected button",
+            "? , F1     this help",
+        ] {
+            assert!(lines.contains(part), "{part:?} missing in\n{lines}");
+        }
+        // While it is open the editor gets no key: dd deletes nothing.
+        app.process_key(key(KeyCode::Char('d')));
+        app.process_key(key(KeyCode::Char('d')));
+        assert_eq!(text(&app), before);
+        // ? closes it again; so do F1 and Esc, and Esc is not the editor's.
+        app.process_key(key(KeyCode::Char('?')));
+        assert!(!app.show_help && matches!(app.mode(), Mode::SquashMessage));
+        app.process_key(key(KeyCode::F(1)));
+        assert!(app.show_help);
+        app.process_key(key(KeyCode::Esc));
+        assert!(!app.show_help && matches!(app.mode(), Mode::SquashMessage));
+        assert_eq!(text(&app), before);
+
+        // Edit mode: ? is a character of the message, F1 is help.
+        app.process_key(key(KeyCode::Char('A')));
+        assert!(insert(&app));
+        app.process_key(key(KeyCode::Char('?')));
+        assert!(!app.show_help);
+        assert_eq!(text(&app), format!("{before}?"));
+        app.process_key(key(KeyCode::F(1)));
+        assert!(app.show_help);
+        app.process_key(key(KeyCode::F(1)));
+        assert!(!app.show_help && insert(&app), "back in edit mode");
+        assert_eq!(text(&app), format!("{before}?"));
+        // h in view mode is still cursor left, not help.
+        app.process_key(key(KeyCode::Esc));
+        app.process_key(key(KeyCode::Char('h')));
+        assert!(!app.show_help);
+    }
+
     /// The squash editor behind its popup, with nothing to squash for real.
     fn app_in_squash_editor(name: &str) -> App {
         let dir = std::env::temp_dir().join(format!("ghh-squash-{name}-{}", std::process::id()));

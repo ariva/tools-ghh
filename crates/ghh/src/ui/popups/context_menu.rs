@@ -24,14 +24,14 @@ pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuStat
         let disabled =
             matches!(action, ContextMenuAction::PasteClipboard) && !menu.clipboard_available;
         let mut style = if disabled {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::ui::helpers::MUTED)
         } else if action.is_destructive() {
             Style::default().fg(Color::LightRed)
         } else {
             Style::default().fg(Color::Yellow)
         };
         if index == menu.selected {
-            style = style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
+            style = style.bg(crate::ui::helpers::MUTED).add_modifier(Modifier::BOLD);
         }
         lines.push(Line::from(vec![
             Span::raw(" "),
@@ -64,7 +64,7 @@ pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuStat
             };
             lines.push(Line::from(Span::styled(
                 line,
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(crate::ui::helpers::MUTED),
             )));
         }
     }

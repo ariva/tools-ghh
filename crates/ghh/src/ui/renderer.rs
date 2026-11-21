@@ -100,7 +100,7 @@ fn render_text_selection(frame: &mut Frame, app: &mut App) {
         for column in left..=right {
             if let Some(cell) = buffer.cell_mut((column, row)) {
                 line.push_str(cell.symbol());
-                cell.set_bg(Color::DarkGray).set_fg(Color::White);
+                cell.set_bg(crate::ui::helpers::MUTED).set_fg(Color::White);
             }
         }
         lines.push(line.trim_end().to_string());

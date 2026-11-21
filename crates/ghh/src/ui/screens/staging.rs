@@ -50,7 +50,7 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                     StageState::Staged => (Color::Green, " staged"),
                     StageState::Unstaged if f.status_char == 'U' => (Color::Magenta, " conflict"),
                     StageState::Unstaged => (Color::Red, " unstaged"),
-                    StageState::Untracked => (Color::DarkGray, " untracked"),
+                    StageState::Untracked => (crate::ui::helpers::MUTED, " untracked"),
                 };
                 let line = Line::from(vec![
                     Span::styled(
@@ -78,7 +78,7 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             {
                 Style::default().fg(Color::Yellow)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(crate::ui::helpers::MUTED)
             },
         );
     let file_list = List::new(items)
@@ -120,7 +120,7 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         .border_style(if staging.focus == StagingFocus::Diff {
             Style::default().fg(Color::Yellow)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::ui::helpers::MUTED)
         });
 
     let diff_para = Paragraph::new(render_diff_window(
@@ -152,7 +152,7 @@ fn stats_spans(stats: &crate::git::CommitStats) -> Vec<Span<'static>> {
         ),
         Span::styled(
             format!("({files} file{})   ", if files == 1 { "" } else { "s" }),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(crate::ui::helpers::MUTED),
         ),
         Span::styled(
             format!("+{} ", stats.lines_inserted),
@@ -162,7 +162,7 @@ fn stats_spans(stats: &crate::git::CommitStats) -> Vec<Span<'static>> {
             format!("-{} ", stats.lines_deleted),
             Style::default().fg(Color::Red),
         ),
-        Span::styled("lines", Style::default().fg(Color::DarkGray)),
+        Span::styled("lines", Style::default().fg(crate::ui::helpers::MUTED)),
     ]
 }
 
@@ -173,15 +173,15 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
         return;
     };
     let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
-    let divider = || Span::styled("   \u{2502}   ", Style::default().fg(Color::DarkGray));
-    let nothing = || Span::styled("nothing", Style::default().fg(Color::DarkGray));
+    let divider = || Span::styled("   \u{2502}   ", Style::default().fg(crate::ui::helpers::MUTED));
+    let nothing = || Span::styled("nothing", Style::default().fg(crate::ui::helpers::MUTED));
     let has_unstaged = staging
         .files
         .iter()
         .any(|file| file.stage_state != StageState::Staged);
 
     let mut spans = vec![Span::styled(" Staged: ", bold(Color::Green))];
-    let unknown = || Span::styled("\u{2026}", Style::default().fg(Color::DarkGray));
+    let unknown = || Span::styled("\u{2026}", Style::default().fg(crate::ui::helpers::MUTED));
     if !staging.has_staged() {
         spans.push(nothing());
     } else if staging.stats_known {
@@ -228,7 +228,7 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
         if status_text.starts_with("Error") || status_text.starts_with("Commit error") {
             Style::default().fg(Color::Red)
         } else if status_text == REFRESHING {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::ui::helpers::MUTED)
         } else {
             Style::default().fg(Color::Green)
         };

@@ -79,12 +79,16 @@ fn handle_insert_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyO
 
 fn handle_command_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyOutcome {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    // Any key other than the second `d` of a `dd` cancels the pending delete;
-    // clear the flag up front and re-set it in the `d` arm below.
-    let pending_d = editor.pending_d;
-    editor.pending_d = false;
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    // Any key other than the second one of `dd`, `cc` or `yy` cancels the
+    // pending first; cleared up front and set again in those arms below.
+    let pending = editor.pending.take();
 
     match key.code {
+        // Alt+Down / Alt+Up, or Alt+j / Alt+k where the terminal keeps the
+        // arrows: the line moves, the cursor with it.
+        KeyCode::Down | KeyCode::Char('j') if alt => editor.move_line(true),
+        KeyCode::Up | KeyCode::Char('k') if alt => editor.move_line(false),
         KeyCode::Char('c') if ctrl => return EditorKeyOutcome::Quit,
         KeyCode::Char('s') if ctrl => return EditorKeyOutcome::Submit,
         KeyCode::Enter => return EditorKeyOutcome::Submit,
@@ -111,13 +115,18 @@ fn handle_command_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKey
         }
         KeyCode::Char('o') => editor.open_line_below(),
         KeyCode::Char('O') => editor.open_line_above(),
-        KeyCode::Char('d') => {
-            if pending_d {
-                editor.delete_line();
+        // cc and dd cut the line (it is kept for p / P), yy copies it.
+        KeyCode::Char(first @ ('d' | 'c' | 'y')) => {
+            if pending != Some(first) {
+                editor.pending = Some(first);
+            } else if first == 'y' {
+                editor.yank_line();
             } else {
-                editor.pending_d = true;
+                editor.cut_line();
             }
         }
+        KeyCode::Char('p') => editor.paste_line(false),
+        KeyCode::Char('P') => editor.paste_line(true),
         KeyCode::Char('x') | KeyCode::Delete => editor.delete_at(),
         KeyCode::Char('0') | KeyCode::Home => {
             if ctrl {
@@ -185,6 +194,83 @@ mod tests {
         assert_eq!(editor.lines.len(), 2);
         handle_editor_key(&mut editor, key(KeyCode::Char('d')));
         assert_eq!(editor.lines, vec!["two".to_string()]);
+    }
+
+    /// cc cuts a line and p / P put it back elsewhere; yy copies; Alt+arrows
+    /// (or Alt+j / Alt+k) move a line; none of it in insert mode.
+    #[test]
+    fn cut_paste_copy_and_move_lines() {
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+        let press = |editor: &mut MultilineEditor, keys: &str| {
+            for c in keys.chars() {
+                assert_eq!(
+                    handle_editor_key(editor, key(KeyCode::Char(c))),
+                    EditorKeyOutcome::Handled
+                );
+            }
+        };
+        let mut editor = MultilineEditor::new("one\ntwo\nthree");
+        // cc on the first line, p under what is now the second.
+        press(&mut editor, "cc");
+        assert_eq!(editor.lines, ["two", "three"]);
+        assert_eq!(editor.register.as_deref(), Some("one"));
+        assert!(!editor.insert_mode, "cut, not vim's change: still view mode");
+        press(&mut editor, "jp");
+        assert_eq!(editor.lines, ["two", "three", "one"]);
+        assert_eq!((editor.cursor_line, editor.cursor_col), (2, 0), "on the pasted line");
+        // P above; the kept line can be pasted again.
+        press(&mut editor, "kkP");
+        assert_eq!(editor.lines, ["one", "two", "three", "one"]);
+        // dd keeps what it removes as well, and replaces what was kept.
+        editor.cursor_line = 3;
+        press(&mut editor, "dd");
+        assert_eq!(editor.lines, ["one", "two", "three"]);
+        assert_eq!(editor.register.as_deref(), Some("one"));
+        // yy copies without removing.
+        editor.cursor_line = 1;
+        press(&mut editor, "yyp");
+        assert_eq!(editor.lines, ["one", "two", "two", "three"]);
+        // A single c, d or y does nothing, and another key cancels it.
+        press(&mut editor, "cjc");
+        press(&mut editor, "dyd");
+        assert_eq!(editor.lines.len(), 4);
+        assert_eq!(editor.pending, Some('d'));
+        press(&mut editor, "l");
+        assert_eq!(editor.pending, None);
+
+        // Moving: down, down, stop at the end; up with Alt+k; stop at the top.
+        let mut editor = MultilineEditor::new("a\nbb\nccc");
+        handle_editor_key(&mut editor, alt(KeyCode::Down));
+        assert_eq!((editor.lines.clone(), editor.cursor_line), (vec!["bb".into(), "a".into(), "ccc".to_string()], 1));
+        handle_editor_key(&mut editor, alt(KeyCode::Char('j')));
+        handle_editor_key(&mut editor, alt(KeyCode::Down));
+        assert_eq!((editor.lines.clone(), editor.cursor_line), (vec!["bb".into(), "ccc".into(), "a".to_string()], 2));
+        handle_editor_key(&mut editor, alt(KeyCode::Char('k')));
+        handle_editor_key(&mut editor, alt(KeyCode::Up));
+        handle_editor_key(&mut editor, alt(KeyCode::Up));
+        assert_eq!((editor.lines.clone(), editor.cursor_line), (vec!["a".into(), "bb".into(), "ccc".to_string()], 0));
+        // Plain j / k still move the cursor, not the line.
+        press(&mut editor, "j");
+        assert_eq!((editor.lines[0].as_str(), editor.cursor_line), ("a", 1));
+
+        // The only line: cut leaves an empty one and keeps the text;
+        // paste with nothing kept does nothing.
+        let mut editor = MultilineEditor::new("only");
+        press(&mut editor, "p");
+        assert_eq!(editor.lines, ["only"]);
+        press(&mut editor, "cc");
+        assert_eq!((editor.lines.clone(), editor.register.clone()), (vec![String::new()], Some("only".into())));
+        press(&mut editor, "P");
+        assert_eq!(editor.lines, ["only", ""]);
+
+        // Insert mode: the letters are text, Alt+arrows move no line.
+        let mut editor = MultilineEditor::new("x\ny");
+        editor.insert_mode = true;
+        editor.cursor_col = 1;
+        press(&mut editor, "ccp");
+        handle_editor_key(&mut editor, alt(KeyCode::Down));
+        assert_eq!(editor.lines, ["xccp", "y"]);
+        assert_eq!(editor.register, None);
     }
 
     #[test]

@@ -6,8 +6,12 @@ pub struct MultilineEditor {
     pub cursor_col: usize,
     /// True = insert mode; false = view-only command mode.
     pub insert_mode: bool,
-    /// Pending `d` press — waiting for second `d` to form `dd`.
-    pub pending_d: bool,
+    /// First key of a two-key command (`d` of `dd`, `c` of `cc`, `y` of
+    /// `yy`), waiting for the second.
+    pub pending: Option<char>,
+    /// The line cut (`cc`, `dd`) or copied (`yy`) last, for `p` / `P`.
+    /// Lives as long as the editor; not the system clipboard.
+    pub register: Option<String>,
 }
 
 impl MultilineEditor {
@@ -33,7 +37,8 @@ impl MultilineEditor {
             cursor_line: 0,
             cursor_col,
             insert_mode: false,
-            pending_d: false,
+            pending: None,
+            register: None,
         }
     }
 
@@ -63,7 +68,7 @@ impl MultilineEditor {
     /// onto the last character of the line.
     pub fn exit_insert_mode(&mut self) {
         self.insert_mode = false;
-        self.pending_d = false;
+        self.pending = None;
         if self.cursor_col > 0 {
             self.cursor_col -= 1;
         }
@@ -212,6 +217,46 @@ impl MultilineEditor {
         self.cursor_line += 1;
         self.lines.insert(self.cursor_line, remainder);
         self.cursor_col = 0;
+    }
+
+    /// `cc` / `dd`: take the current line out and keep it for `p` / `P`.
+    pub fn cut_line(&mut self) {
+        self.register = self.lines.get(self.cursor_line).cloned();
+        self.delete_line();
+    }
+
+    /// `yy`: keep a copy of the current line for `p` / `P`.
+    pub fn yank_line(&mut self) {
+        self.register = self.lines.get(self.cursor_line).cloned();
+    }
+
+    /// `p` (below the current line) / `P` (above it): put the kept line
+    /// in; the cursor goes to its start. Nothing kept, nothing happens.
+    pub fn paste_line(&mut self, above: bool) {
+        let Some(line) = self.register.clone() else {
+            return;
+        };
+        let at = match above {
+            true => self.cursor_line.min(self.lines.len()),
+            false => (self.cursor_line + 1).min(self.lines.len()),
+        };
+        self.lines.insert(at, line);
+        self.cursor_line = at;
+        self.cursor_col = 0;
+    }
+
+    /// Alt+Down / Alt+Up: swap the current line with the one below or
+    /// above; the cursor stays on the line that moved. At the first or
+    /// last line there is nowhere to go.
+    pub fn move_line(&mut self, down: bool) {
+        let to = match down {
+            true if self.cursor_line + 1 < self.lines.len() => self.cursor_line + 1,
+            false if self.cursor_line > 0 => self.cursor_line - 1,
+            _ => return,
+        };
+        self.lines.swap(self.cursor_line, to);
+        self.cursor_line = to;
+        self.clamp_col();
     }
 
     pub fn delete_line(&mut self) {

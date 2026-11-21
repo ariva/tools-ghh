@@ -381,10 +381,23 @@ names the keys.
 | `Tab`, `Shift+Tab` | switch `[ SAVE ]` / `[ CANCEL ]` | same |
 | `Esc` | to view mode | cancel; asks first when the text changed |
 | `Ctrl+V`, paste | insert, line breaks kept | same, switches to edit mode |
-| `i` `a` `A` `o` `O` `dd` `x` `h` `j` `k` `l` `0` `$` | typed as text | vim keys |
+| `i` `a` `A` `o` `O` `x` `h` `j` `k` `l` `0` `$` | typed as text | vim keys |
+| `cc`, `dd` | typed as text | cut the line: it is removed and kept for `p` |
+| `yy` | typed as text | copy the line |
+| `p` / `P` | typed as text | paste the kept line below / above the cursor's line |
+| `Alt+↓` / `Alt+↑` (`Alt+j` / `Alt+k`) | — | move the line down / up, the cursor with it |
+| `F1` | help: every key of the editor | same |
+| `?` | typed as text | help |
 
 - Save does not rewrite anything yet: commit, edit and squash each ask in
   their confirm popup afterwards.
+- The line above the buttons names the keys used most; `?` in view mode
+  (`F1` in either mode) opens the full list. It closes with `?`, `F1`,
+  `Esc` or `Enter` and leaves the text, the cursor and the mode as they were.
+- `cc` here cuts and stays in view mode (vim's `cc` would start typing);
+  the kept line lives as long as the editor is open and is not the system
+  clipboard — `Ctrl+V` pastes that. Where the terminal keeps `Alt+↑`/`Alt+↓`
+  for itself, `Alt+j`/`Alt+k` move the line.
 - A click on a button executes it; a click outside the popup is `Esc`.
 - `Ctrl+Shift+Enter` needs a terminal that tells it from `Enter`: one with the
   kitty keyboard protocol (kitty, Ghostty, foot, Alacritty, for example;

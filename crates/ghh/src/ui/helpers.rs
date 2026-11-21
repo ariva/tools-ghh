@@ -3,6 +3,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The quiet colour: labels of fields, hints, dividers, the border of a
+/// pane that has no focus. A fixed mid gray (xterm 246, #949494) and not
+/// the terminal's "dark gray": that one is close to black in many colour
+/// schemes and what was written in it could hardly be read. One name, so
+/// nothing in the UI goes back to it by habit.
+pub const MUTED: Color = Color::Indexed(246);
+
 /// ASCII symbol fallback (--ascii / GHH_ASCII=1) for terminals or fonts that
 /// butcher the Unicode graph glyphs. Set once at startup, read per glyph.
 pub static ASCII_SYMBOLS: AtomicBool = AtomicBool::new(false);
@@ -66,7 +73,7 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
         spans.push(Span::styled(text, style));
     };
     let view = Style::default().fg(Color::Cyan);
-    let quiet = Style::default().fg(Color::DarkGray);
+    let quiet = Style::default().fg(MUTED);
     // The program's name first, as it always was: bold yellow. A click
     // on it opens the About popup.
     put(&mut spans, 0, "\u{2502}".into(), quiet);
@@ -223,6 +230,27 @@ pub fn highlight_spans(
 mod highlight_tests {
     use super::{fit_path, highlight_spans, truncate_keeping_match};
     use ratatui::style::{Color, Style};
+
+    /// The terminal's dark gray is in no drawing code: what is quiet is
+    /// drawn in `MUTED`. (Text in dark gray was hardly readable.)
+    #[test]
+    fn no_dark_gray_in_the_ui() {
+        let banned = ["Color", "DarkGray"].join("::");
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut files = vec![ui];
+        let mut checked = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains(&banned), "{} uses {banned}", path.display());
+                checked += 1;
+            }
+        }
+        assert!(checked > 10, "the ui sources were read");
+        assert_eq!(super::MUTED, Color::Indexed(246));
+    }
 
     #[test]
     fn fit_path_keeps_the_file_name() {

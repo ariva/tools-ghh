@@ -97,6 +97,16 @@ re-export (`crate::git::StashEntry`), not the inner path
 - Benchmarks and anything needing a local repo are `#[ignore]`d and run through
   `just bench*`.
 
+## Colours
+
+- Quiet text (field labels, hints, dividers, the border of a pane without
+  focus) is drawn in `ui::helpers::MUTED`, a fixed mid gray. Never
+  `Color::DarkGray`: it is the terminal's "bright black", close to black in
+  many colour schemes, and what was written in it could hardly be read. A
+  test (`no_dark_gray_in_the_ui`) fails when it comes back.
+- Something the user must not miss (lines of a message that are not shown,
+  an unfinished pull) is not quiet: yellow, or red for what blocks.
+
 ## Logging
 
 Never `println!`/`eprintln!` while the TUI is running — it corrupts the screen.

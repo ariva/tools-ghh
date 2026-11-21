@@ -56,6 +56,7 @@ file, and `just check` fails on a number out of order.
 | 1.37 | ghh opened in another view than the commit list, with my last search. Why? | it starts where you left: view, selected commit, merge view, search, sort and filter of the branches lists, a commit message not committed. `ghh --fresh` starts plain once; `restore_session: false` in the settings turns it off | [README](../README.md#start-where-you-left) |
 | 1.38 | I run two ghh on the same repository. Do they disturb each other's session? | no. The first to quit saves its session; one that quits later, and would replace a session it did not start from, asks: keep the other (preselected), save this one, or cancel. `Ctrl+C` never replaces another's. A replaced session is kept: `ghh --previous-session`. Setting `session_conflict` answers for you. The undo list is shared: a change made in one can be undone from the other | [README](../README.md#start-where-you-left) |
 | 1.39 | Can ghh ask before it quits? | `confirm_quit: true` in the settings: `q` asks `Quit ghh?` (Yes preselected); `Ctrl+C` quits at once | [settings](SETTINGS.md) |
+| 1.40 | What does `no +27` in the Merged column of a branch or tag mean? | it is not merged into the main branch: 27 of its commits are not there. `yes` = all of it is in the main branch (deleting it loses nothing), `main` = the main branch itself. The Details pane under the list says it in a sentence, and the commits pane marks those commits with `+` | [branches and tags](BRANCHES-AND-TAGS.md#columns) |
 
 ## 2. Finding commits
 
@@ -107,6 +108,8 @@ force-push afterwards. Each asks before doing anything.
 | 4.12 | I changed a file in my editor while staging was open. Do I have to reload? | no, the file list and the diff follow within a few seconds; the cursor stays on its file. `r` reads the status at once | [README](../README.md#changes-made-outside-ghh-r) |
 | 4.13 | What do the numbers under the staging panes mean? | `Staged: +1 ~2 -0 (3 files)   +120 -14 lines`: new, modified and deleted files, then lines added and deleted — what the commit would hold. `Not staged:` the same for the rest, untracked files counted as new. A changed line counts as one deleted and one added, as in git | |
 | 4.14 | The staging status line says `Refreshing…`. | the files are being read again in the background; the list on screen is the last known one and is corrected when the reading is in (at once on most repositories, a fraction of a second on a very large one). Keys work meanwhile; `…` instead of numbers means the counters were not read yet | [README](../README.md#changes-made-outside-ghh-r) |
+| 4.15 | How do I reorder the lines of a commit message? | in the editor press `Esc` for view mode: `Alt+↑` / `Alt+↓` (or `Alt+k` / `Alt+j`) move the line; `cc` cuts it, `p` / `P` paste it below / above another; `yy` copies. `i` goes back to typing | [README](../README.md#message-editor) |
+| 4.16 | Where are the keys of the message editor listed? | in the editor: `?` in view mode (`Esc` first when you are typing), or `F1` in either mode. The line above the buttons shows the most used ones | [README](../README.md#message-editor) |
 
 ## 5. Options and files
 

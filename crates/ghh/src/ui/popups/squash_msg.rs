@@ -59,24 +59,30 @@ pub fn render_multiline_editor_popup(
             Span::styled("Tab", Style::default().fg(Color::Cyan)),
             Span::raw(":Save/Cancel  "),
             Span::styled("Esc", Style::default().fg(Color::Yellow)),
-            Span::raw(":view only"),
+            Span::raw(":view only  "),
+            Span::styled("F1", Style::default().fg(Color::Cyan)),
+            Span::raw(":keys"),
         ]))
     } else {
+        // What ends the editor comes first: it must be on screen at any
+        // width. Then the way to all keys (?), then the ones used most.
         Paragraph::new(Line::from(vec![
-            Span::styled(" i", Style::default().fg(Color::Cyan)),
-            Span::raw(":ins  "),
-            Span::styled("a/A", Style::default().fg(Color::Cyan)),
-            Span::raw(":append  "),
-            Span::styled("o/O", Style::default().fg(Color::Cyan)),
-            Span::raw(":new line+insert  "),
-            Span::styled("dd", Style::default().fg(Color::Red)),
-            Span::raw(":del line  "),
-            Span::styled("Enter", Style::default().fg(Color::Green)),
+            Span::styled(" Enter", Style::default().fg(Color::Green)),
             Span::raw(format!(":{button}  ")),
             Span::styled("Tab", Style::default().fg(Color::Cyan)),
             Span::raw(":Save/Cancel  "),
-            Span::styled("Esc", Style::default().fg(Color::DarkGray)),
-            Span::raw(":cancel"),
+            Span::styled("Esc", Style::default().fg(crate::ui::helpers::MUTED)),
+            Span::raw(":cancel  "),
+            Span::styled("?", Style::default().fg(Color::Yellow)),
+            Span::raw(":keys  "),
+            Span::styled("i", Style::default().fg(Color::Cyan)),
+            Span::raw(":ins  "),
+            Span::styled("cc", Style::default().fg(Color::Red)),
+            Span::raw(":cut  "),
+            Span::styled("p/P", Style::default().fg(Color::Cyan)),
+            Span::raw(":paste  "),
+            Span::styled("Alt+\u{2191}\u{2193}", Style::default().fg(Color::Cyan)),
+            Span::raw(":move"),
         ]))
     };
     frame.render_widget(
@@ -124,7 +130,7 @@ pub fn render_multiline_editor_popup(
             let is_comment = raw.starts_with('#');
             let text_style = if is_comment {
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(crate::ui::helpers::MUTED)
                     .add_modifier(Modifier::ITALIC)
             } else {
                 Style::default().fg(Color::White)
@@ -150,7 +156,7 @@ pub fn render_multiline_editor_popup(
             let is_comment = raw.starts_with('#');
             let style = if is_comment {
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(crate::ui::helpers::MUTED)
                     .add_modifier(Modifier::ITALIC)
             } else {
                 Style::default().fg(Color::White)
@@ -248,6 +254,7 @@ mod tests {
             "Ctrl+Shift+Enter or Ctrl+S:Save",
             "Tab:Save/Cancel",
             "Esc:view only",
+            "F1:keys",
             "[ SAVE ]",
             "[ CANCEL ]",
         ] {
@@ -260,7 +267,16 @@ mod tests {
     fn view_mode_hint_keeps_enter_for_the_button() {
         let editor = MultilineEditor::new("text");
         let screen = draw(&editor, true);
-        for part in ["[VIEW ONLY]", "Enter:Save", "Tab:Save/Cancel", "Esc:cancel"] {
+        for part in [
+            "[VIEW ONLY]",
+            "Enter:Save",
+            "Tab:Save/Cancel",
+            "Esc:cancel",
+            "?:keys",
+            "cc:cut",
+            "p/P:paste",
+            ":move",
+        ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");
         }
     }

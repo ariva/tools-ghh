@@ -124,6 +124,8 @@ impl App {
         if self.show_help {
             match key.code {
                 KeyCode::Char('h')
+                | KeyCode::Char('?')
+                | KeyCode::F(1)
                 | KeyCode::Char('q')
                 | KeyCode::Enter
                 | KeyCode::Esc
@@ -140,6 +142,14 @@ impl App {
                 KeyCode::Home | KeyCode::Char('g') => self.scroll_help(isize::MIN, 0),
                 _ => {}
             }
+            return false;
+        }
+        // The message editors: letters are text there, so help is on F1,
+        // and on ? in view mode, where ? is no text (h is cursor left).
+        if let Some(insert) = self.message_editor_insert_mode()
+            && (key.code == KeyCode::F(1) || (key.code == KeyCode::Char('?') && !insert))
+        {
+            self.open_help();
             return false;
         }
         if matches!(key.code, KeyCode::Char('h') | KeyCode::Char('?')) && self.can_open_help() {

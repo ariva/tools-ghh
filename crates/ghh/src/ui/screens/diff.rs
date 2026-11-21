@@ -41,7 +41,7 @@ fn render_diff_lines(lines: &[String]) -> Vec<Line<'static>> {
         .iter()
         .map(|line| {
             let style = if line == "Loading commit data..." {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(crate::ui::helpers::MUTED)
             } else if line.starts_with('+') && !line.starts_with("+++") {
                 Style::default().fg(Color::Green)
             } else if line.starts_with('-') && !line.starts_with("---") {

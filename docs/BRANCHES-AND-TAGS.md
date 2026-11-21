@@ -65,7 +65,7 @@ On main. Previous: release/0.4.
 | Upstream (local) | `=` in step with the branch it tracks, `↑2 ↓1` two to push and one to pull, `gone` the remote branch was deleted, `-` tracks nothing |
 | Local (remote) | the local branch that tracks this remote branch, `-` when there is none |
 | Kind (tags) | `annot` annotated (own message and tagger), `light` lightweight |
-| Merged | `main` this is the main branch, `yes` everything on it is in the main branch, `no +7` seven commits are only here |
+| Merged | is everything on this branch or tag already in the main branch? `main`: this is the main branch. `yes`: every commit of it is in the main branch — deleting it loses nothing. `no +7`: not merged, 7 of its commits are not in the main branch (the commits pane marks them `+`). `no`: not merged, and this git cannot count (older than 2.41). `…`: still being counted. The count is always shown whole (`no +1234`); from 100 000 on in thousands (`no +123k`) |
 | Last commit | subject of the last commit, when the pane is wide enough |
 
 - A narrow pane drops columns from the right: the last commit first, then
@@ -131,7 +131,18 @@ The cursor stays on its ref when the order changes.
 - `v` hides both right panes and shows them again; on a terminal narrower
   than 100 columns they are hidden and the list has the whole width.
 - Bottom pane: full ref name, commit, what it tracks and how far it is
-  from it, whether it is merged, the last commit.
+  from it, the last commit — and the Merged cell of the selected line in
+  a sentence, so the short form in the list needs no guessing:
+
+  ```text
+  Merged: no +27 — 27 commits of v2.4.1 are not in main (marked + in the commits pane).
+  main has 310 commits that v2.4.1 does not have.
+  ```
+
+  `Merged: yes — every commit of release/0.4 is in main; deleting
+  release/0.4 loses none.` · `Merged: main — this is the main branch; the
+  others are measured against it.` A tag with `no +N` usually sits on a
+  release or hotfix branch that was never merged back.
 
 ### Keys
 

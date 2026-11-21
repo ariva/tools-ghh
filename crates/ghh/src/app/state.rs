@@ -509,6 +509,18 @@ impl App {
         }
     }
 
+    /// A message editor is open: `Some(true)` in its edit mode,
+    /// `Some(false)` in its view mode; `None` when none is.
+    pub(crate) fn message_editor_insert_mode(&self) -> Option<bool> {
+        match self.mode() {
+            Mode::SquashMessage => self.squash_msg.as_ref().map(|state| state.editor.insert_mode),
+            Mode::EditCommitMessage | Mode::EditCommitField => {
+                self.commit_msg_editor.as_ref().map(|editor| editor.insert_mode)
+            }
+            _ => None,
+        }
+    }
+
     /// The editor of the open message popup, whichever of the three it is.
     fn multiline_editor_mut(&mut self) -> Option<&mut MultilineEditor> {
         match self.mode() {

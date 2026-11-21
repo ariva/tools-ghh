@@ -46,7 +46,7 @@ fn render_message_block(frame: &mut Frame, edit: &EditState, inner: Rect) {
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(crate::ui::helpers::MUTED)
     };
     frame.render_widget(
         Paragraph::new("Message").style(message_label_style),
@@ -83,7 +83,7 @@ fn render_message_block(frame: &mut Frame, edit: &EditState, inner: Rect) {
                     if message_active && idx == 0 {
                         Style::default().fg(Color::Yellow)
                     } else {
-                        Style::default().fg(Color::DarkGray)
+                        Style::default().fg(crate::ui::helpers::MUTED)
                     },
                 ),
                 Span::styled(truncate(line, message_width), style),
@@ -100,9 +100,14 @@ fn render_message_block(frame: &mut Frame, edit: &EditState, inner: Rect) {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw("  "),
+                // More of the message than the two lines above: said so
+                // that it is seen.
                 Span::styled(
-                    format!("... {hidden} more lines hidden"),
-                    Style::default().fg(Color::DarkGray),
+                    format!(
+                        "... {hidden} more line{} hidden",
+                        if hidden == 1 { "" } else { "s" }
+                    ),
+                    Style::default().fg(Color::Yellow),
                 ),
             ])),
             Rect {
@@ -161,7 +166,7 @@ fn render_single_fields(
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::ui::helpers::MUTED)
         };
 
         let label_area = Rect {
@@ -230,6 +235,50 @@ mod tests {
 
     /// All fields and their values draw; the active field's label is the
     /// yellow-bold one (guards the upcoming sectioning refactor).
+    /// What is not shown of a long message is said in a colour that is
+    /// seen; one line is "line"; nothing on the popup is in the terminal's
+    /// dark gray.
+    #[test]
+    fn hidden_lines_are_said_readably() {
+        use ratatui::style::Color;
+        let edit = |message: &str| EditState {
+            field: EditField::AuthorEmail,
+            message: message.into(),
+            author_name: "Alice".into(),
+            author_email: "a@example.com".into(),
+            date: "2020-12-25 18:31".into(),
+            offset_minutes: 0,
+            cursor: 0,
+        };
+        let draw = |state: &EditState| {
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal
+                .draw(|frame| render_edit_popup(frame, state, frame.area()))
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let yellow_text = |buffer: &ratatui::buffer::Buffer| -> String {
+            (buffer.content().iter())
+                .filter(|cell| cell.fg == Color::Yellow && cell.symbol() != " ")
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        let many = draw(&edit("subject\n\nline 3\nline 4"));
+        assert!(yellow_text(&many).contains("...2morelineshidden"), "{}", yellow_text(&many));
+        let one = draw(&edit("subject\n\nline 3"));
+        assert!(yellow_text(&one).contains("...1morelinehidden"), "{}", yellow_text(&one));
+        let none = draw(&edit("subject\n\n"));
+        assert!(!yellow_text(&none).contains("hidden"));
+        // The labels of the fields are in the quiet colour, not darker.
+        let muted: String = (none.content().iter())
+            .filter(|cell| cell.fg == crate::ui::helpers::MUTED && cell.symbol() != " ")
+            .map(|cell| cell.symbol())
+            .collect();
+        for label in ["Message", "AuthorName", "Date"] {
+            assert!(muted.contains(label), "{label} not in the quiet colour: {muted}");
+        }
+    }
+
     #[test]
     fn fields_values_and_active_label_drawn() {
         let edit = EditState {

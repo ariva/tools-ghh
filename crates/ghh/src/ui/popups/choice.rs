@@ -91,7 +91,7 @@ pub fn render_choice_popup(
         } else {
             "  \u{2191}\u{2193} choose   Enter accept   Esc cancel"
         },
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(crate::ui::helpers::MUTED),
     ));
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }

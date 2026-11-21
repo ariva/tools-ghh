@@ -45,7 +45,7 @@ pub fn render_about_popup(frame: &mut Frame, area: Rect) {
         height,
     );
     frame.render_widget(Clear, popup);
-    let quiet = Style::default().fg(Color::DarkGray);
+    let quiet = Style::default().fg(crate::ui::helpers::MUTED);
     let mut text: Vec<Line<'static>> = vec![
         Line::raw(""),
         Line::from(vec![

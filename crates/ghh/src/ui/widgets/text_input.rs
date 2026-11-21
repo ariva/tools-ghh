@@ -82,7 +82,7 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
             // Chip look: bg makes the joiner read as a button.
             Style::default()
                 .fg(Color::Cyan)
-                .bg(Color::DarkGray)
+                .bg(crate::ui::helpers::MUTED)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::White)

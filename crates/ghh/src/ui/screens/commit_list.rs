@@ -70,7 +70,7 @@ pub(crate) fn commit_row_spans(
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::DarkGray)
+            Style::default().fg(crate::ui::helpers::MUTED)
         },
     ));
 
@@ -100,7 +100,7 @@ pub(crate) fn commit_row_spans(
             let color = prefix_lanes
                 .first()
                 .map(|&lane| lane_color(lane))
-                .unwrap_or(Color::DarkGray);
+                .unwrap_or(crate::ui::helpers::MUTED);
             let mut indent = "  ".repeat(depth);
             if depth > prev_depth {
                 indent.truncate(indent.len() - 2);
@@ -307,14 +307,14 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                         if *count == 1 { "" } else { "s" }
                     ),
                     Style::default()
-                        .fg(Color::DarkGray)
+                        .fg(crate::ui::helpers::MUTED)
                         .add_modifier(Modifier::ITALIC),
                 ),
             )),
             VisibleRow::WorkingTree => ListItem::new(Line::from(vec![
                 Span::styled(
                     format!("{:>width$} ", 0, width = row_count_width),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::ui::helpers::MUTED),
                 ),
                 Span::styled(
                     format!("\u{25CF} {}", app.working_tree.title()),
@@ -324,7 +324,7 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                 ),
                 Span::styled(
                     "  Enter: staging",
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::ui::helpers::MUTED),
                 ),
             ])),
             VisibleRow::DrillHeader {
@@ -338,7 +338,7 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                 };
                 let mut spans: Vec<Span<'static>> = vec![Span::styled(
                     format!("{:>width$} ", app.row_number(row_idx), width = row_count_width),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::ui::helpers::MUTED),
                 )];
                 if app.commit_list_view != CommitListView::Simple {
                     let graph_spans = build_graph_spans(prefix, prefix_lanes, false, false);
@@ -387,7 +387,7 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                 .border_style(if app.commit_list_focus == CommitListFocus::List {
                     Style::default().fg(Color::Yellow)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(crate::ui::helpers::MUTED)
                 }),
         )
         .highlight_style(
@@ -499,7 +499,7 @@ fn render_diff_panels(
                     .border_style(if app.commit_list_focus == CommitListFocus::DiffInfo {
                         Style::default().fg(Color::Yellow)
                     } else {
-                        Style::default().fg(Color::DarkGray)
+                        Style::default().fg(crate::ui::helpers::MUTED)
                     }),
             )
             .scroll((app.commit_diff_info_scroll as u16, 0));
@@ -532,7 +532,7 @@ fn render_diff_panels(
                 .border_style(if app.commit_list_focus == CommitListFocus::Diff {
                     Style::default().fg(Color::Yellow)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(crate::ui::helpers::MUTED)
                 }),
         );
         frame.render_widget(Clear, diff_sections[1]);
@@ -553,7 +553,7 @@ fn render_diff_panels(
                     // was added to git yet, so not "A".
                     let (status, status_color, section) = if on_working_tree {
                         match app.working_tree.section_of(file.diff_line) {
-                            "untracked" => ('?', Color::DarkGray, "  "),
+                            "untracked" => ('?', crate::ui::helpers::MUTED, "  "),
                             "unstaged" => (file.status, Color::Red, "u "),
                             _ => (file.status, Color::Green, "s "),
                         }
@@ -614,7 +614,7 @@ fn render_diff_panels(
                         .border_style(Style::default().fg(if focused {
                             Color::Yellow
                         } else {
-                            Color::DarkGray
+                            crate::ui::helpers::MUTED
                         })),
                 )
                 .highlight_symbol(">")

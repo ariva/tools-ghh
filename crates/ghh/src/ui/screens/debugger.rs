@@ -60,7 +60,7 @@ pub fn render_debugger(frame: &mut Frame, app: &App) {
             let desc = ev.description();
 
             let (tag_color, desc_color) = match ev {
-                AppEvent::KeyPress { .. } => (Color::DarkGray, Color::Gray),
+                AppEvent::KeyPress { .. } => (crate::ui::helpers::MUTED, Color::Gray),
                 AppEvent::ScreenChange { .. } => (Color::Cyan, Color::White),
                 AppEvent::Action { .. } => (Color::Yellow, Color::White),
                 AppEvent::Trace { level, .. } => {
@@ -79,7 +79,7 @@ pub fn render_debugger(frame: &mut Frame, app: &App) {
             let line = Line::from(vec![
                 Span::styled(
                     format!("{} ", time_str),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(crate::ui::helpers::MUTED),
                 ),
                 Span::styled(
                     format!("[{tag}]"),
@@ -99,7 +99,7 @@ pub fn render_debugger(frame: &mut Frame, app: &App) {
     let block = Block::default()
         .title(format!(" Events ({total}){level_tag}"))
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(crate::ui::helpers::MUTED));
 
     frame.render_widget(List::new(items).block(block), chunks[1]);
 
@@ -116,7 +116,7 @@ pub fn render_debugger(frame: &mut Frame, app: &App) {
         )
     };
     frame.render_widget(
-        Paragraph::new(status).style(Style::default().fg(Color::DarkGray)),
+        Paragraph::new(status).style(Style::default().fg(crate::ui::helpers::MUTED)),
         chunks[2],
     );
 }

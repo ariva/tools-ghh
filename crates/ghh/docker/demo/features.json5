@@ -1,0 +1,381 @@
+// The features of ghh: the one place a feature's text is written.
+// It lives beside the scenes that show the features and the recorder that
+// plays them: the three are changed together.
+//
+// `docs/FEATURES.md` is generated from this list (`just features-doc`, or
+// `just features`, which records the pictures first), and `ghh features`
+// prints it at the command line. Tests keep the three in step: the
+// committed document is what this list generates, every picture named
+// here is taken by its scene and is in docs/assets/features/, every
+// picture a scene takes is named here.
+//
+// area      a section of the document; `more` links to the full description
+// id        short name, unique
+// title     what the user gets, in a few words (also the heading's anchor)
+// keys      the keys that do it
+// text      two to five plain sentences
+// stills    pictures: file under docs/assets/features/, and what it shows
+// scene     scenes/<scene>.tape in this folder, which shows it
+// in_demo   part of the demo film (docs/assets/demo.gif), not only of the document
+{
+  intro: "Everything ghh does, with a picture of the real screen for each feature — recorded from the program on a small made-up repository, in the order the demo shows them. Each section ends with a link to the full description. `ghh features` prints this list at the command line; `h` in any screen lists its keys.",
+  areas: [
+    {
+      title: "The commit list",
+      more: [
+        { label: "Views", link: "../README.md#views-1--6-0" },
+        { label: "Changed files beside the diff", link: "../README.md#changed-files-beside-the-diff" },
+      ],
+      features: [
+        {
+          id: "commit-list",
+          title: "History as a graph, one row per commit",
+          keys: "`j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `o`",
+          text: "ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, local branches, remote branches, tags, staging, stashes, undo — and the keys of the view you are in; a digit, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `o` the order.",
+          stills: [{ file: "commit-list.png", alt: "The commit list: graph, views in the first line, details of the selected commit" }],
+          scene: "commit-list",
+          in_demo: true,
+        },
+        {
+          id: "diff-pane",
+          title: "What a commit changed, beside the list",
+          keys: "`v`, `Tab`",
+          text: "`v` opens the diff of the selected commit beside the list: the commit's info on top, the changed files in a column, the patch next to it. Select a file to see only its part, or scroll the whole patch. `Tab` moves between the panes; every border can be dragged with the mouse, and the sizes are remembered.",
+          stills: [{ file: "commit-list-diff.png", alt: "Diff pane: commit info, changed files column and the patch" }],
+          scene: "commit-list",
+          in_demo: true,
+        },
+      ],
+    },
+    {
+      title: "Finding your way",
+      more: [{ label: "Find the PR merge of any commit", link: "../README.md#find-the-pr-merge-of-any-commit-m" }],
+      features: [
+        {
+          id: "merge-jump",
+          title: "Which pull request brought this commit in",
+          keys: "`m`, `b`",
+          text: "On any commit, `m` jumps to the merge that brought it into the main line — the pull request it belonged to. `b` goes back to where you were. The Details pane names that merge for the selected commit without jumping.",
+          stills: [{ file: "merge-jump.png", alt: "After m: the cursor is on the merge commit of the pull request" }],
+          scene: "merge",
+          in_demo: true,
+        },
+        {
+          id: "merge-view",
+          title: "Only what one merge brought in",
+          keys: "`Enter` on a merge, `Backspace`",
+          text: "`Enter` on a merge shows only the commits of that pull request, as a list of its own; `Backspace` or `Esc` returns to the whole history. A search started there looks at those commits only.",
+          stills: [{ file: "merge-view.png", alt: "Merge view: only the commits of one pull request" }],
+          scene: "merge",
+          in_demo: true,
+        },
+        {
+          id: "collapse",
+          title: "Fold a merged branch away",
+          keys: "`Space`",
+          text: "`Space` on a merge folds its branch into one line that says how many commits are hidden, so a long history reads as a list of pull requests. `Space` again unfolds it.",
+          stills: [{ file: "merge-collapsed.png", alt: "A merged branch folded into one line" }],
+          scene: "merge",
+          in_demo: true,
+        },
+      ],
+    },
+    {
+      title: "Search",
+      more: [
+        { label: "Search inside a merge view", link: "../README.md#search-inside-a-merge-view" },
+        { label: "FAQ: finding commits", link: "FAQ.md#2-finding-commits" },
+      ],
+      features: [
+        {
+          id: "search",
+          title: "Search by text, hash, author, date, file, branch or tag",
+          keys: "`/`, `Enter`, `n` `N`",
+          text: "`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them.",
+          stills: [
+            { file: "search-popup.png", alt: "Search popup with its fields and suggestions" },
+            { file: "search-matches.png", alt: "Matches highlighted in the commit list" },
+          ],
+          scene: "search",
+          in_demo: true,
+        },
+        {
+          id: "search-filter",
+          title: "Show only the matches",
+          keys: "`z`, `Z`",
+          text: "`z` narrows the list to the commits that matched; `z` again shows everything with the matches still marked. `Z` drops the search.",
+          stills: [{ file: "search-filter.png", alt: "The commit list filtered to the search matches" }],
+          scene: "search",
+          in_demo: true,
+        },
+      ],
+    },
+    {
+      title: "Uncommitted work",
+      more: [
+        { label: "Uncommitted changes (row 0)", link: "../README.md#uncommitted-changes-row-0" },
+        { label: "Message editor", link: "../README.md#message-editor" },
+        { label: "Browse stashes", link: "../README.md#browse-stashes-s" },
+      ],
+      features: [
+        {
+          id: "row-0",
+          title: "Uncommitted changes on top of the list",
+          keys: "row 0, `v`",
+          text: "When files are changed, the first row of the commit list is \"Uncommitted changes\": how many files are staged, changed and new, with their diff under `v` like any commit. It follows what you do in your editor by itself.",
+          stills: [{ file: "uncommitted-row.png", alt: "Row 0: uncommitted changes with their files" }],
+          scene: "staging",
+        },
+        {
+          id: "staging",
+          title: "Stage files and commit",
+          keys: "`s` or `5`, `Space`, `a` `A`, `Enter`",
+          text: "The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits.",
+          stills: [
+            { file: "staging.png", alt: "Staging: files in groups, the diff of one, counters" },
+            { file: "commit-confirm.png", alt: "The commit is confirmed before it is made" },
+          ],
+          scene: "staging",
+        },
+        {
+          id: "message-editor",
+          title: "A message editor with vim keys and its own help",
+          keys: "`Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?`",
+          text: "Commit, edit and squash messages are written in one editor. Type as usual; `Esc` goes to view mode, where lines are cut (`cc`), copied (`yy`), pasted (`p`) and moved (`Alt+↑` / `Alt+↓`), and `i` goes back to typing. `?` there (or `F1` anywhere) lists every key.",
+          stills: [
+            { file: "message-editor.png", alt: "The message editor while typing" },
+            { file: "message-editor-help.png", alt: "The keys of the message editor" },
+          ],
+          scene: "staging",
+        },
+        {
+          id: "stashes",
+          title: "Look into stashes, apply or drop them",
+          keys: "`S` or `6`, `a` `p` `d`",
+          text: "The stashes view lists every stash with what it holds. `a` applies one and keeps it, `p` applies and removes it, `d` deletes it — that one asks first, with No as the default.",
+          stills: [{ file: "stashes.png", alt: "Stashes: the list and the changes of the selected stash" }],
+          scene: "stashes",
+          in_demo: true,
+        },
+      ],
+    },
+    {
+      title: "Branches and tags",
+      more: [
+        { label: "Branches and tags: looking", link: "BRANCHES-AND-TAGS.md#looking" },
+        { label: "changing", link: "BRANCHES-AND-TAGS.md#changing" },
+      ],
+      features: [
+        {
+          id: "branches",
+          title: "Local branches, remote branches and tags as lists",
+          keys: "`2` `3` `4` (or `B`, `T`), `o`",
+          text: "Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence.",
+          stills: [
+            { file: "branches-local.png", alt: "Local branches with upstream state and the Merged column" },
+            { file: "branches-remote.png", alt: "Remote branches" },
+            { file: "tags.png", alt: "Tags" },
+          ],
+          scene: "branches",
+          in_demo: true,
+        },
+        {
+          id: "branches-filter",
+          title: "Find a branch by typing",
+          keys: "`/`",
+          text: "`/` filters the list while you type: every word must appear in the name, the author or the last commit message.",
+          stills: [{ file: "branches-filter.png", alt: "The branches list filtered by a typed word" }],
+          scene: "branches",
+          in_demo: true,
+        },
+        {
+          id: "branch-commits",
+          title: "Read a branch without switching to it",
+          keys: "`Tab`, `j` `k`, `v`",
+          text: "Beside the list are the last commits of the selected branch or tag — also of one that is not merged and so is not in your commit list; `+` marks the commits that are not in the main branch. `Tab` to them, pick a commit, and its changes show underneath. `v` hides both panes.",
+          stills: [{ file: "branches-commits-changes.png", alt: "Commits of the selected branch and the changes of one commit" }],
+          scene: "branches",
+          in_demo: true,
+        },
+        {
+          id: "switch",
+          title: "Switch branches without losing work",
+          keys: "`Enter`, `-`",
+          text: "`Enter` switches to the selected branch; on a remote branch it proposes a local one that tracks it. With uncommitted changes ghh asks first: stash them (preselected), take them along, or discard them — and discarding asks a second time. `-` goes back to the branch you were on before, from any view.",
+          stills: [{ file: "switch-uncommitted.png", alt: "Switching with uncommitted changes: stash, take along, discard or cancel" }],
+          scene: "switch",
+        },
+        {
+          id: "branch-edit",
+          title: "Create, rename and delete branches and tags",
+          keys: "`n`, `t`, `R`, `d`",
+          text: "`n` makes a branch and `t` a tag at the selected one (or at any commit, from the commit list's menu); `R` renames; `d` deletes. Deleting a branch whose commits exist nowhere else is a DANGER question with No as the default, and says how many commits would be lost.",
+          stills: [
+            { file: "new-branch.png", alt: "New branch: the name and what to do with it" },
+            { file: "delete-branch.png", alt: "Deleting a branch that is not merged: DANGER, default No" },
+          ],
+          scene: "switch",
+        },
+      ],
+    },
+    {
+      title: "Working with the remote",
+      more: [
+        { label: "Pull", link: "BRANCHES-AND-TAGS.md#pull" },
+        { label: "Push", link: "BRANCHES-AND-TAGS.md#push" },
+        { label: "Remote", link: "BRANCHES-AND-TAGS.md#remote" },
+      ],
+      features: [
+        {
+          id: "pull",
+          title: "Pull that knows what the situation needs",
+          keys: "`F`",
+          text: "`F` fetches and brings the current branch up to date. Nothing new: it says so. Only the remote has new commits: it fast-forwards without asking. Both sides have new commits: one question — rebase or merge — with the likely answer on top and the reason for it shown. Uncommitted changes are kept: left alone, or stashed and put back.",
+          stills: [
+            { file: "pull-question.png", alt: "Pull: both branches have new commits — rebase or merge" },
+            { file: "pull-done.png", alt: "After the pull: local commits on top of the remote's" },
+          ],
+          scene: "pull",
+          in_demo: true,
+        },
+        {
+          id: "pull-ff",
+          title: "Fast-forward without a question",
+          keys: "`F`",
+          text: "When only the remote has new commits there is nothing to decide: the branch moves forward and the status line says how many commits came in. `U` takes it back.",
+          stills: [{ file: "pull-fast-forward.png", alt: "Pull with nothing in the way: fast-forward, no question" }],
+          scene: "pull-ff",
+        },
+        {
+          id: "pull-conflict",
+          title: "A conflict that can wait, continue or be taken back",
+          keys: "`F`, `5`, `Space`",
+          text: "A pull that stops on a conflict names the files. Resolve them in your editor, mark each resolved in staging with `Space`, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.",
+          stills: [
+            { file: "pull-conflict.png", alt: "Pull stopped on a conflict: continue, abort or decide later" },
+            { file: "pull-conflict-staging.png", alt: "Staging lists the file in conflict first" },
+          ],
+          scene: "pull-conflict",
+        },
+        {
+          id: "push",
+          title: "Push a branch, or only part of it",
+          keys: "`w`",
+          text: "In the branches view `w` pushes the selected branch or tag, and says how many commits go. In the commit list `w` pushes the current branch only up to the selected commit: the newer commits stay local. Nothing is ever forced.",
+          stills: [
+            { file: "push-up-to.png", alt: "Push up to a commit: how many commits go, how many stay" },
+            { file: "push-branch.png", alt: "Push a branch" },
+          ],
+          scene: "push",
+        },
+        {
+          id: "remote-delete",
+          title: "Fetch, and delete on the remote",
+          keys: "`f`, `X`",
+          text: "`f` fetches all remotes from any view, in the background. `X` deletes the selected branch or tag on the remote — a DANGER question, since it is gone for everyone; `U` can push it back while its commits are still here.",
+          stills: [{ file: "delete-on-remote.png", alt: "Delete a branch on the remote: DANGER, default No" }],
+          scene: "push",
+        },
+      ],
+    },
+    {
+      title: "Changing history",
+      more: [
+        { label: "Move a commit", link: "../README.md#move-a-commit-up-or-down-e" },
+        { label: "FAQ: changing history", link: "FAQ.md#3-changing-history" },
+      ],
+      features: [
+        {
+          id: "edit-commit",
+          title: "Edit a commit's message, author or date",
+          keys: "`e`",
+          text: "`e` opens the selected commit for editing — any commit, not only the newest. ghh rewrites it and everything after it; it asks first and says what will be rewritten.",
+          stills: [{ file: "edit-commit.png", alt: "Edit commit: message, author, email and date" }],
+          scene: "rewrite",
+        },
+        {
+          id: "squash",
+          title: "Squash commits into one",
+          keys: "`C`, `Space`, `Enter`",
+          text: "`C` starts a squash on the selected commit: mark the commits to fold into it with `Space` (the row shows `B` for the one that stays and `S` for the ones folded in), `Enter` to write the combined message.",
+          stills: [{ file: "squash.png", alt: "Squash: the base commit and the commits marked to fold into it" }],
+          scene: "rewrite",
+        },
+        {
+          id: "move",
+          title: "Move a commit up or down",
+          keys: "`E`, `j` `k`, `Enter`",
+          text: "`E` picks the commit up; `j` / `k` move it through the list as a preview; `Enter` applies the new order after a confirm. A move that conflicts stops and offers to continue or to put everything back.",
+          stills: [{ file: "move-commit.png", alt: "Moving a commit: the new order as a preview" }],
+          scene: "move",
+          in_demo: true,
+        },
+        {
+          id: "reset-soft",
+          title: "Reopen your last commits",
+          keys: "`.` → Reset branch to here",
+          text: "The commit list's menu (`.` or a right click) has \"Reset branch to here, keep changes staged\": the commits above the selected one leave the branch and their changes stay, staged, ready to be committed again. It looks at your uncommitted changes first and offers to stash them, then asks as DANGER.",
+          stills: [
+            { file: "context-menu.png", alt: "The menu of a commit" },
+            { file: "reset-soft.png", alt: "Soft reset: what leaves the branch, DANGER, default No" },
+          ],
+          scene: "rewrite",
+        },
+      ],
+    },
+    {
+      title: "Undo",
+      more: [{ label: "Undo", link: "BRANCHES-AND-TAGS.md#undo" }],
+      features: [
+        {
+          id: "undo",
+          title: "Take back what you did, in any order",
+          keys: "`U`, `u` or `0`",
+          text: "`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.",
+          stills: [
+            { file: "undo-list.png", alt: "Undo list: recorded changes, what the undo will do, the changes" },
+            { file: "undo-confirm.png", alt: "Undo asks first and says what will happen" },
+          ],
+          scene: "undo",
+          in_demo: true,
+        },
+      ],
+    },
+    {
+      title: "Comfort",
+      more: [
+        { label: "Start where you left", link: "../README.md#start-where-you-left" },
+        { label: "FAQ at the command line", link: "../README.md#faq-at-the-command-line-ghh-faq" },
+        { label: "Settings", link: "SETTINGS.md" },
+      ],
+      features: [
+        {
+          id: "help",
+          title: "Every screen lists its own keys",
+          keys: "`h` or `?`",
+          text: "`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time.",
+          stills: [{ file: "help.png", alt: "The help of the commit list" }],
+          scene: "help",
+        },
+        {
+          id: "session",
+          title: "ghh starts where you left it",
+          keys: "",
+          text: "The view you quit in, the selected commit, a merge view, the search, the sort and filter of the branches lists, a half-written commit message, the sizes of the panes: all of it is there again on the next start, per repository. With several ghh open on one repository, the one that would replace another's saved session asks first. `ghh --fresh` starts plain.",
+          scene: "help",
+        },
+        {
+          id: "cli",
+          title: "The features and the FAQ at the command line",
+          keys: "`ghh features`, `ghh faq`",
+          text: "`ghh features` prints this list, `ghh faq` the questions and the key that answers each; words narrow both (`ghh features pull`, `ghh faq stash`). `ghh --version` also says where the settings file is.",
+          stills: [
+            { file: "cli-features.png", alt: "ghh features pull" },
+            { file: "cli-faq.png", alt: "ghh faq stash" },
+          ],
+          scene: "cli",
+        },
+      ],
+    },
+  ],
+}

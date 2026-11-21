@@ -47,12 +47,31 @@ bench-repo:
 # End-to-end on the big test repo: load, jump bottom/top, search, filter; prints --stats.
 bench-e2e:
     RUSTC_WRAPPER= cargo build --release
-    script -qec "./target/release/ghh --path /home/arunas/dev/ariva/repos/big-dummy-repo --auto 'SLEEP 6000,SLEEP 200,SLEEP 200,SLEEP 200,UPPER_G,SLEEP 300,LOWER_G,SLASH,LOWER_F,LOWER_I,LOWER_X,ENTER,SLEEP 400,LOWER_F,SLEEP 300,LOWER_Q' --stats" /tmp/ghh-bench-e2e.log > /dev/null
+    script -qec "./target/release/ghh --path /home/arunas/dev/ariva/repos/big-dummy-repo --auto 'SLEEP 6000,SLEEP 200,SLEEP 200,SLEEP 200,UPPER_G,SLEEP 300,LOWER_G,SLASH,LOWER_F,LOWER_I,LOWER_X,ENTER,SLEEP 400,LOWER_Z,SLEEP 300,LOWER_Q' --stats" /tmp/ghh-bench-e2e.log > /dev/null
     @grep -aE "ms=" /tmp/ghh-bench-e2e.log | grep -avE "count=0" | sort -u | tail -30
 
-# demo recording (Docker + VHS): builds crates/ghh/docker/demo/Dockerfile, plays demo.tape against a
-# made-up repository built in the container, writes docs/assets/demo.gif (a few minutes, mostly the Rust build)
+# Recordings for the documentation (Docker + VHS; crates/ghh/docker/demo/). The image builds the
+# binary and a made-up repository; the scenes under scenes/ are the keys that are pressed.
+# The list of features, their texts and which scene shows each: crates/ghh/docker/demo/features.json5.
+
+# the feature pictures (docs/assets/features/) and docs/FEATURES.md; `just features pull staging` retakes only those scenes (about 20 s each, a few minutes for all, plus the Rust build)
+features *scenes:
+    docker build -f crates/ghh/docker/demo/Dockerfile -t ghh-demo .
+    docker run --rm --hostname demo-box -v "$PWD/docs/assets:/out" ghh-demo stills {{scenes}}
+    just features-doc
+
+# docs/FEATURES.md and the table of all features (crates/ghh/docker/demo/docs/FEATURES-LIST.md) from the features list, no recording (seconds); `just check` fails while they differ
+features-doc:
+    cargo run -q -p tool-ghh -- features --markdown > docs/FEATURES.md.new
+    mv docs/FEATURES.md.new docs/FEATURES.md
+    mkdir -p crates/ghh/docker/demo/docs
+    cargo run -q -p tool-ghh -- features --list-markdown > crates/ghh/docker/demo/docs/FEATURES-LIST.md.new
+    mv crates/ghh/docker/demo/docs/FEATURES-LIST.md.new crates/ghh/docker/demo/docs/FEATURES-LIST.md
+
+# the demo film docs/assets/demo.gif: the scenes the features list marks `in_demo`, in its order, in one session
 demo:
     docker build -f crates/ghh/docker/demo/Dockerfile -t ghh-demo .
-    docker run --rm --hostname demo-box -v "$PWD/docs/assets:/out" ghh-demo
-    docker run --rm -v "$PWD/docs/assets:/out" --entrypoint chown ghh-demo $(id -u):$(id -g) /out/demo.gif
+    docker run --rm --hostname demo-box -v "$PWD/docs/assets:/out" ghh-demo film $(cargo run -q -p tool-ghh -- features --demo-scenes)
+
+# pictures, document and film: after any change of the interface
+media: features demo

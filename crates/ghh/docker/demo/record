@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# The recorder, entry point of the ghh-demo image.
+#
+#   record stills [scene…]   one tape per scene (all scenes when none is
+#                            named): each starts ghh on a fresh
+#                            repository; its `Screenshot` lines become
+#                            /out/features/<name>.png
+#   record film scene…       one tape of the named scenes, in that order,
+#                            one ghh session: /out/demo.gif
+#
+# A scene (scenes/<id>.tape) is the body of a VHS tape: the keys to
+# press, `Sleep`s, `Screenshot name.png`. Lines `# setup: <command>` run
+# in the repository before ghh starts. A scene starts on the commit list
+# and, to be usable in the film, ends there.
+set -euo pipefail
+HERE=/opt/demo
+OUT=/out
+MODE="${1:?usage: record stills [scene…] | record film scene…}"
+shift
+
+scene_file() {
+    local file="$HERE/scenes/$1.tape"
+    [ -f "$file" ] || { echo "no scene '$1' (crates/ghh/docker/demo/scenes/$1.tape)" >&2; exit 2; }
+    echo "$file"
+}
+
+# The hidden start of a tape: the repository, then a clean prompt.
+start() {
+    cat <<TAPE
+Hide
+Type "exec $HERE/enter $1"
+Enter
+Sleep 3s
+Type "export PS1='\[\e[1;32m\]dev@demo-box\[\e[0m\]:\[\e[1;34m\]~\[\e[0m\]$ '; clear"
+Enter
+Sleep 500ms
+TAPE
+}
+
+owner() { chown -R --reference="$OUT" "$@"; }
+
+case "$MODE" in
+stills)
+    if [ "$#" -eq 0 ]; then
+        set -- $(cd "$HERE/scenes" && ls *.tape | sed 's/\.tape$//')
+    fi
+    mkdir -p "$OUT/features"
+    for scene in "$@"; do
+        file="$(scene_file "$scene")"
+        work="$(mktemp -d)"
+        cd "$work"
+        {
+            cat "$HERE/header.tape"
+            echo "Output scene.gif"
+            start "$file"
+            echo 'Type "ghh shop-api"'
+            echo 'Enter'
+            echo 'Sleep 2500ms'
+            echo 'Show'
+            # A still is taken a moment after its line: without the pause
+            # it can show the screen after the next key.
+            sed -e '/^# setup: /d' -e 's/^\(Screenshot .*\)$/\1\nSleep 700ms/' "$file"
+            echo 'Sleep 300ms'
+        } > scene.tape
+        echo "== $scene"
+        vhs scene.tape > vhs.log 2>&1 || { cat vhs.log; exit 1; }
+        shopt -s nullglob
+        stills=(*.png)
+        [ "${#stills[@]}" -gt 0 ] || { echo "scene '$scene' took no still"; exit 1; }
+        # Few colours on a terminal: a palette cuts a still to a third.
+        pngquant --quality 80-98 --speed 1 --strip --force --ext .png "${stills[@]}"
+        for still in "${stills[@]}"; do
+            echo "   $still"
+            mv "$still" "$OUT/features/$still"
+        done
+        cd /
+        rm -rf "$work"
+    done
+    owner "$OUT/features"
+    ;;
+film)
+    [ "$#" -gt 0 ] || { echo "record film: name the scenes, in order" >&2; exit 2; }
+    work="$(mktemp -d)"
+    cd "$work"
+    {
+        cat "$HERE/header.tape"
+        echo "Output demo.gif"
+        start ""
+        echo 'Show'
+        echo 'Type "ghh shop-api"'
+        echo 'Enter'
+        echo 'Sleep 2500ms'
+        for scene in "$@"; do
+            echo "# --- $scene"
+            sed -e '/^# setup: /d' -e '/^Screenshot /d' "$(scene_file "$scene")"
+        done
+        echo 'Type "q"'
+        echo 'Sleep 1s'
+    } > film.tape
+    vhs film.tape > vhs.log 2>&1 || { cat vhs.log; exit 1; }
+    mv demo.gif "$OUT/demo.gif"
+    owner "$OUT/demo.gif"
+    ;;
+*)
+    echo "record: stills or film, not '$MODE'" >&2
+    exit 2
+    ;;
+esac

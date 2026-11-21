@@ -1,3 +1,6 @@
 target
 .git
 .private
+# written by the recordings themselves: a new picture must not rebuild the image
+docs/assets
+docs/FEATURES.md

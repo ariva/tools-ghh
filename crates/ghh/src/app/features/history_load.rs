@@ -144,11 +144,17 @@ impl App {
                         self.commits.len(),
                         total_load_duration.as_secs_f64(),
                     );
-                    self.status_message = Some(format!(
-                        "Full history loaded in {:.2}s: {} commits.",
-                        total_load_duration.as_secs_f64(),
-                        self.commits.len(),
-                    ));
+                    self.status_message = Some(match self.result_after_reload.take() {
+                        Some(result) => result,
+                        None => format!(
+                            "Full history loaded in {:.2}s: {} commits.",
+                            crate::app::state::shown(total_load_duration).as_secs_f64(),
+                            self.commits.len(),
+                        ),
+                    });
+                    // The row under the cursor is a new one after a reload:
+                    // its numbers are read, not left at "loading".
+                    self.schedule_selected_stats_load();
                     self.spawn_commit_graph_warmup();
                 }
                 Ok(Err(err)) => {
@@ -289,7 +295,7 @@ impl App {
                 self.push_perf_metric("startup.history.commit_graph_warmup", duration);
                 self.status_message = Some(format!(
                     "Future history startup optimized in {:.1}s.",
-                    duration.as_secs_f64()
+                    crate::app::state::shown(duration).as_secs_f64()
                 ));
             }
             Ok(Ok(None)) | Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}

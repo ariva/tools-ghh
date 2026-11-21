@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-# The tape's first, hidden command, run as root in the container: builds
-# the fake repository in the `dev` home, then becomes a `dev` shell, so
-# the prompt and every path on screen say dev, not root.
+# The first, hidden command of every tape, run as root in the container:
+# `enter [scene.tape]`. Builds the made-up repository afresh in the `dev`
+# home (so a scene never sees what another one left: commits, settings,
+# a session), runs the scene's `# setup:` lines in it, then becomes a
+# `dev` shell, so the prompt and every path on screen say dev, not root.
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
+SCENE="${1:-}"
+SETUP=/tmp/scene-setup.sh
+: > "$SETUP"
+if [ -n "$SCENE" ]; then
+    sed -n 's/^# setup: //p' "$SCENE" > "$SETUP"
+fi
+chmod a+r "$SETUP"
+rm -rf /home/dev/shop-api /home/dev/origin.git /home/dev/other /home/dev/.config/ghh
 exec setpriv --reuid=dev --regid=dev --init-groups env HOME=/home/dev USER=dev \
-    bash -c "'$HERE/make-repo' /home/dev/shop-api && cd /home/dev && exec bash --norc"
+    bash -c "'$HERE/make-repo' /home/dev/shop-api && cd /home/dev/shop-api && PATH=\"$HERE:\$PATH\" bash -e '$SETUP' && cd /home/dev && exec bash --norc"

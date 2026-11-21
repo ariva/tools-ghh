@@ -2,6 +2,7 @@ mod app;
 mod automation;
 mod events;
 mod faq;
+mod features;
 mod git;
 mod settings;
 mod stats;
@@ -188,6 +189,25 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print what ghh can do, one line per feature with its keys. Words
+    /// narrow the list: `ghh features pull`, `ghh features branch delete`.
+    /// With pictures: docs/FEATURES.md.
+    Features {
+        /// Words that must all appear in a feature
+        words: Vec<String>,
+        /// Write docs/FEATURES.md to standard output (`just features`)
+        #[arg(long, hide = true)]
+        markdown: bool,
+        /// Write the table of all features to standard output (`just features`)
+        #[arg(long = "list-markdown", hide = true)]
+        list_markdown: bool,
+        /// Print the scenes that are recorded, in order (`just features`)
+        #[arg(long, hide = true)]
+        scenes: bool,
+        /// Print the scenes of the demo film, in order (`just demo`)
+        #[arg(long = "demo-scenes", hide = true)]
+        demo_scenes: bool,
+    },
 }
 
 /// Everything that can end the program: each layer's error, plus terminal I/O.
@@ -235,6 +255,17 @@ fn run() -> Result<()> {
     // Needs no repository and no terminal setup.
     if let Some(Command::Faq { words, key, json }) = &cli.command {
         faq::run(words, key, *json);
+        return Ok(());
+    }
+    if let Some(Command::Features {
+        words,
+        markdown,
+        list_markdown,
+        scenes,
+        demo_scenes,
+    }) = &cli.command
+    {
+        features::run(words, *markdown, *list_markdown, *scenes, *demo_scenes);
         return Ok(());
     }
     if cli.ascii || std::env::var_os("GHH_ASCII").is_some_and(|v| v != "0") {

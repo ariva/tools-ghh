@@ -262,6 +262,14 @@ pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
 }
 
 pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
+    // A file in conflict: git's combined diff, with the conflict markers —
+    // what has to be resolved. (libgit2's diff of it is two mode lines.)
+    if file.status_char == 'U' {
+        return cli(
+            repo_path,
+            &["diff", "--no-color", "--no-ext-diff", "--", file.path.as_str()],
+        );
+    }
     let repo = Repository::discover(repo_path)?;
 
     if file.stage_state == StageState::Untracked {

@@ -19,7 +19,10 @@ screen, `Z` drops the search.
 you already work, rows are built only when they scroll into view, and
 whole-graph answers, like the PR merge of every commit, take a single pass.
 
-![ghh on a made-up repository: diff pane, m to the PR merge and b back, drill in, collapse, search and filter, stashes, move a commit](docs/assets/demo.gif)
+![ghh on a made-up repository: the commit list and its diff pane, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, the undo list](docs/assets/demo.gif)
+
+**Every feature with a picture: [docs/FEATURES.md](docs/FEATURES.md).** At
+the command line: `ghh features`.
 
 ## Install
 
@@ -569,6 +572,7 @@ Nothing found is not an error: it says so and exits with 0 (`--json` prints
 
 | | |
 |---|---|
+| [docs/FEATURES.md](docs/FEATURES.md) | every feature with a picture of the screen; also `ghh features` |
 | [docs/FAQ.md](docs/FAQ.md) | questions and the key that answers each; also `ghh faq` |
 | [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md) | branches and tags: the lists, and how switching, deleting and undo will work |
 | [docs/SETTINGS.md](docs/SETTINGS.md) | every settings key |

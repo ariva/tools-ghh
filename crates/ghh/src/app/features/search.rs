@@ -1652,6 +1652,10 @@ impl App {
                 elapsed,
             );
         }
+        let (total_elapsed, file_search_elapsed) = (
+            crate::app::state::shown(total_elapsed),
+            file_search_elapsed.map(crate::app::state::shown),
+        );
         let timing_suffix = match file_search_elapsed {
             Some(elapsed) => format!(
                 "{} ms (files {} ms, {} history, action {:?})",

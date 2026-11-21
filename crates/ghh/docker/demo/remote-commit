@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# `remote-commit <branch> <file> <text> <message> [author]`: what a
+# colleague does — a commit on the branch in the origin, through a second
+# clone, with a fixed date. For `# setup:` lines of scenes that need the
+# remote to have moved (pull, fetch).
+set -euo pipefail
+BRANCH="$1" FILE="$2" TEXT="$3" MESSAGE="$4" AUTHOR="${5:-Maya Okafor}"
+OTHER=/home/dev/other
+if [ ! -d "$OTHER" ]; then
+    git clone -q /home/dev/origin.git "$OTHER"
+    git -C "$OTHER" config commit.gpgsign false
+fi
+cd "$OTHER"
+git fetch -q --prune
+git checkout -q -B "$BRANCH" "origin/$BRANCH"
+COUNT="$(git rev-list --count HEAD)"
+STAMP="$(date -u -d "2026-03-03 10:00 UTC + $((COUNT * 13)) minutes" '+%Y-%m-%dT%H:%M:%S+00:00')"
+EMAIL="$(tr 'A-Z ' 'a-z.' <<<"$AUTHOR")@example.com"
+mkdir -p "$(dirname "$FILE")"
+printf '%s\n' "$TEXT" >> "$FILE"
+git add -A
+GIT_AUTHOR_NAME="$AUTHOR" GIT_AUTHOR_EMAIL="$EMAIL" GIT_AUTHOR_DATE="$STAMP" \
+    GIT_COMMITTER_NAME="$AUTHOR" GIT_COMMITTER_EMAIL="$EMAIL" GIT_COMMITTER_DATE="$STAMP" \
+    git commit -q -m "$MESSAGE"
+git push -q origin "$BRANCH"

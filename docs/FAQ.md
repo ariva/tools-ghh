@@ -124,6 +124,7 @@ force-push afterwards. Each asks before doing anything.
 | 5.7 | How do I replay keys for a demo or a test? | `ghh --auto "ARROW_DOWN,ENTER"` or `--auto keys.txt`, with `--auto-delay <ms>` | [README](../README.md#automation) |
 | 5.8 | Which version is this? | `ghh --version` | |
 | 5.9 | How do I read this FAQ in the terminal? | `ghh faq`; `ghh faq stash` or `ghh faq 3.7` narrows it, `ghh faq -k E` asks what a key does | [README](../README.md#faq-at-the-command-line-ghh-faq) |
+| 5.10 | Is there an overview of everything ghh can do? | `ghh features` prints the list with the keys (words narrow it: `ghh features pull`); [FEATURES.md](FEATURES.md) is the same list with a picture of the screen for each | [FEATURES.md](FEATURES.md) |
 
 ## 6. When something looks wrong
 

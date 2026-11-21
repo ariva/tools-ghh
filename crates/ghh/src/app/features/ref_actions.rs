@@ -249,6 +249,8 @@ impl App {
             let _ = stash.reload(&repo);
         }
         if git::head_commit_hash(&self.repo_path) != self.head_hash {
+            // The result of the action outlives the reload it causes.
+            self.result_after_reload = Some(status.clone());
             self.reload_history(status);
         } else {
             self.ref_labels = git::load_ref_labels(&self.repo_path);

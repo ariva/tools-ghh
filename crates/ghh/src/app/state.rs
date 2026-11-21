@@ -89,6 +89,10 @@ pub struct App {
     pub refs_memo: crate::app::features::session::RefsMemo,
     /// A commit message typed and not committed, for the next staging.
     pub commit_draft_memo: String,
+    /// What an action said that also reloads the history (a pull, a
+    /// switch, an undo): shown again when the reload is in, instead of
+    /// "Full history loaded", which would replace the result.
+    pub(crate) result_after_reload: Option<String>,
     /// This ghh's id and the session it started from, when it keeps one.
     pub session_guard: Option<crate::app::features::session::SessionGuard>,
     /// A popup answered "quit": the key that closed it ends the program.
@@ -164,6 +168,18 @@ pub struct App {
     pub debug_show_events: bool,
 }
 
+/// A duration as the status line shows it. Recordings of the screen for
+/// the documentation (`GHH_DEMO` set, `just features`) must come out the
+/// same on every run, and a duration never does: there it is shown as
+/// zero. Everywhere else it is what was measured.
+pub(crate) fn shown(duration: std::time::Duration) -> std::time::Duration {
+    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match *DEMO.get_or_init(|| std::env::var_os("GHH_DEMO").is_some()) {
+        true => std::time::Duration::ZERO,
+        false => duration,
+    }
+}
+
 impl App {
     pub fn new(repo_path: PathBuf, yes: bool) -> Self {
         // History loads in the background; the UI starts empty and fills in
@@ -233,6 +249,7 @@ impl App {
             commit_draft_memo: String::new(),
             confirm_quit: false,
             session_guard: None,
+            result_after_reload: None,
             quit_now: false,
             working_tree: Default::default(),
             repo_watch: crate::app::features::repo_watch::RepoWatchState::new(

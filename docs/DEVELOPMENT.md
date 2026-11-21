@@ -27,7 +27,8 @@ just bench            # synthetic graph-engine and search benches
 just bench-repo       # stage costs against a big local repository (skips if absent)
 just bench-e2e        # release build driven by --auto on that repository, prints --stats
 
-just demo             # record docs/assets/demo.gif (needs Docker), see Demo below
+just features         # record the feature pictures and write docs/FEATURES.md (needs Docker)
+just demo             # record docs/assets/demo.gif (needs Docker), see below
 ```
 
 `just --list` shows every recipe with its comment. `build`, `release`,
@@ -49,9 +50,9 @@ crates/ghh/           the tool: package tool-ghh, binary ghh
 crates/ghh/build.rs   version stamp: commit hash and build date
 crates/ghh/src/       code; module table in ARCHITECTURE.md
 crates/ghh/testing/   sample --auto key scripts
-crates/ghh/docker/    Docker images; demo/ records the README clip: `just demo`
+crates/ghh/docker/    Docker images; demo/ records the pictures and the clip: `just features`, `just demo`
 docs/                 ARCHITECTURE, DEVELOPMENT, FAQ, SETTINGS, CODING-STYLE
-docs/assets/          README images: demo.gif, bmc_qr.png
+docs/assets/          demo.gif, features/ (the pictures of FEATURES.md), bmc_qr.png
 ```
 
 [ARCHITECTURE.md](ARCHITECTURE.md) says where code goes and why;
@@ -104,16 +105,51 @@ tail -f /tmp/ghh.log                                       # terminal 2
 Inside the app, `D` opens the same event stream. Never debug with
 `println!`: it writes over the screen.
 
-## Demo
+## Pictures, the features document and the demo
 
-`just demo` records `docs/assets/demo.gif`, the clip at the top of the
-README: `crates/ghh/docker/demo/Dockerfile` compiles ghh and plays
-`demo.tape` through [VHS](https://github.com/charmbracelet/vhs) against
-a made-up repository that `make-repo` builds in the container. It needs
-Docker and takes a few minutes, mostly the Rust build. Record it again
-when a screen the clip shows changes;
-[crates/ghh/docker/README.md](../crates/ghh/docker/README.md) has the
-files and how to iterate on the tape without a rebuild.
+Three things are produced from the running program, so that they show
+the interface as it is:
+
+| Recipe | Writes | From |
+|---|---|---|
+| `just features` | the pictures in `docs/assets/features/` and `docs/FEATURES.md` | every scene |
+| `just features pull staging` | the pictures of those scenes, and the document | the named scenes |
+| `just features-doc` | `docs/FEATURES.md` and the table of all features (`crates/ghh/docker/demo/docs/FEATURES-LIST.md`), no recording (seconds) | the features list |
+| `just demo` | `docs/assets/demo.gif`, the clip at the top of the README | the scenes marked `in_demo` |
+| `just media` | all of it | |
+
+**You changed something a user sees — a screen, a key, a text on it:
+run `just features` (and `just demo` when the scene is in the film) and
+commit the pictures that changed.** Nothing can check a picture against
+the program without recording it, so this is a rule, not a test.
+
+How it is put together:
+
+- `crates/ghh/docker/demo/features.json5` is the list of features: title, keys,
+  text, which pictures, which scene, in the film or not. It is the only
+  place a feature's text is written; `ghh features` prints it and
+  `ghh features --markdown` writes the document from it.
+- `crates/ghh/docker/demo/scenes/<id>.tape` is a scene: the keys to
+  press, as the body of a [VHS](https://github.com/charmbracelet/vhs)
+  tape, with `Screenshot name.png` where a picture is taken. Lines
+  `# setup: <command>` run in the repository before ghh starts. A scene
+  starts on the commit list and, to be usable in the film, ends there.
+- The image (`Dockerfile`) compiles ghh; `record` composes a tape per
+  scene (pictures) or one of all the film's scenes; `make-repo` builds
+  the made-up repository `shop-api` with its remote, afresh for every
+  scene; `enter` runs the setup lines.
+- Recordings repeat exactly: fixed dates in `make-repo`, a stopped
+  clock for ghh (`ghh-wrapper`: faketime), durations shown as zero
+  (`GHH_DEMO`), a pause after every `Screenshot`. A picture that did not
+  change on screen is the same file, byte for byte, so `git status`
+  after `just features` lists exactly the pictures that changed.
+- `just check` (no Docker needed) fails when `docs/FEATURES.md` or the
+  table of all features (`crates/ghh/docker/demo/docs/FEATURES-LIST.md`) is not
+  what the list generates, when a picture the list names is missing or
+  is taken by no scene, or when a scene takes a picture no feature names.
+
+It needs Docker; the first run takes a few minutes for the Rust build,
+a scene about twenty seconds.
 
 ## Adding a feature
 
@@ -145,6 +181,9 @@ A feature is one file per layer.
    numbering), a row in the module table of
    [ARCHITECTURE.md](ARCHITECTURE.md). A new settings
    key also goes into [SETTINGS.md](SETTINGS.md).
+10. The features list: an entry in `crates/ghh/docker/demo/features.json5`, a
+    scene that shows it (a new `scenes/<id>.tape`, or a `Screenshot` in
+    one that is there), then `just features`.
 
 `stash` is the smallest complete example: `git/stash.rs`,
 `app/features/stash.rs`, `ui/screens/stash.rs`.

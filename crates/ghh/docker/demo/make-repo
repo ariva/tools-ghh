@@ -223,3 +223,69 @@ def discount(code):
 EOF
 sed -i 's/"price": 7.5/"price": 8.0/' shop/routes.py
 stash -u -m "coupons experiment"
+
+# --- a remote, and branches to look at ------------------------------------
+# origin: a bare repository beside this one. main is pushed up to the last
+# merged pull request, so the three plain commits on top are "to push"
+# (push only up to a commit, pull with local commits). Tags are there too.
+ORIGIN="$(dirname "$REPO")/origin.git"
+git init -q --bare -b main "$ORIGIN"
+git remote add origin "$ORIGIN"
+git push -q origin 'v1.1.0^{commit}:refs/heads/main' --tags
+git fetch -q origin
+git branch -q --set-upstream-to=origin/main main
+
+# release/1.1: at the tag, on the remote too — merged, nothing to push
+git branch -q release/1.1 v1.1.0
+git push -q -u origin release/1.1
+
+# feature/coupons: work in progress, one commit pushed, one not
+git checkout -q -b feature/coupons v1.1.0
+cat > shop/coupons.py <<'PY'
+COUPONS = {"WELCOME10": 10}
+
+
+def discount(code):
+    return COUPONS.get(code, 0)
+PY
+commit "Maya Okafor" "Coupons: a table of codes"
+git push -q -u origin feature/coupons
+cat >> shop/coupons.py <<'PY'
+
+
+def apply(total, code):
+    return total * (100 - discount(code)) / 100
+PY
+commit "Maya Okafor" "Coupons: apply a code to a total"
+
+# feature/search: a colleague's branch, on the remote only
+git checkout -q -b feature/search v1.1.0
+cat > shop/search.py <<'PY'
+def search(items, word):
+    return [item for item in items if word in item["name"]]
+PY
+commit "Jonas Lindqvist" "Search items by name"
+git push -q origin feature/search
+git checkout -q main
+git branch -q -D feature/search
+git fetch -q origin
+
+# A colleague pushed to main meanwhile: one commit there that is not here.
+# main and origin/main have diverged (3 here, 1 there) — what `F` (pull)
+# asks about. It touches a file of its own, so it rebases without conflict.
+OTHER="$(mktemp -d)"
+git clone -q "$ORIGIN" "$OTHER/clone"
+(
+    cd "$OTHER/clone"
+    git config commit.gpgsign false
+    mkdir -p docs
+    printf 'Run the tests with `pytest`.\n' > docs/running.md
+    git add -A
+    STAMP="2026-03-03T08:15:00+00:00"
+    GIT_AUTHOR_NAME="Jonas Lindqvist" GIT_AUTHOR_EMAIL="jonas.lindqvist@example.com" GIT_AUTHOR_DATE="$STAMP" \
+        GIT_COMMITTER_NAME="Jonas Lindqvist" GIT_COMMITTER_EMAIL="jonas.lindqvist@example.com" GIT_COMMITTER_DATE="$STAMP" \
+        git commit -q -m "Docs: how to run the tests"
+    git push -q origin main
+)
+rm -rf "$OTHER"
+git fetch -q origin

@@ -859,7 +859,7 @@ impl App {
             }
             self.collapsed_merges.insert(hash.clone());
             self.status_message = Some(format!(
-                "Collapsed {count} commit{}. Space/←→ to expand.",
+                "Collapsed {count} commit{}. Space to expand.",
                 if count == 1 { "" } else { "s" }
             ));
             self.event_bus.emit(AppEvent::Action {

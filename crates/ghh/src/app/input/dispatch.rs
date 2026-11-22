@@ -191,7 +191,8 @@ impl App {
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField
                 | Mode::RefChoice
-        ) || self.refs_filter_input();
+        ) || self.refs_filter_input()
+            || self.options_typing();
         if key.code == KeyCode::Char('D') && !typing {
             self.toggle_debugger();
             return false;
@@ -205,6 +206,7 @@ impl App {
             Mode::Refs => self.handle_refs(key),
             Mode::RefChoice => self.handle_ref_choice(key),
             Mode::UndoList => self.handle_undo_list(key),
+            Mode::Options => self.handle_options(key),
             Mode::Squash => self.handle_squash(key),
             Mode::Move => self.handle_move(key),
             Mode::SquashMessage => self.handle_squash_message(key),
@@ -624,6 +626,7 @@ impl App {
                 ConfirmAction::DiscardSquashMessageEditor => self.discard_squash_message_editor(),
                 ConfirmAction::Commit { msg } => return self.execute_commit(msg),
                 ConfirmAction::Quit => return true,
+                ConfirmAction::RestoreOptions { .. } => self.restore_default_options(),
                 ConfirmAction::Squash {
                     base_hash,
                     squash_hashes,

@@ -494,7 +494,7 @@ impl App {
         self.refs_memo = session.refs.clone();
         self.commit_draft_memo = session.commit_draft.clone();
         // Staging needs the loaded history; the other views open now.
-        if matches!(session.view, 2..=4 | 6 | 7) {
+        if matches!(session.view, 2..=4 | 6 | 7 | 8) {
             self.switch_view_to(session.view);
             if let (Some(stash), Some(hash)) = (self.stash.as_mut(), &session.stash)
                 && let Some(row) = stash.entries.iter().position(|entry| &entry.hash == hash)

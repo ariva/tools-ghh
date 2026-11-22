@@ -4,6 +4,7 @@ pub mod edit;
 pub mod help;
 pub mod history_load;
 pub mod move_commit;
+pub mod options;
 pub mod pull;
 pub mod ref_actions;
 pub mod refs;

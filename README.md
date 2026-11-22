@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is like `gitk` for the terminal, with more features:
 a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
@@ -59,14 +59,14 @@ ghh ~/dev/some-repo
 `--path <dir>` (and its alias `--repo`) remain supported for existing scripts;
 passing both the positional path and `--path` is an error.
 
-## Views (`1` … `6`, `0`)
+## Views (`1` … `7`, `0`)
 
 The first line of the screen lists the views; a number goes straight to one,
 from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  …keys of the view on screen…
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  0 Undo  │  …keys of the view on screen…
 ```
 
 | Key | View | Also |
@@ -77,6 +77,7 @@ around both ends, and a mouse click on a name in that line goes there too.
 | `4` | tags | `T` |
 | `5` | staging | `s`; `Enter` on row 0 of the commit list |
 | `6` | stashes | `S` |
+| `7` | options: every setting, changed there | `O` |
 | `0` | undo list: the recorded branch and tag changes | `u` |
 
 - The line starts with the program's name; a click on `ghh` opens the
@@ -84,7 +85,7 @@ around both ends, and a mouse click on a name in that line goes there too.
   where the source and the settings file are. Any key or click closes it.
 - The view on screen is highlighted in that line.
 - The letters work from every view too, not only from the commit list:
-  `B`, `T`, `s`, `S`, and `u` for the undo list. `U` undoes the newest
+  `B`, `T`, `s`, `S`, `O` for the options and `u` for the undo list. `U` undoes the newest
   change, `-` switches to the previous branch and `f` fetches, from every
   view. In staging "unstage all" is `A` (it was `u`).
 - After the views come the keys of the view on screen, most used first.
@@ -92,8 +93,13 @@ around both ends, and a mouse click on a name in that line goes there too.
   them the line ends in `…›`. `>` or a click on it shows the next ones,
   `<` or a click on `‹…` the ones before. `h` lists every key in any case.
 - Below 100 columns the views are numbers with only the current one named
-  (`1 List 2 3 4 5 6 7`), which leaves the room to the keys. All seven stay
+  (`1 List 2 3 4 5 6 7 0`), which leaves the room to the keys. All eight stay
   clickable.
+- Options and Undo can be left out of that line (`menu.options`,
+  `menu.undo` in the settings, or the two lines under Looks in the
+  Options view). Their keys still open them — `O` or `7`, `u` or `0` —
+  the arrows step over them, and a view left out is named in the line for
+  as long as it is open.
 - Leaving a view by number is the same as leaving it with `Esc`.
 - A digit is text, not a view, wherever you type: the branches filter, a
   name or message popup, the message editor, search. Popups, the squash
@@ -281,7 +287,7 @@ for it.
 
 `B` in the commit list opens the branches, `T` the tags: one screen with
 three lists — local branches, remote branches, tags (`2` `3` `4`, see
-[Views](#views-1--6-0)).
+[Views](#views-1--7-0)).
 
 ```text
 ┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
@@ -430,6 +436,73 @@ per-file stat).
 Mouse: click selects / focuses, wheel scrolls the pane under the cursor. Pop and drop
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
+
+## Options (`O`)
+
+`O` or `7` lists every setting of ghh, in groups, each with its value:
+
+```text
+┌ Options: 18 settings listed ───────────────────┐┌ About this setting ───────────────┐
+│▾ Behaviour                                     ││Pull: both sides have new commits  │
+│> Pull: both sides have new commits      ask    ││pull_mode                          │
+│  Ask before quitting                    no     ││                                   │
+│  Start where you left                   yes    ││Pull (F) when your branch and …    │
+│▾ Looks                                         ││                                   │
+│  Commit list view                       graph  ││Value    ask                       │
+│  Show Options view in menu              yes    ││Takes    ask | rebase | merge      │
+│▸ Layout  22 more: Enter opens                  ││Default  ask                       │
+│▾ Diagnostics                                   ││From     the built-in default      │
+│  …                                             ││Applies  at once                   │
+└────────────────────────────────────────────────┘│                                   │
+┌ Actions ───────────────────────────────────────┐│                                   │
+│                                                ││                                   │
+│  [ RESTORE DEFAULT SETTINGS ]                  ││                                   │
+│                                                ││                                   │
+└────────────────────────────────────────────────┘└───────────────────────────────────┘
+```
+
+| Key | Does |
+|---|---|
+| `j` / `k`, `PgUp` / `PgDn` (`P` / `p`), `g` / `G` | move in the list |
+| `Space`, `Enter` | change: yes / no flips, one of several goes to the next, a number goes one up; on a group heading: fold / unfold |
+| `Enter` on a number or a text | type the value in its row (`Enter` sets, `Esc` leaves it); a number is kept inside its range |
+| `+` / `-` | next / previous value, a number one up / down (`-` is not "previous branch" in this view) |
+| `d` | back to the default; on the Layout heading: every size and pane |
+| `R`; or the button `Restore default settings` in the pane under the list: `Tab` (or `j` past the last line) and `Enter`, or a click | every setting of this repository back to its default. Asks first (No preselected) and lists what will change; settings locked by `overrides` and other repositories are not touched |
+| `/` | filter by words of the name, the key or the text; finds settings in folded groups too. `Esc` clears |
+| `v` | hide / show the pane beside the list |
+| `r` | read the settings files again now |
+| `Esc` | back to the commit list |
+
+- A change is used at once and written at once, into the entry of this
+  repository in the settings file (and into `.ghh-settings.json` of the
+  repository when that file exists). Other repositories keep their values.
+  Four settings are used from the next start only (the session, where the
+  undo list is kept, the log file); the pane beside the list says so.
+- A value that is not the default is drawn bright. The pane beside the
+  list says what the setting means, what it takes, its default, and
+  where the value comes from: the built-in default, `defaults` of the
+  settings file, this repository's entry, the repository's own file, or
+  `overrides`.
+- A setting forced by `overrides` is shown as `locked` and is not
+  changed: `overrides` wins over everything, so it is changed in that file.
+- The group Layout (the sizes of the panes of every view, the panes
+  shown with `v`) is folded at first: those are set by dragging a border
+  and by `v`. They can be read and set there by number, and `d` on the
+  heading puts them all back.
+- The last group, More Information, is for reading: the settings files,
+  the repository and its origin, and ghh itself — version, build hash and
+  date, author, license, where the source is.
+- **Several ghh, or an editor.** ghh looks at the settings files every
+  two seconds. When another ghh or an editor changed one, each setting
+  with a new value is used here too, and the status line names them
+  (`Settings reloaded: pull_mode, confirm_quit`). A size or a pane you
+  changed in this window yourself stays as you set it. A file that cannot
+  be read (saved half-way, a typing mistake) changes nothing and is named
+  once. On quit ghh writes only what was changed in it, so one ghh never
+  puts its old values back over what another one set.
+
+Every key of the settings files: [docs/SETTINGS.md](docs/SETTINGS.md).
 
 ## Start where you left
 

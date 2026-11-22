@@ -14,6 +14,9 @@ pub enum ConfirmAction {
     DiscardSquashMessageEditor,
     /// Commit staged files with the given message.
     Commit { msg: String },
+    /// Options view: every setting of this repository back to its
+    /// default. `lines` is the question with what will change.
+    RestoreOptions { lines: Vec<String> },
     /// Remove one OR-joined segment (joiner + text) from a search input.
     RemoveOrSegment {
         field_index: usize,
@@ -146,7 +149,9 @@ impl ConfirmAction {
                 "Its changes are deleted without being applied.".into(),
                 "This cannot be undone from this tool.".into(),
             ],
-            ConfirmAction::RefOp { lines, .. } => lines.clone(),
+            ConfirmAction::RefOp { lines, .. } | ConfirmAction::RestoreOptions { lines } => {
+                lines.clone()
+            }
             ConfirmAction::Quit => vec!["Quit ghh?".into()],
         }
     }
@@ -170,6 +175,8 @@ pub enum Mode {
     Refs,
     /// View 0: the undo journal as a list (`App::undo_view`).
     UndoList,
+    /// View 7: every setting, changed in place (`App::options`).
+    Options,
     /// Popup with several answers and, for some, a name to type
     /// (`App::ref_choice`): switch with changes, new branch, rename.
     RefChoice,

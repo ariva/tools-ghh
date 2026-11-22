@@ -33,6 +33,7 @@ impl App {
             && mouse.row == 0
             && self.context_menu.is_none()
             && !self.refs_filter_input()
+            && !self.options_typing()
             && self.current_view().is_some()
         {
             let width = Self::screen_area().map_or(u16::MAX, |area| area.width);
@@ -412,6 +413,10 @@ impl App {
                 }
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
+            Mode::Options => {
+                let (list, about, _) = self.options_regions()?;
+                beside(list, about).then_some(ResizeTarget::ListDiff)
+            }
             Mode::Refs => {
                 let (list, commits, changes, details) = self.refs_regions()?;
                 if beside(list, commits) {
@@ -443,6 +448,7 @@ impl App {
             Mode::Stash => Some(&mut self.splits.stashes),
             Mode::Refs => Some(&mut self.splits.refs),
             Mode::UndoList => Some(&mut self.splits.undo),
+            Mode::Options => Some(&mut self.splits.options),
             _ => None,
         };
         if let Some(sizes) = own {
@@ -644,6 +650,7 @@ impl App {
             // Keys only: a stray click must not pick an answer.
             Mode::RefChoice => {}
             Mode::UndoList => self.mouse_in_undo(mouse),
+            Mode::Options => self.mouse_in_options(mouse),
             Mode::SquashMessage => {
                 if (up || down)
                     && let Some(s) = self.squash_msg.as_mut()
@@ -669,6 +676,41 @@ impl App {
             _ => self.mouse_in_list(mouse),
         }
         false
+    }
+
+    /// Options view: the wheel moves the selection, a click selects the
+    /// line under it. A value is changed with the keys only: a stray
+    /// click must not change a setting. A click on the button asks.
+    fn mouse_in_options(&mut self, mouse: MouseEvent) {
+        let Some((list_rect, _, button_rect)) = self.options_regions() else {
+            return;
+        };
+        let Some(view) = self.options.as_mut().filter(|view| !view.typing()) else {
+            return;
+        };
+        // The button under the list: a click presses it (it asks first).
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            view.button_focused = Self::rect_contains(button_rect, mouse.column, mouse.row);
+            if view.button_focused {
+                self.ask_restore_default_options();
+                return;
+            }
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => view.select_by(-1),
+            MouseEventKind::ScrollDown => view.select_by(1),
+            MouseEventKind::Down(MouseButton::Left)
+                if Self::rect_contains(list_rect, mouse.column, mouse.row) =>
+            {
+                if let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
+                    .map(|row| view.list_state.offset() + row)
+                    .filter(|row| *row < view.rows.len())
+                {
+                    view.list_state.select(Some(row));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Undo view: the wheel moves the selection, a click selects the line

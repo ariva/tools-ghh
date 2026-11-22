@@ -99,6 +99,13 @@ pub struct App {
     pub quit_now: bool,
     /// Quitting asks first (`confirm_quit`; never in an automated run).
     pub confirm_quit: bool,
+    /// Keys come from a person, not from `--auto`: questions may be asked.
+    pub interactive: bool,
+    /// The open Options view (`Mode::Options`).
+    pub options: Option<crate::app::features::options::OptionsState>,
+    /// When the settings files were last looked at for somebody else's
+    /// change.
+    pub settings_checked: std::time::Instant,
     /// A pull whose rebase / merge stopped on a conflict (`F` goes on).
     pub pull_state: Option<crate::app::features::pull::PullState>,
     pub working_tree: crate::app::features::working_tree::WorkingTreeState,
@@ -173,11 +180,17 @@ pub struct App {
 /// same on every run, and a duration never does: there it is shown as
 /// zero. Everywhere else it is what was measured.
 pub(crate) fn shown(duration: std::time::Duration) -> std::time::Duration {
-    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    match *DEMO.get_or_init(|| std::env::var_os("GHH_DEMO").is_some()) {
+    match recording() {
         true => std::time::Duration::ZERO,
         false => duration,
     }
+}
+
+/// The screen is being recorded for the documentation (`GHH_DEMO`):
+/// what differs from run to run or build to build is not shown as it is.
+pub(crate) fn recording() -> bool {
+    static DEMO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEMO.get_or_init(|| std::env::var_os("GHH_DEMO").is_some())
 }
 
 impl App {
@@ -248,6 +261,9 @@ impl App {
             refs_memo: Default::default(),
             commit_draft_memo: String::new(),
             confirm_quit: false,
+            interactive: false,
+            options: None,
+            settings_checked: std::time::Instant::now(),
             session_guard: None,
             result_after_reload: None,
             quit_now: false,
@@ -322,8 +338,68 @@ impl App {
         self.nav.mode()
     }
 
-    /// Persist the current view/details/splits for this repo (called on quit).
-    pub fn save_settings(&self) {
+    /// The settings as the running program has them: what the files gave,
+    /// with what was changed since (a dragged border, `v`, `l`, the
+    /// Options view).
+    pub(crate) fn current_settings(&self) -> RepoSettings {
+        RepoSettings {
+            view: Some(self.commit_list_view.label().into()),
+            show_details: Some(self.show_commit_diff),
+            debug: Some(crate::settings::DebugSetting::Full(
+                crate::settings::DebugSettings {
+                    log_level: Some(self.trace_min_level.setting_str().into()),
+                    log_events: Some(self.debug_show_events),
+                },
+            )),
+            splits: Some(self.splits),
+            side_panes: Some(self.side_panes),
+            ..self.settings.resolved.clone()
+        }
+    }
+
+    /// Make the running program follow `settings.resolved`: after a
+    /// change in the Options view and after a settings file was changed
+    /// by somebody else. What only a start can take (the log file, where
+    /// the undo list is kept, the session) is left as it is.
+    pub(crate) fn apply_settings(&mut self) {
+        let resolved = self.settings.resolved.clone();
+        self.commit_list_view = match resolved.view.as_deref() {
+            Some("simple") => CommitListView::Simple,
+            Some("graph") => CommitListView::Graph,
+            _ => CommitListView::Focused,
+        };
+        if resolved.show_details.unwrap_or(false) != self.show_commit_diff {
+            self.toggle_commit_diff();
+        }
+        self.splits = resolved.splits.unwrap_or_default().clamped();
+        self.side_panes = resolved.side_panes.unwrap_or_default();
+        self.trace_min_level = resolved
+            .debug_level()
+            .and_then(TraceLevel::from_setting)
+            .unwrap_or(TraceLevel::Info);
+        self.debug_show_events = resolved.debug_events().unwrap_or(true);
+        self.repo_watch.set_interval(resolved.watch_secs);
+        self.undo.set_keep(resolved.undo_keep);
+        self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
+        // The views that are open follow their pane switch.
+        let panes = self.side_panes;
+        if let Some(view) = self.undo_view.as_mut() {
+            view.hide_changes = !panes.undo;
+        }
+        if let Some(refs) = self.refs.as_mut() {
+            let mut panes = panes;
+            let shown = *panes.of_refs(refs.group);
+            if shown == refs.side.hidden {
+                refs.show_side(shown);
+            }
+        }
+    }
+
+    /// Write the settings of this repository: on quit, and at once after
+    /// a change in the Options view. Only what this ghh changed is put
+    /// over what the files say now — another ghh's change of another
+    /// setting stays.
+    pub fn save_settings(&mut self) {
         let canonical = self
             .repo_path
             .canonicalize()
@@ -333,30 +409,60 @@ impl App {
             .as_deref()
             .map(crate::settings::short_name_of)
             .unwrap_or_else(|| self.settings.repo_key.clone());
-        self.settings.save(RepoSettings {
-            short_name: Some(short_name),
-            path: Some(canonical.to_string_lossy().into_owned()),
-            origin,
-            view: Some(self.commit_list_view.label().into()),
-            show_details: Some(self.show_commit_diff),
-            debug: Some(crate::settings::DebugSetting::Full(
-                crate::settings::DebugSettings {
-                    log_level: Some(self.trace_min_level.setting_str().into()),
-                    log_events: Some(self.debug_show_events),
-                },
-            )),
-            logs: self.settings.resolved.logs.clone(),
-            main_branch: self.settings.resolved.main_branch.clone(),
-            undo_journal: self.settings.resolved.undo_journal.clone(),
-            pull_mode: self.settings.resolved.pull_mode.clone(),
-            restore_session: self.settings.resolved.restore_session,
-            confirm_quit: self.settings.resolved.confirm_quit,
-            session_conflict: self.settings.resolved.session_conflict.clone(),
-            undo_keep: self.settings.resolved.undo_keep,
-            watch_secs: self.settings.resolved.watch_secs,
-            splits: Some(self.splits),
-            side_panes: Some(self.side_panes),
-        });
+        let live = self.current_settings();
+        let mut entry = self.settings.fresh_on_file();
+        crate::settings_list::merge_changed(&mut entry, &live, &self.settings.on_file);
+        entry.short_name = Some(short_name);
+        entry.path = Some(canonical.to_string_lossy().into_owned());
+        entry.origin = origin;
+        self.settings.save(entry);
+        self.settings.note_written();
+    }
+
+    /// Every two seconds: did somebody else (another ghh, an editor)
+    /// change a settings file? Then each setting the file now gives
+    /// another value is taken over — unless it was changed here too and
+    /// not saved yet (a dragged border): that one stays ours.
+    pub(crate) fn maybe_reload_settings(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+        if self.settings_checked.elapsed() < EVERY {
+            return;
+        }
+        self.settings_checked = std::time::Instant::now();
+        self.reload_settings_if_changed();
+    }
+
+    pub(crate) fn reload_settings_if_changed(&mut self) {
+        let before = match self.settings.changed_on_disk() {
+            None => return,
+            Some(Ok(before)) => before,
+            Some(Err(error)) => {
+                self.status_message =
+                    Some(format!("Settings not reloaded, the file cannot be read: {error}"));
+                return;
+            }
+        };
+        let live = self.current_settings();
+        let mut next = live.clone();
+        let mut taken = Vec::new();
+        for setting in crate::settings_list::SETTINGS {
+            let key = setting.key;
+            let get = crate::settings_list::get;
+            let (old, new) = (get(&before, key), get(&self.settings.on_file, key));
+            if new != old
+                && get(&live, key) == old
+                && crate::settings_list::set(&mut next, key, &new).is_ok()
+            {
+                taken.push(key);
+            }
+        }
+        if taken.is_empty() {
+            return;
+        }
+        self.settings.resolved = next;
+        self.apply_settings();
+        self.status_message = Some(format!("Settings reloaded: {}", taken.join(", ")));
+        tracing::info!("settings reloaded from disk: {}", taken.join(", "));
     }
 
     /// O(1) lookup of a commit's index by full hash.
@@ -435,6 +541,9 @@ impl App {
                 ScreenId::Refs
             }
             Mode::UndoList => ScreenId::Undo,
+            Mode::Options | Mode::Confirm(ConfirmAction::RestoreOptions { .. }, _) => {
+                ScreenId::Options
+            }
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,
             Mode::Squash => ScreenId::SquashPicker,
             Mode::Move

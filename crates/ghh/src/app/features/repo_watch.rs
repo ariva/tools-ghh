@@ -73,6 +73,17 @@ impl RepoWatchState {
     }
 }
 
+impl RepoWatchState {
+    /// `watch_secs` changed while running.
+    pub(crate) fn set_interval(&mut self, watch_secs: Option<u64>) {
+        let interval = Self::new(watch_secs).interval;
+        if interval != self.interval {
+            self.interval = interval;
+            self.next_due = None;
+        }
+    }
+}
+
 /// Wait before the next reading: the interval, longer after a slow reading.
 fn next_wait(interval: Duration, took: Duration) -> Duration {
     interval.max(took.saturating_mul(SCAN_BACKOFF))

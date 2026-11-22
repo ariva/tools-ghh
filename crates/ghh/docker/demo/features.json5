@@ -23,7 +23,7 @@
     {
       title: "The commit list",
       more: [
-        { label: "Views", link: "../README.md#views-1--6-0" },
+        { label: "Views", link: "../README.md#views-1--7-0" },
         { label: "Changed files beside the diff", link: "../README.md#changed-files-beside-the-diff" },
       ],
       features: [
@@ -346,9 +346,23 @@
       more: [
         { label: "Start where you left", link: "../README.md#start-where-you-left" },
         { label: "FAQ at the command line", link: "../README.md#faq-at-the-command-line-ghh-faq" },
+        { label: "Options", link: "../README.md#options-o" },
         { label: "Settings", link: "SETTINGS.md" },
       ],
       features: [
+        {
+          id: "options",
+          title: "Every setting, changed inside ghh",
+          keys: "`O` or `7`, `Space`, `+` `-`, `d`, `/`",
+          text: "The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.",
+          stills: [
+            { file: "options.png", alt: "Options: the settings in groups, and what the selected one means" },
+            { file: "options-changed.png", alt: "A changed value stands out; Undo is no longer named in the first line" },
+            { file: "options-restore.png", alt: "Restore default settings asks first and lists what will change" },
+          ],
+          scene: "options",
+          in_demo: true,
+        },
         {
           id: "help",
           title: "Every screen lists its own keys",

@@ -39,7 +39,8 @@ layers, each knowing only the ones below it:
  terminal (ratatui)
 
   events/  + tracer.rs    every key, screen change and action -> log file and the in-app debugger
-  settings.rs             pane splits and options, loaded at start, saved on quit
+  settings.rs             pane splits and options: loaded at start, read again when a file changes, saved on a change and on quit
+  settings_list.rs        every setting with its label, kind, range and text: what the Options view lists
 ```
 
 - `git/` has no idea a TUI exists. Functions take a repository path and
@@ -72,15 +73,16 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `views`, `stash`, `context_menu`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `views`, `stash`, `context_menu`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
-| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `debugger` |
+| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `debugger` |
 | `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `help` |
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
 | `events/` | `AppEvent`, `EventBus` (ring buffer of the last 500 events) |
 | `tracer.rs` | `tracing` setup: log file plus a layer that forwards into the event bus |
-| `settings.rs` | global and per-repository settings ([SETTINGS.md](SETTINGS.md)) |
+| `settings.rs` | global and per-repository settings ([SETTINGS.md](SETTINGS.md)): files, merge order, the surgical save, `changed_on_disk` |
+| `settings_list.rs` | the list of settings (key, label, kind, range, default, text) and `get` / `set` by key; `app/features/options.rs` is the view over it |
 | `faq.rs` | `ghh faq`: parses the compiled-in [FAQ.md](FAQ.md), filters, prints text or JSON. CLI only: no `git/`, `app/`, `ui/` |
 | `stats/` | timing collector and report behind `--stats` |
 | `automation/` | `--auto`: scripted key input from a string or a file |
@@ -258,6 +260,16 @@ wins, field by field: built-in defaults, global `defaults`, global
 `repos[<name>]`, the local file. Pane splits are stored as percentages
 so a saved layout fits any terminal size. Every key is described in
 [SETTINGS.md](SETTINGS.md).
+
+`settings_list.rs` lists every setting once: key (`splits.refs.list_pct`),
+label, kind, range, default, text. `get` and `set` reach a setting of a
+`RepoSettings` by that key (through its JSON form), so three things need
+no code per setting: the Options view (`app/features/options.rs`), the
+reload of a file somebody else changed (`App::reload_settings_if_changed`)
+and the save, which writes only the settings whose value in the program
+differs from `Settings::on_file`, what the files said when last read.
+`App::apply_settings` is the one place the running program takes values
+from `settings.resolved`.
 
 ## Terminal handling
 

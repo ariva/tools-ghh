@@ -32,6 +32,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Move a commit up or down](../../../../../docs/FEATURES.md#move-a-commit-up-or-down) | `E`, `j` `k`, `Enter` | yes |
 | [Reopen your last commits](../../../../../docs/FEATURES.md#reopen-your-last-commits) | `.` → Reset branch to here |  |
 | [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` or `0` | yes |
+| [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `O` or `7`, `Space`, `+` `-`, `d`, `/` | yes |
 | [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?` |  |
 | [ghh starts where you left it](../../../../../docs/FEATURES.md#ghh-starts-where-you-left-it) |  |  |
 | [The features and the FAQ at the command line](../../../../../docs/FEATURES.md#the-features-and-the-faq-at-the-command-line) | `ghh features`, `ghh faq` |  |

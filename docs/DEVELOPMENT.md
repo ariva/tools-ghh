@@ -188,6 +188,19 @@ A feature is one file per layer.
 `stash` is the smallest complete example: `git/stash.rs`,
 `app/features/stash.rs`, `ui/screens/stash.rs`.
 
+## Adding a setting
+
+1. `settings.rs`: the field in `RepoSettings` (an `Option`), a line in
+   `overlay` and in `strip_inherited`, the commented entry in
+   `EXAMPLE_BODY`.
+2. `settings_list.rs`: a row — key, group, label, kind, default, whether
+   a change works in the running program, the text. The Options view,
+   the reload and the save take it from there.
+3. `App::apply_settings` (`app/state.rs`) when the running program keeps
+   the value somewhere of its own.
+4. `docs/SETTINGS.md`: the row in the fields table. A test fails when
+   the list, the example file and the document disagree.
+
 ## Releasing
 
 Bump `version` once, in `[workspace.package]` of the root `Cargo.toml`.

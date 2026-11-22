@@ -759,6 +759,11 @@ impl UndoJournal {
         self.keep
     }
 
+    /// `undo_keep` changed while running: used at the next entry recorded.
+    pub fn set_keep(&mut self, keep: Option<usize>) {
+        self.keep = keep.unwrap_or(DEFAULT_KEEP).clamp(1, MOST_KEPT);
+    }
+
     pub fn get(&self, id: &str) -> Option<&UndoEntry> {
         self.entries.iter().find(|entry| entry.id == id)
     }

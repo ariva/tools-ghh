@@ -1,0 +1,638 @@
+//! The list of settings: every setting a user sets, with its label, its
+//! kind, its range, its default and its text. The Options view shows this
+//! list; `get` and `set` read and change a setting of a `RepoSettings` by
+//! its key (`pull_mode`, `splits.refs.list_pct`), so the view, the reload
+//! of a changed file and the save need no code per setting.
+//!
+//! A setting added to `RepoSettings` gets a row here: the tests compare
+//! this list with the example file and with `docs/SETTINGS.md`.
+
+use crate::settings::RepoSettings;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// `yes` / `no`.
+    Bool,
+    /// One of these.
+    Choice(&'static [&'static str]),
+    /// A whole number from the first to the second.
+    Number(u64, u64),
+    /// Free text; empty = not set.
+    Text,
+}
+
+pub struct Setting {
+    /// Where it is in a settings file: `pull_mode`, `splits.refs.list_pct`.
+    pub key: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+    /// The value when no file sets it, as `get` gives it.
+    pub default: &'static str,
+    /// A change works in the running program; else at the next start.
+    pub at_once: bool,
+    pub text: &'static str,
+}
+
+/// The groups, in the order the view lists them.
+pub const GROUPS: [&str; 4] = ["Behaviour", "Looks", "Layout", "Diagnostics"];
+
+pub const SETTINGS: &[Setting] = &[
+    Setting {
+        key: "pull_mode",
+        group: "Behaviour",
+        label: "Pull: both sides have new commits",
+        kind: Kind::Choice(&["ask", "rebase", "merge"]),
+        default: "ask",
+        at_once: true,
+        text: "Pull (F) when your branch and the remote one both have new commits. ask: the question, one answer preselected by what your commits are. rebase / merge: that one is preselected, and done without a question when nothing speaks against it. git's own branch.<name>.rebase and pull.rebase, when set, come before this.",
+    },
+    Setting {
+        key: "confirm_quit",
+        group: "Behaviour",
+        label: "Ask before quitting",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: true,
+        text: "Ask 'Quit ghh?' before q quits. Ctrl+C never asks.",
+    },
+    Setting {
+        key: "restore_session",
+        group: "Behaviour",
+        label: "Start where you left",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: false,
+        text: "On start, put back the view, the selected commit, collapsed merges, the merge view, the search, sort and filter of the branches lists and an uncommitted commit message. Kept per repository in .git/ghh/session.json. ghh --fresh skips it for one start.",
+    },
+    Setting {
+        key: "session_conflict",
+        group: "Behaviour",
+        label: "Another ghh saved its session",
+        kind: Kind::Choice(&["ask", "keep", "overwrite"]),
+        default: "ask",
+        at_once: true,
+        text: "Several ghh on one repository: another one saved its session since this one started. ask: asked on quit, keeping the other is preselected. keep: the other's session stays. overwrite: the last to quit wins.",
+    },
+    Setting {
+        key: "watch_secs",
+        group: "Behaviour",
+        label: "Seconds between checks for changes",
+        kind: Kind::Number(0, 60),
+        default: "2",
+        at_once: true,
+        text: "How often ghh looks for changes made outside it (files, commits, a branch switch) while the commit list is shown. 0 = never; r still reloads.",
+    },
+    Setting {
+        key: "main_branch",
+        group: "Behaviour",
+        label: "Main branch ('merged' is against it)",
+        kind: Kind::Text,
+        default: "",
+        at_once: true,
+        text: "The branch the branches lists measure 'merged' against: main, origin/develop. Empty: what the remote calls its main branch, else main, else master.",
+    },
+    Setting {
+        key: "undo_keep",
+        group: "Behaviour",
+        label: "Changes the undo list keeps",
+        kind: Kind::Number(1, 200),
+        default: "20",
+        at_once: true,
+        text: "How many branch and tag changes the undo list (view 0) keeps; older ones are dropped.",
+    },
+    Setting {
+        key: "undo_journal",
+        group: "Behaviour",
+        label: "Where the undo list is kept",
+        kind: Kind::Choice(&["disk", "session"]),
+        default: "disk",
+        at_once: false,
+        text: "disk: in .git/ghh/undo.json, undo works after a restart. session: in memory only, forgotten on quit.",
+    },
+    Setting {
+        key: "view",
+        group: "Looks",
+        label: "Commit list view",
+        kind: Kind::Choice(&["focused", "graph", "simple"]),
+        default: "focused",
+        at_once: true,
+        text: "How the commit list draws history: focused (like gitk), graph, or simple (no graph). l in the commit list changes it too.",
+    },
+    Setting {
+        key: "show_details",
+        group: "Looks",
+        label: "Diff pane beside the commit list",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: true,
+        text: "The changes of the selected commit beside the commit list. v in the commit list changes it too.",
+    },
+    Setting {
+        key: "menu.options",
+        group: "Looks",
+        label: "Show Options view in menu",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "Name the Options view in the strip of the first line. Hidden, O and 7 still open it, and it is named while it is open.",
+    },
+    Setting {
+        key: "menu.undo",
+        group: "Looks",
+        label: "Show Undo view in menu",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "Name the Undo view in the strip of the first line. Hidden, u and 0 still open it, and it is named while it is open.",
+    },
+    Setting {
+        key: "splits.list_pct",
+        group: "Layout",
+        label: "Commit list: list width, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Width of the commit list in percent of the screen; the diff column gets the rest. Set by dragging the border too.",
+    },
+    Setting {
+        key: "splits.diff_info_pct",
+        group: "Layout",
+        label: "Commit list: commit info height, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Height of the commit info in percent of the diff column; the patch gets the rest.",
+    },
+    Setting {
+        key: "splits.files_pct",
+        group: "Layout",
+        label: "Commit list: files column width, %",
+        kind: Kind::Number(15, 85),
+        default: "30",
+        at_once: true,
+        text: "Width of the files column in percent of the diff column; the patch gets the rest.",
+    },
+    Setting {
+        key: "splits.details_height",
+        group: "Layout",
+        label: "Commit list: details rows",
+        kind: Kind::Number(3, 20),
+        default: "8",
+        at_once: true,
+        text: "Rows of the Details pane under the commit list.",
+    },
+    Setting {
+        key: "splits.staging.list_pct",
+        group: "Layout",
+        label: "Staging: list width, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Width of the list of the Staging view in percent of the screen.",
+    },
+    Setting {
+        key: "splits.staging.top_pct",
+        group: "Layout",
+        label: "Staging: upper pane height, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Height of the upper pane beside the list of the Staging view in percent of that column. Used by the views that have two panes there.",
+    },
+    Setting {
+        key: "splits.staging.details_height",
+        group: "Layout",
+        label: "Staging: details rows",
+        kind: Kind::Number(3, 20),
+        default: "8",
+        at_once: true,
+        text: "Rows of the bottom pane of the Staging view.",
+    },
+    Setting {
+        key: "splits.stashes.list_pct",
+        group: "Layout",
+        label: "Stashes: list width, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Width of the list of the Stashes view in percent of the screen.",
+    },
+    Setting {
+        key: "splits.stashes.top_pct",
+        group: "Layout",
+        label: "Stashes: upper pane height, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Height of the upper pane beside the list of the Stashes view in percent of that column. Used by the views that have two panes there.",
+    },
+    Setting {
+        key: "splits.stashes.details_height",
+        group: "Layout",
+        label: "Stashes: details rows",
+        kind: Kind::Number(3, 20),
+        default: "8",
+        at_once: true,
+        text: "Rows of the bottom pane of the Stashes view.",
+    },
+    Setting {
+        key: "splits.refs.list_pct",
+        group: "Layout",
+        label: "Branches and tags: list width, %",
+        kind: Kind::Number(15, 85),
+        default: "62",
+        at_once: true,
+        text: "Width of the list of the Branches and tags view in percent of the screen.",
+    },
+    Setting {
+        key: "splits.refs.top_pct",
+        group: "Layout",
+        label: "Branches and tags: upper pane height, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Height of the upper pane beside the list of the Branches and tags view in percent of that column. Used by the views that have two panes there.",
+    },
+    Setting {
+        key: "splits.refs.details_height",
+        group: "Layout",
+        label: "Branches and tags: details rows",
+        kind: Kind::Number(3, 20),
+        default: "8",
+        at_once: true,
+        text: "Rows of the bottom pane of the Branches and tags view.",
+    },
+    Setting {
+        key: "splits.undo.list_pct",
+        group: "Layout",
+        label: "Undo: list width, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Width of the list of the Undo view in percent of the screen.",
+    },
+    Setting {
+        key: "splits.undo.top_pct",
+        group: "Layout",
+        label: "Undo: upper pane height, %",
+        kind: Kind::Number(15, 85),
+        default: "40",
+        at_once: true,
+        text: "Height of the upper pane beside the list of the Undo view in percent of that column. Used by the views that have two panes there.",
+    },
+    Setting {
+        key: "splits.undo.details_height",
+        group: "Layout",
+        label: "Undo: details rows",
+        kind: Kind::Number(3, 20),
+        default: "10",
+        at_once: true,
+        text: "Rows of the bottom pane of the Undo view.",
+    },
+    Setting {
+        key: "splits.options.list_pct",
+        group: "Layout",
+        label: "Options: list width, %",
+        kind: Kind::Number(15, 85),
+        default: "55",
+        at_once: true,
+        text: "Width of this list in percent of the screen.",
+    },
+    Setting {
+        key: "side_panes.local",
+        group: "Layout",
+        label: "Panes beside local branches",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "The panes beside the list of local branches. v in that view changes it too.",
+    },
+    Setting {
+        key: "side_panes.remote",
+        group: "Layout",
+        label: "Panes beside remote branches",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "The panes beside the list of remote branches. v in that view changes it too.",
+    },
+    Setting {
+        key: "side_panes.tags",
+        group: "Layout",
+        label: "Panes beside tags",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "The panes beside the list of tags. v in that view changes it too.",
+    },
+    Setting {
+        key: "side_panes.undo",
+        group: "Layout",
+        label: "Panes beside the undo list",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "The panes beside the list of the undo list. v in that view changes it too.",
+    },
+    Setting {
+        key: "side_panes.options",
+        group: "Layout",
+        label: "Panes beside Options",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "The panes beside the list of Options. v in that view changes it too.",
+    },
+    Setting {
+        key: "debug.log_level",
+        group: "Diagnostics",
+        label: "Debug screen: lowest level shown",
+        kind: Kind::Choice(&["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]),
+        default: "INFO",
+        at_once: true,
+        text: "Lowest level of trace rows on the debug screen (D), and the cap of what the log file gets.",
+    },
+    Setting {
+        key: "debug.log_events",
+        group: "Diagnostics",
+        label: "Debug screen: key / screen events",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "Show the rows of key presses, screen changes and actions on the debug screen.",
+    },
+    Setting {
+        key: "logs.enabled",
+        group: "Diagnostics",
+        label: "Write a log file",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: false,
+        text: "Write the trace log file. ghh --logs turns it on whatever is set.",
+    },
+    Setting {
+        key: "logs.path",
+        group: "Diagnostics",
+        label: "Log file",
+        kind: Kind::Text,
+        default: "/tmp/ghh/logs.txt",
+        at_once: false,
+        text: "Path of the log file. {REPO}, {HASH} and date parts ({YYYY-MM-DD}) are filled in. A new file is started on every run.",
+    },
+    Setting {
+        key: "logs.log_level",
+        group: "Diagnostics",
+        label: "Log file: lowest level written",
+        kind: Kind::Choice(&["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]),
+        default: "INFO",
+        at_once: false,
+        text: "Lowest level written to the log file; never more than the debug screen's level.",
+    },
+    Setting {
+        key: "logs.log_events",
+        group: "Diagnostics",
+        label: "Log file: key / screen events",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: false,
+        text: "Write key presses, screen changes and actions into the log file.",
+    },
+];
+
+pub fn find(key: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().find(|setting| setting.key == key)
+}
+
+fn as_json(settings: &RepoSettings) -> Value {
+    serde_json::to_value(settings.clone().normalized()).unwrap_or(Value::Null)
+}
+
+fn at<'a>(json: &'a Value, key: &str) -> Option<&'a Value> {
+    key.split('.').try_fold(json, |value, part| value.get(part))
+}
+
+/// Does this section of a settings file say something about `key`?
+pub fn is_set(layer: &RepoSettings, key: &str) -> bool {
+    at(&as_json(layer), key).is_some()
+}
+
+/// The value of `key`, the default when nothing sets it.
+pub fn get(settings: &RepoSettings, key: &str) -> String {
+    let Some(setting) = find(key) else {
+        return String::new();
+    };
+    let text = match at(&as_json(settings), key) {
+        Some(Value::Bool(yes)) => if *yes { "yes" } else { "no" }.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::String(text)) => text.clone(),
+        _ => return setting.default.to_string(),
+    };
+    // Files may spell a choice in another case (`info`).
+    match setting.kind {
+        Kind::Choice(choices) => (choices.iter())
+            .find(|choice| choice.eq_ignore_ascii_case(&text))
+            .map_or(text.clone(), |choice| choice.to_string()),
+        _ => text,
+    }
+}
+
+/// Set `key` to `value` (as `get` gives it). A number outside its range
+/// is moved into it. `Err` says what the setting takes.
+pub fn set(settings: &mut RepoSettings, key: &str, value: &str) -> Result<(), String> {
+    let setting = find(key).ok_or_else(|| format!("no setting {key}"))?;
+    let value = value.trim();
+    let json = match setting.kind {
+        Kind::Bool => match value {
+            "yes" => Value::Bool(true),
+            "no" => Value::Bool(false),
+            _ => return Err(format!("{key} is yes or no")),
+        },
+        Kind::Choice(choices) => {
+            let choice = (choices.iter())
+                .find(|choice| choice.eq_ignore_ascii_case(value))
+                .ok_or_else(|| format!("{key} is one of: {}", choices.join(", ")))?;
+            Value::String(choice.to_string())
+        }
+        Kind::Number(low, high) => {
+            let number: u64 = (value.parse())
+                .map_err(|_| format!("{key} is a number from {low} to {high}"))?;
+            Value::from(number.clamp(low, high))
+        }
+        Kind::Text if value.is_empty() => Value::Null,
+        Kind::Text => Value::String(value.to_string()),
+    };
+    let mut changed = settings.clone().normalized();
+    // A size set alone must not make the other sizes those of an empty
+    // object: the sizes not named stay what they are, the defaults.
+    if key.starts_with("splits.") {
+        changed.splits.get_or_insert_with(Default::default);
+    }
+    let mut whole = serde_json::to_value(&changed).map_err(|error| error.to_string())?;
+    let mut place = &mut whole;
+    let mut parts = key.split('.').peekable();
+    while let Some(part) = parts.next() {
+        let Some(object) = place.as_object_mut() else {
+            return Err(format!("{key} cannot be set"));
+        };
+        if parts.peek().is_none() {
+            object.insert(part.to_string(), json);
+            break;
+        }
+        place = (object.entry(part.to_string()))
+            .or_insert_with(|| Value::Object(Default::default()));
+    }
+    *settings = serde_json::from_value(whole).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Put into `into` every setting whose value in `live` is not the one of
+/// `base`: what was changed since `base` was read. Returns their keys.
+pub fn merge_changed(
+    into: &mut RepoSettings,
+    live: &RepoSettings,
+    base: &RepoSettings,
+) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    for setting in SETTINGS {
+        let value = get(live, setting.key);
+        if value != get(base, setting.key) && set(into, setting.key, &value).is_ok() {
+            changed.push(setting.key);
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing set: every setting has its default; set and read back.
+    #[test]
+    fn every_setting_reads_its_default_and_takes_a_value() {
+        let empty = RepoSettings::default();
+        for setting in SETTINGS {
+            assert_eq!(get(&empty, setting.key), setting.default, "{}", setting.key);
+            assert!(!is_set(&empty, setting.key), "{}", setting.key);
+            assert!(GROUPS.contains(&setting.group), "{}", setting.key);
+            let other = match setting.kind {
+                Kind::Bool => if setting.default == "yes" { "no" } else { "yes" }.to_string(),
+                Kind::Choice(choices) => choices[choices.len() - 1].to_string(),
+                Kind::Number(low, _) => (low + 1).to_string(),
+                Kind::Text => "some/text".to_string(),
+            };
+            let mut settings = RepoSettings::default();
+            set(&mut settings, setting.key, &other).unwrap();
+            assert_eq!(get(&settings, setting.key), other, "{}", setting.key);
+            assert!(is_set(&settings, setting.key), "{}", setting.key);
+            // Nothing else moved.
+            for untouched in SETTINGS.iter().filter(|s| s.key != setting.key) {
+                assert_eq!(
+                    get(&settings, untouched.key),
+                    untouched.default,
+                    "{} after setting {}",
+                    untouched.key,
+                    setting.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn values_are_checked_and_numbers_kept_in_range() {
+        let mut settings = RepoSettings::default();
+        assert!(set(&mut settings, "pull_mode", "sometimes").is_err());
+        assert!(set(&mut settings, "confirm_quit", "maybe").is_err());
+        assert!(set(&mut settings, "watch_secs", "soon").is_err());
+        assert!(set(&mut settings, "no_such", "1").is_err());
+        set(&mut settings, "watch_secs", "900").unwrap();
+        assert_eq!(get(&settings, "watch_secs"), "60");
+        set(&mut settings, "debug.log_level", "warn").unwrap();
+        assert_eq!(get(&settings, "debug.log_level"), "WARN");
+        // Empty text: not set again.
+        set(&mut settings, "main_branch", "develop").unwrap();
+        set(&mut settings, "main_branch", "").unwrap();
+        assert_eq!(settings.main_branch, None);
+    }
+
+    /// The plain string forms of `debug` and `logs` are read too.
+    #[test]
+    fn short_forms_of_debug_and_logs_are_understood() {
+        let settings: RepoSettings =
+            json5::from_str(r#"{ debug: "warn", logs: "/tmp/x.log" }"#).unwrap();
+        assert_eq!(get(&settings, "debug.log_level"), "WARN");
+        assert_eq!(get(&settings, "debug.log_events"), "yes");
+        assert_eq!(get(&settings, "logs.path"), "/tmp/x.log");
+        assert!(is_set(&settings, "logs.path") && !is_set(&settings, "logs.enabled"));
+    }
+
+    #[test]
+    fn only_what_was_changed_is_merged() {
+        let base: RepoSettings = json5::from_str(r#"{ pull_mode: "merge", watch_secs: 5 }"#).unwrap();
+        let mut live = base.clone();
+        set(&mut live, "watch_secs", "9").unwrap();
+        // Somebody else changed pull_mode meanwhile; we changed watch_secs.
+        let mut file: RepoSettings = json5::from_str(r#"{ pull_mode: "rebase", watch_secs: 5 }"#).unwrap();
+        assert_eq!(merge_changed(&mut file, &live, &base), vec!["watch_secs"]);
+        assert_eq!(get(&file, "pull_mode"), "rebase");
+        assert_eq!(get(&file, "watch_secs"), "9");
+    }
+
+    /// The example file and `docs/SETTINGS.md` name every setting of the
+    /// list, and the example names none the list does not have.
+    #[test]
+    fn the_list_the_example_and_the_document_agree() {
+        let dir = std::env::temp_dir().join(format!("ghh-settings-list-{}", std::process::id()));
+        crate::settings::write_example_file(&dir);
+        let example = std::fs::read_to_string(dir.join("ghh-settings.example.json")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let parsed: Value = json5::from_str(&example).unwrap();
+        let entry = &parsed["repos"]["example-repo"];
+        fn leaves(value: &Value, path: String, out: &mut Vec<String>) {
+            match value.as_object() {
+                Some(object) => {
+                    for (key, value) in object {
+                        let path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                        leaves(value, path, out);
+                    }
+                }
+                None => out.push(path),
+            }
+        }
+        let mut in_example = Vec::new();
+        leaves(entry, String::new(), &mut in_example);
+        let identity = ["short_name", "path", "origin"];
+        for key in &in_example {
+            assert!(
+                identity.contains(&key.as_str()) || find(key).is_some(),
+                "{key} is in the example file and not in the settings list"
+            );
+        }
+        let document = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/SETTINGS.md"),
+        )
+        .unwrap();
+        for setting in SETTINGS {
+            // main_branch has no default to show: it is there as a comment.
+            assert!(
+                in_example.iter().any(|key| key == setting.key) || setting.key == "main_branch",
+                "{} is not in the example file",
+                setting.key
+            );
+            let top = setting.key.split('.').next().unwrap();
+            assert!(document.contains(&format!("`{top}")), "docs/SETTINGS.md does not name {top}");
+            // The example's value is the default.
+            if let Some(value) = at(entry, setting.key) {
+                let mut settings = RepoSettings::default();
+                let text = match value {
+                    Value::Bool(yes) => if *yes { "yes" } else { "no" }.to_string(),
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                set(&mut settings, setting.key, &text).unwrap();
+                assert_eq!(text, setting.default, "example value of {}", setting.key);
+            }
+        }
+    }
+}

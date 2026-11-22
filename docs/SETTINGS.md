@@ -1,7 +1,12 @@
 # Settings
 
 ghh persists per-repo UI preferences (view mode, details pane,
-pane sizes) across sessions.
+pane sizes) and its behaviour settings across sessions.
+
+Every setting below can be read and changed inside ghh, in the Options
+view (`O` or `7`): see [README](../README.md#options-o). The files are
+for what the view does not write — `defaults` and `overrides` — and for
+editing by hand.
 
 ## Files
 
@@ -114,12 +119,13 @@ Every field is optional — files only state what they override.
 | `splits.diff_info_pct` | 15–85 | Commit-info height, % of diff column (rest = patch) |
 | `splits.details_height` | 3–20 | Details footer height in rows |
 | `splits.files_pct` | 15–85 | Width of the Files column, % of diff column (rest = patch). Default 30 |
-| `splits.staging`, `splits.stashes`, `splits.refs`, `splits.undo` | object | Sizes of the other views, each its own: `{ list_pct, top_pct, details_height }`. `list_pct` 15–85: list width, % of screen. `top_pct` 15–85: upper pane beside the list, % of that column (branches and tags: commits over changes). `details_height` 3–20: rows of the bottom pane. Defaults: `list_pct` 40 (`refs` 62), `top_pct` 40, `details_height` 8 (`undo` 10). A view uses the ones it has panes for. Written by ghh when a border is dragged; when writing one by hand give all three (a field left out gets 40 / 40 / 8). The four `splits.*` keys above are the commit list's, also in squash and move mode |
+| `splits.staging`, `splits.stashes`, `splits.refs`, `splits.undo`, `splits.options` | object | Sizes of the other views, each its own: `{ list_pct, top_pct, details_height }` (the Options view uses `list_pct` only, default 55). `list_pct` 15–85: list width, % of screen. `top_pct` 15–85: upper pane beside the list, % of that column (branches and tags: commits over changes). `details_height` 3–20: rows of the bottom pane. Defaults: `list_pct` 40 (`refs` 62), `top_pct` 40, `details_height` 8 (`undo` 10). A view uses the ones it has panes for. Written by ghh when a border is dragged; when writing one by hand give all three (a field left out gets 40 / 40 / 8). The four `splits.*` keys above are the commit list's, also in squash and move mode |
 | `pull_mode` | `"ask" \| "rebase" \| "merge"` | Pull (`F`) when your branch and the remote one both have new commits. `"ask"` (default): the question, one answer preselected by what your commits are. `"rebase"` / `"merge"`: that one is preselected, and done without a question when nothing speaks against it (a rebase still asks when it would rewrite a shared commit or flatten a merge). git's own `branch.<name>.rebase` and `pull.rebase`, when set, come before this setting |
 | `restore_session` | bool | Start where you left: view, selected commit, collapsed merges, merge view, search, sort and filter of the branches lists, an uncommitted commit message — kept per repository in `.git/ghh/session.json`. Default `true`. `false`: no session is read and none is written. `ghh --fresh` skips it for one start |
 | `session_conflict` | `"ask" \| "keep" \| "overwrite"` | Several ghh on one repository: another one saved its session since this one started. `"ask"` (default): asked on quit (keep the other is preselected). `"keep"`: the other's session stays, no question. `"overwrite"`: the last to quit wins, no question. An exit that cannot ask (`Ctrl+C`, a closed terminal) replaces another's session only with `"overwrite"`. A replaced session is kept as the previous one (`ghh --previous-session`) |
 | `confirm_quit` | bool | Ask `Quit ghh?` before `q` quits. Default `false`. `Ctrl+C` never asks |
-| `side_panes` | object | `v` in the views with panes beside their list, each on its own: `{ local, remote, tags, undo }`, `true` = shown (default), `false` = hidden. Written by ghh on quit; a key left out is `true`. The commit list's own is `show_details`. Below 100 columns the panes are not drawn whatever is set |
+| `side_panes` | object | `v` in the views with panes beside their list, each on its own: `{ local, remote, tags, undo, options }`, `true` = shown (default), `false` = hidden. Written by ghh on quit; a key left out is `true`. The commit list's own is `show_details`. Below 100 columns the panes are not drawn whatever is set |
+| `menu` | object | Which views the strip of the first line names: `{ options, undo }`, `true` = named (default), `false` = left out. A view left out keeps its keys (`O` / `7`, `u` / `0`), is stepped over by `←` / `→`, and is named while it is open. A key left out is `true` |
 | `watch_secs` | 0–60 | Seconds between background checks for changes made outside ghh (files, commits, branch switch) while the commit list is shown. `0` = never check (`r` still reloads). Default 2. A check that takes long stretches the wait to ten times its duration |
 | `main_branch` | branch name | Branch the branches screen (`B`) measures "merged" against: `"main"`, `"origin/develop"`. Default: what the remote calls its main branch (`origin/HEAD`), else `main`, else `master`. A name that does not exist is ignored |
 | `undo_journal` | `"disk" \| "session"` | Where the undo record of branch changes (`u`) is kept. `"disk"` (default): `.git/ghh/undo.json`, undo works after a restart. `"session"`: memory only, forgotten on quit |
@@ -165,9 +171,30 @@ Local `<repo>/.ghh-settings.json`:
 
 ## When settings are saved
 
-On every clean quit the current view, details-pane state and splits are
-written to the global file under `repos["<key>"]` (directory created if
-missing; entries for other repos are preserved).
+On every clean quit, and at once after a change in the Options view,
+the settings are written to the global file under `repos["<key>"]`
+(directory created if missing; entries for other repos are preserved).
+
+Only what was changed in this ghh is written over what the file says at
+that moment: the file is read again first, and a setting this ghh did
+not touch keeps the value the file has. Two ghh on one repository
+therefore do not put their old values back over each other's changes.
+
+## When settings are read again
+
+A running ghh compares modification time and size of the global file
+and of the local one every two seconds. When one changed — another ghh
+saved, or it was edited by hand — both are read and resolved again:
+
+| What changed in the file | What the running ghh does |
+|---|---|
+| a setting that works at once | uses the new value; the status line says `Settings reloaded: <keys>` |
+| a size, a pane switch, the view, the diff pane | the same, unless it was changed in this ghh too and not saved yet: that one stays, and is written on quit |
+| `restore_session`, `undo_journal`, `logs` | noted (the Options view shows the new value); used from the next start |
+| only another repository's entry | nothing, and nothing is said |
+| the file cannot be parsed | the values in use stay; the status line names the file and the error once; read again when it changes again |
+
+`r` in the Options view reads the files at once.
 
 The local `.ghh-settings.json` is also rewritten on quit **if it exists**.
 Create it the first time with:

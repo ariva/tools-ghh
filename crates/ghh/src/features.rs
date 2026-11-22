@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn anchors_are_github_anchors() {
-        assert_eq!(anchor("Views (`1` … `6`, `0`)"), "views-1--6-0");
+        assert_eq!(anchor("Views (`1` … `7`, `0`)"), "views-1--7-0");
         assert_eq!(anchor("Find the PR merge of any commit (`m`)"), "find-the-pr-merge-of-any-commit-m");
         assert_eq!(anchor("Both have new commits"), "both-have-new-commits");
     }

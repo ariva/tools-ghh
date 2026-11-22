@@ -83,6 +83,7 @@ impl App {
         self.maybe_poll_repo();
         self.maybe_poll_refs();
         self.maybe_poll_undo_changes();
+        self.maybe_reload_settings();
         self.maybe_finish_net_job();
         if let Some(rx) = self.initial_history_loader_rx.take() {
             match rx.try_recv() {

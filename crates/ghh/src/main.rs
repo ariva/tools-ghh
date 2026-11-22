@@ -5,6 +5,7 @@ mod faq;
 mod features;
 mod git;
 mod settings;
+mod settings_list;
 mod stats;
 mod tracer;
 mod ui;
@@ -416,6 +417,7 @@ fn run_tui(
     if keeps_session {
         app.begin_session(!fresh, previous_session);
     }
+    app.interactive = interactive;
     app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_app_init(app_init_started.elapsed());

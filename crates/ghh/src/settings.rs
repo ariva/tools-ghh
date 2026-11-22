@@ -5,6 +5,10 @@
 //! `defaults` ← global `repos[<key>]` ← local `.ghh-settings.json`.
 //! The repo key is the repository directory name.
 //!
+//! All of them can be changed in the Options view (`settings_list.rs` is
+//! the list it shows). A file somebody else changed is read again while
+//! the program runs (`Settings::changed_on_disk`).
+//!
 //! Loading and saving never fail the app: unreadable/corrupt files fall back
 //! to defaults, write errors are ignored — settings must never block exit.
 
@@ -33,6 +37,8 @@ pub struct Splits {
     /// Local branches, remote branches and tags: one screen, one size.
     pub refs: PaneSizes,
     pub undo: PaneSizes,
+    /// Options view: only the list width is used.
+    pub options: PaneSizes,
 }
 
 /// Sizes of one view other than the commit list. A view uses the ones it
@@ -86,6 +92,8 @@ impl Splits {
         refs: PaneSizes::new(62, 8),
         // The details list the steps of the undo: two rows more.
         undo: PaneSizes::new(40, 10),
+        // Label and value of a setting need the width.
+        options: PaneSizes::new(55, 8),
     };
 }
 
@@ -108,6 +116,7 @@ impl Splits {
             stashes: self.stashes.clamped(),
             refs: self.refs.clamped(),
             undo: self.undo.clamped(),
+            options: self.options.clamped(),
         }
     }
 }
@@ -123,6 +132,26 @@ pub struct SidePanes {
     pub tags: bool,
     /// Undo list: the changes an entry is about.
     pub undo: bool,
+    /// Options view: what the selected setting means.
+    pub options: bool,
+}
+
+/// Which views the strip of the first line names. A view left out of it
+/// keeps its keys (`O` / `7`, `u` / `0`) and is named while it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Menu {
+    pub options: bool,
+    pub undo: bool,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Self {
+            options: true,
+            undo: true,
+        }
+    }
 }
 
 impl SidePanes {
@@ -143,6 +172,7 @@ impl Default for SidePanes {
             remote: true,
             tags: true,
             undo: true,
+            options: true,
         }
     }
 }
@@ -259,6 +289,9 @@ pub struct RepoSettings {
     /// (default), "keep" (theirs stays) or "overwrite" (last exit wins).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_conflict: Option<String>,
+    /// Options and Undo in the strip of the first line. Default: both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Menu>,
 }
 
 impl RepoSettings {
@@ -288,6 +321,25 @@ impl RepoSettings {
         take!(confirm_quit);
         take!(session_conflict);
         take!(undo_keep);
+        take!(menu);
+    }
+
+    /// The same settings with `debug` and `logs` in their object form,
+    /// so each part of them has one place (`debug.log_level`).
+    pub fn normalized(mut self) -> Self {
+        if let Some(debug) = self.debug.take() {
+            self.debug = Some(DebugSetting::Full(match debug {
+                DebugSetting::Level(level) => DebugSettings {
+                    log_level: Some(level),
+                    log_events: None,
+                },
+                DebugSetting::Full(debug) => debug,
+            }));
+        }
+        if self.logs.is_some() {
+            self.logs = Some(LogsSetting::Full(self.logs_normalized()));
+        }
+        self
     }
 
     /// Debug screen minimum level, whichever form `debug:` was written in.
@@ -390,6 +442,56 @@ pub struct Settings {
     /// Also write the local `.ghh-settings.json` on save (the file already
     /// exists, or `--save-local-settings` was passed).
     pub save_local: bool,
+    /// The sections of the files as last read: where a value comes from.
+    pub layers: Layers,
+    /// What the files resolved to when last read or written. A setting
+    /// whose value in the running program differs was changed here.
+    pub on_file: RepoSettings,
+    /// Modification time and size of the two files when last read or
+    /// written: another value means somebody else wrote them.
+    stamps: [FileStamp; 2],
+}
+
+type FileStamp = Option<(std::time::SystemTime, u64)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The places a value can come from, later wins (see `resolve`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layers {
+    /// Global file, `defaults`.
+    pub defaults: RepoSettings,
+    /// Global file, `repos[<this repository>]`.
+    pub repo: RepoSettings,
+    /// `<repo>/.ghh-settings.json`.
+    pub local: RepoSettings,
+    /// Global file, `overrides`: what the app cannot change.
+    pub overrides: RepoSettings,
+}
+
+impl Layers {
+    fn of(global: &SettingsFile, repo_key: &str, local: Option<&RepoSettings>) -> Self {
+        Self {
+            defaults: global.defaults.clone(),
+            repo: global.repos.get(repo_key).cloned().unwrap_or_default(),
+            local: local.cloned().unwrap_or_default(),
+            overrides: global.overrides.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// A settings file: `None` when it is not there, an error naming the file
+/// when it is there and cannot be understood.
+fn read_checked<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(None);
+    };
+    json5::from_str(&text)
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Settings files are parsed as JSON5, so hand-edited files may use
@@ -461,29 +563,38 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     if entry.side_panes == Some(defaults.side_panes.unwrap_or_default()) {
         entry.side_panes = None;
     }
-    if entry.watch_secs == defaults.watch_secs {
+    // A value that is the built-in default while `defaults` says nothing
+    // is inherited too (the Options view puts a setting back that way).
+    fn same<T: PartialEq + Clone>(entry: &Option<T>, defaults: &Option<T>, built_in: T) -> bool {
+        entry.is_some()
+            && entry.clone().unwrap_or(built_in.clone()) == defaults.clone().unwrap_or(built_in)
+    }
+    if same(&entry.watch_secs, &defaults.watch_secs, 2) {
         entry.watch_secs = None;
     }
     if entry.main_branch == defaults.main_branch {
         entry.main_branch = None;
     }
-    if entry.undo_journal == defaults.undo_journal {
+    if same(&entry.undo_journal, &defaults.undo_journal, "disk".into()) {
         entry.undo_journal = None;
     }
-    if entry.pull_mode == defaults.pull_mode {
+    if same(&entry.pull_mode, &defaults.pull_mode, "ask".into()) {
         entry.pull_mode = None;
     }
-    if entry.restore_session == defaults.restore_session {
+    if same(&entry.restore_session, &defaults.restore_session, true) {
         entry.restore_session = None;
     }
-    if entry.confirm_quit == defaults.confirm_quit {
+    if same(&entry.confirm_quit, &defaults.confirm_quit, false) {
         entry.confirm_quit = None;
     }
-    if entry.session_conflict == defaults.session_conflict {
+    if same(&entry.session_conflict, &defaults.session_conflict, "ask".into()) {
         entry.session_conflict = None;
     }
-    if entry.undo_keep == defaults.undo_keep {
+    if same(&entry.undo_keep, &defaults.undo_keep, 20) {
         entry.undo_keep = None;
+    }
+    if entry.menu == Some(defaults.menu.unwrap_or_default()) {
+        entry.menu = None;
     }
     if debug_norm(entry.debug.as_ref()) == debug_norm(defaults.debug.as_ref()) {
         entry.debug = None;
@@ -835,12 +946,13 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
         stashes: { list_pct: 40, top_pct: 40, details_height: 8 },
         refs:    { list_pct: 62, top_pct: 40, details_height: 8 },   // branches and tags
         undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
+        options: { list_pct: 55 },   // the Options view: its list width only
       },
 
       // v in the views that have panes beside their list: shown (true) or
       // hidden (false), each view on its own; saved automatically. The
       // commit list's is `show_details` above. Default: all true.
-      side_panes: { local: true, remote: true, tags: true, undo: true },
+      side_panes: { local: true, remote: true, tags: true, undo: true, options: true },
 
       // Seconds between checks for changes made outside ghh (files edited,
       // commits, branch switch) while the commit list is shown. The check
@@ -887,6 +999,11 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // session unless this says "overwrite". A replaced session is kept:
       // `ghh --previous-session` starts from it.
       session_conflict: "ask",
+
+      // Which views the strip of the first line names. false: the view is
+      // left out of the strip; its keys still open it (O or 7: Options,
+      // u or 0: Undo), and it is named while it is open. Default: both true.
+      menu: { options: true, undo: true },
     },
   },
 }
@@ -1001,6 +1118,9 @@ impl Settings {
                 repo_key: "test".into(),
                 resolved: RepoSettings::default(),
                 save_local: false,
+                layers: Layers::default(),
+                on_file: RepoSettings::default(),
+                stamps: [None, None],
             };
         }
         let canonical = repo_path
@@ -1010,8 +1130,15 @@ impl Settings {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "repo".into());
-        let global_path = global_settings_path();
-        let local_path = canonical.join(".ghh-settings.json");
+        Self::load_from(
+            global_settings_path(),
+            canonical.join(".ghh-settings.json"),
+            repo_key,
+        )
+    }
+
+    /// The settings of repository `repo_key` from these two files.
+    pub(crate) fn load_from(global_path: PathBuf, local_path: PathBuf, repo_key: String) -> Self {
         let mut global: SettingsFile = read_json(&global_path).unwrap_or_default();
         // Seed once what's missing: the build stamp and the fully spelled-out
         // logs/debug defaults. Existing values are never touched, and with
@@ -1028,7 +1155,8 @@ impl Settings {
             global.overrides = Some(RepoSettings::default()); // visible, empty
             seed = true;
         }
-        if seed {
+        // Not for a path that is none (unit tests of the app).
+        if seed && global_path.parent().is_some() {
             write_global(&global_path, &global);
         }
         let save_local = local_path.exists();
@@ -1051,6 +1179,9 @@ impl Settings {
         );
         let resolved = resolve(&global, &repo_key, local.as_ref());
         Self {
+            stamps: [file_stamp(&global_path), file_stamp(&local_path)],
+            layers: Layers::of(&global, &repo_key, local.as_ref()),
+            on_file: resolved.clone(),
             global_path,
             local_path,
             repo_key,
@@ -1059,10 +1190,63 @@ impl Settings {
         }
     }
 
+    /// The global file and the local one of this repository.
+    pub fn paths(&self) -> (&Path, &Path) {
+        (&self.global_path, &self.local_path)
+    }
+
+    /// The two files as they are now; an error when one of them is there
+    /// and cannot be understood (saved half-way, a typing mistake).
+    fn read_files(&self) -> Result<(Layers, RepoSettings), String> {
+        let global: SettingsFile = read_checked(&self.global_path)?.unwrap_or_default();
+        let local: Option<RepoSettings> = read_checked(&self.local_path)?;
+        Ok((
+            Layers::of(&global, &self.repo_key, local.as_ref()),
+            resolve(&global, &self.repo_key, local.as_ref()),
+        ))
+    }
+
+    /// Did somebody else write a settings file since it was last read or
+    /// written here? `None`: no. Else the files are read again: `Ok` with
+    /// what they resolved to before, so the caller sees what is new in
+    /// `on_file`; `Err` when a file cannot be understood — what was read
+    /// before stays, and the error is not reported again until the file
+    /// changes once more.
+    pub fn changed_on_disk(&mut self) -> Option<Result<RepoSettings, String>> {
+        let stamps = [file_stamp(&self.global_path), file_stamp(&self.local_path)];
+        if stamps == self.stamps {
+            return None;
+        }
+        self.stamps = stamps;
+        Some(self.read_files().map(|(layers, on_file)| {
+            self.layers = layers;
+            std::mem::replace(&mut self.on_file, on_file)
+        }))
+    }
+
+    /// What the files resolve to right now, for a write that must not put
+    /// old values back; what was read last when they cannot be read.
+    pub fn fresh_on_file(&self) -> RepoSettings {
+        (self.read_files().map(|(_, on_file)| on_file)).unwrap_or_else(|_| self.on_file.clone())
+    }
+
+    /// After `save`: the files are ours as they are, not somebody's change.
+    pub fn note_written(&mut self) {
+        if let Ok((layers, on_file)) = self.read_files() {
+            self.layers = layers;
+            self.on_file = on_file;
+        }
+        self.stamps = [file_stamp(&self.global_path), file_stamp(&self.local_path)];
+    }
+
     /// Write `entry` to the global file's `repos[<key>]` (and the local
     /// override file when enabled). Re-reads the global file first so entries
     /// for other repos written meanwhile survive.
     pub fn save(&self, entry: RepoSettings) {
+        // Unit tests of the app have no settings file.
+        if self.global_path.as_os_str().is_empty() {
+            return;
+        }
         let original = std::fs::read_to_string(&self.global_path).ok();
         let mut global: SettingsFile = original
             .as_deref()

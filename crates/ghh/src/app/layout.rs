@@ -137,8 +137,11 @@ pub(crate) struct TitleLayout {
     /// Columns `[start, end)` of the program name, first on the line: a
     /// click on it opens the About popup.
     pub name: (u16, u16),
-    /// Text and columns `[start, end)` of each strip item, view 1 first.
+    /// Text and columns `[start, end)` of each strip item, in strip order.
     pub strip: Vec<(String, u16, u16)>,
+    /// The view each strip item goes to. Not `1..`: Options stands
+    /// before Undo, and a view the settings hide is left out.
+    pub views: Vec<usize>,
     /// Column of the `│` between strip and hints.
     pub divider: u16,
     /// `‹…`: hints before this page exist.
@@ -169,6 +172,7 @@ pub(crate) fn pager_marks() -> (&'static str, &'static str) {
 /// reaches the last one at any width.
 pub(crate) fn title_layout(
     current: usize,
+    views: &[usize],
     hints: &[String],
     width: u16,
     page: usize,
@@ -179,9 +183,10 @@ pub(crate) fn title_layout(
     // "│ ghh │ " comes first: the name between two dividers, then the views.
     let name = (2, 2 + len(APP_NAME));
     let mut column = name.1 + 3;
-    for (index, label) in crate::app::features::views::VIEWS.iter().enumerate() {
-        let key = crate::app::features::views::VIEW_KEYS[index];
-        let text = if compact && index + 1 != current {
+    for &view in views {
+        let label = crate::app::features::views::VIEWS[view - 1];
+        let key = crate::app::features::views::VIEW_KEYS[view - 1];
+        let text = if compact && view != current {
             format!("{key}")
         } else {
             format!("{key} {label}")
@@ -238,6 +243,7 @@ pub(crate) fn title_layout(
     TitleLayout {
         name,
         strip,
+        views: views.to_vec(),
         divider,
         prev,
         hints: shown,
@@ -261,6 +267,21 @@ pub(crate) fn undo_regions_in(area: Rect, splits: Splits, show_changes: bool) ->
         .min(area.height.saturating_sub(7))
         .max(3);
     list_side_details(area, sizes, show_changes && area.width >= SIDE_PANES_FROM)
+}
+
+/// Options view: the list; beside it, what the selected setting means
+/// (zero wide when hidden with `v`); under the list, five rows for the
+/// button that restores the defaults: an empty row above and under it.
+pub(crate) fn options_regions_in(area: Rect, splits: Splits, show_about: bool) -> (Rect, Rect, Rect) {
+    let mut sizes = splits.options;
+    // No pane across the screen under the two.
+    sizes.details_height = 0;
+    let (left, about, _) = list_side_details(area, sizes, show_about);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(3), Constraint::Length(5)])
+        .split(left);
+    (rows[0], about, rows[1])
 }
 
 /// Terminal width from which the Undo and the Refs views have room for
@@ -401,6 +422,11 @@ impl App {
     pub(crate) fn undo_regions(&self) -> Option<(Rect, Rect, Rect)> {
         let show = self.undo_view.as_ref().is_some_and(|view| !view.hide_changes);
         Some(undo_regions_in(Self::screen_area()?, self.splits, show))
+    }
+
+    pub(crate) fn options_regions(&self) -> Option<(Rect, Rect, Rect)> {
+        let show = self.options.as_ref().is_some_and(|view| !view.hide_about);
+        Some(options_regions_in(Self::screen_area()?, self.splits, show))
     }
 
     pub(crate) fn refs_regions(&self) -> Option<(Rect, Rect, Rect, Rect)> {

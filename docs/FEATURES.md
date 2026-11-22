@@ -24,7 +24,7 @@ Keys: `v`, `Tab`
 
 <p><img src="assets/features/commit-list-diff.png" alt="Diff pane: commit info, changed files column and the patch" width="860"></p>
 
-→ [Views](../README.md#views-1--6-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff)
+→ [Views](../README.md#views-1--7-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff)
 
 ## Finding your way
 
@@ -270,6 +270,18 @@ Keys: `U`, `u` or `0`
 
 ## Comfort
 
+### Every setting, changed inside ghh
+
+Keys: `O` or `7`, `Space`, `+` `-`, `d`, `/`
+
+The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.
+
+<p><img src="assets/features/options.png" alt="Options: the settings in groups, and what the selected one means" width="860"></p>
+
+<p><img src="assets/features/options-changed.png" alt="A changed value stands out; Undo is no longer named in the first line" width="860"></p>
+
+<p><img src="assets/features/options-restore.png" alt="Restore default settings asks first and lists what will change" width="860"></p>
+
 ### Every screen lists its own keys
 
 Keys: `h` or `?`
@@ -292,4 +304,4 @@ Keys: `ghh features`, `ghh faq`
 
 <p><img src="assets/features/cli-faq.png" alt="ghh faq stash" width="860"></p>
 
-→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Settings](SETTINGS.md)
+→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Settings](SETTINGS.md)

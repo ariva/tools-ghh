@@ -10,14 +10,18 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Label of each view, in strip order: `VIEWS[0]` is view 1, key `1`. The
 /// last one, Undo, is view 7 inside and key `0` on the keyboard.
-pub const VIEWS: [&str; 7] = [
-    "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo",
+pub const VIEWS: [&str; 8] = [
+    "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo", "Options",
 ];
 
-/// Keys of the views, in strip order.
-pub const VIEW_KEYS: [char; 7] = ['1', '2', '3', '4', '5', '6', '0'];
+/// Key of each view, by its number.
+pub const VIEW_KEYS: [char; 8] = ['1', '2', '3', '4', '5', '6', '0', '7'];
 
-/// The view (1-7) a digit key goes to.
+/// The views in the order of the strip: by their keys, `0` last. Options
+/// came after Undo and is view 8 inside; its key puts it before.
+pub const STRIP_ORDER: [usize; 8] = [1, 2, 3, 4, 5, 6, 8, 7];
+
+/// The view (1-8) a digit key goes to.
 pub fn view_of_key(key: char) -> Option<usize> {
     VIEW_KEYS.iter().position(|k| *k == key).map(|i| i + 1)
 }
@@ -33,7 +37,9 @@ impl App {
     /// The view the screen is drawn for (1-7), also while a popup of that
     /// view is open on top of it.
     pub fn base_view(&self) -> usize {
-        if self.staging.is_some() {
+        if self.options.is_some() {
+            8
+        } else if self.staging.is_some() {
             5
         } else if self.stash.is_some() {
             6
@@ -128,6 +134,20 @@ impl App {
             ]
             .map(String::from)
             .to_vec(),
+            8 => [
+                "h/?: help",
+                "Space/Enter: change",
+                "+/-: next / previous value",
+                "d: default",
+                "R: all defaults",
+                "Tab: list / button",
+                "/: filter",
+                "v: about",
+                "r: read files again",
+                "Esc: back",
+            ]
+            .map(String::from)
+            .to_vec(),
             7 => [
                 "h/?: help",
                 "Enter: undo the selected change",
@@ -161,7 +181,28 @@ impl App {
     /// The first screen row for a terminal `width` columns wide.
     pub(crate) fn title_layout(&self, width: u16) -> crate::app::layout::TitleLayout {
         let view = self.base_view();
-        crate::app::layout::title_layout(view, &self.view_hints(view), width, self.hints_page)
+        crate::app::layout::title_layout(
+            view,
+            &self.strip_views(),
+            &self.view_hints(view),
+            width,
+            self.hints_page,
+        )
+    }
+
+    /// The views the strip names, in its order. Options and Undo can be
+    /// left out by the settings (`menu`); the one that is open is always
+    /// named, else nothing on screen would say where one is.
+    pub(crate) fn strip_views(&self) -> Vec<usize> {
+        let menu = self.settings.resolved.menu.unwrap_or_default();
+        let open = self.base_view();
+        (STRIP_ORDER.into_iter())
+            .filter(|view| match view {
+                7 => menu.undo || open == 7,
+                8 => menu.options || open == 8,
+                _ => true,
+            })
+            .collect()
     }
 
     /// `>` / `<`, or a click on `…›` / `‹…`: the next or previous page of
@@ -198,7 +239,7 @@ impl App {
             .iter()
             .position(|(_, start, end)| (*start..*end).contains(&column))
         {
-            TitleHit::View(index + 1)
+            TitleHit::View(layout.views[index])
         } else {
             return false;
         };
@@ -223,6 +264,7 @@ impl App {
             Mode::Staging => Some(5),
             Mode::Stash => Some(6),
             Mode::UndoList => Some(7),
+            Mode::Options => Some(8),
             _ => None,
         }
     }
@@ -241,7 +283,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char(digit) if view_of_key(digit).is_some() => self.switch_view(digit),
-            KeyCode::Char(letter @ ('B' | 'T' | 's' | 'S' | 'u')) => {
+            KeyCode::Char(letter @ ('B' | 'T' | 's' | 'S' | 'u' | 'O')) => {
                 self.switch_view_by_letter(letter)
             }
             KeyCode::Right => self.step_view(true),
@@ -258,7 +300,8 @@ impl App {
     }
 
     /// The letter shortcuts of the views, the same from every one of them:
-    /// `B` local branches, `T` tags, `s` staging, `S` stashes, `u` undo.
+    /// `B` local branches, `T` tags, `s` staging, `S` stashes, `u` undo,
+    /// `O` options.
     pub(crate) fn switch_view_by_letter(&mut self, letter: char) {
         let (target, name) = match letter {
             'B' => (2, "commit_list.action.enter_refs"),
@@ -266,6 +309,7 @@ impl App {
             's' => (5, "commit_list.action.enter_staging"),
             'S' => (6, "commit_list.action.enter_stash"),
             'u' => (7, "commit_list.action.enter_undo"),
+            'O' => (8, "commit_list.action.enter_options"),
             _ => return,
         };
         if matches!(self.mode(), Mode::Normal) {
@@ -279,13 +323,13 @@ impl App {
         let Some(current) = self.current_view() else {
             return;
         };
-        let count = VIEWS.len();
-        let target = if forward {
-            current % count + 1
-        } else {
-            (current + count - 2) % count + 1
+        // The strip as it is drawn: a view left out of it is stepped over.
+        let strip = self.strip_views();
+        let Some(at) = strip.iter().position(|view| *view == current) else {
+            return;
         };
-        self.switch_view_to(target);
+        let step = if forward { 1 } else { strip.len() - 1 };
+        self.switch_view_to(strip[(at + step) % strip.len()]);
     }
 
     /// A digit key in one of the views. Callers hand it over only where a
@@ -353,6 +397,10 @@ impl App {
                 self.undo_view = None;
                 self.nav.pop();
             }
+            Mode::Options => {
+                self.options = None;
+                self.nav.pop();
+            }
             _ => {}
         }
         self.status_message = None;
@@ -361,6 +409,7 @@ impl App {
             (5, _) => self.enter_staging(),
             (6, _) => self.enter_stash(),
             (7, _) => self.enter_undo_view(),
+            (8, _) => self.enter_options(),
             _ => {} // 1: the commit list is what is left
         }
     }
@@ -376,19 +425,55 @@ mod tests {
         app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
-    /// The Undo view is on `0`; `7`, its old key, does nothing.
+    /// The Undo view is on `0` and last in the strip; `7` is Options,
+    /// which stands before it.
     #[test]
-    fn zero_is_the_undo_view_and_seven_is_no_key() {
+    fn zero_is_the_undo_view_and_seven_the_options() {
         let (mut app, dir) = app("views-zero");
         for from in ['1', '2', '5', '6'] {
             press(&mut app, from);
             press(&mut app, '7');
-            assert_eq!(app.current_view(), view_of_key(from), "7 in view {from}");
+            assert_eq!(app.current_view(), Some(8), "7 in view {from}");
             press(&mut app, '0');
             assert_eq!(app.current_view(), Some(7), "0 in view {from}");
         }
         let wide = app.title_layout(200);
         assert_eq!(wide.strip.last().map(|(label, ..)| label.as_str()), Some("0 Undo"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `menu.options` / `menu.undo` off: the view is not in the strip and
+    /// the arrows step over it; its keys open it, and then it is named.
+    #[test]
+    fn views_left_out_of_the_strip_keep_their_keys() {
+        let (mut app, dir) = app("views-menu");
+        app.settings.resolved.menu = Some(crate::settings::Menu {
+            options: false,
+            undo: false,
+        });
+        let labels = |app: &App| -> Vec<String> {
+            (app.title_layout(200).strip.into_iter())
+                .map(|(label, ..)| label)
+                .collect()
+        };
+        assert_eq!(labels(&app), ["1 List", "2 Local", "3 Remote", "4 Tags", "5 Staging", "6 Stashes"]);
+        press(&mut app, '6');
+        app.process_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.current_view(), Some(1), "right from the last one named");
+        app.process_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(app.current_view(), Some(6));
+        for (key, view, label) in [('O', 8, "7 Options"), ('7', 8, "7 Options"), ('u', 7, "0 Undo"), ('0', 7, "0 Undo")] {
+            press(&mut app, '1');
+            press(&mut app, key);
+            assert_eq!(app.current_view(), Some(view), "{key}");
+            assert_eq!(labels(&app).last().map(String::as_str), Some(label), "named while open");
+            // A click on the last item named is a click on this view.
+            let layout = app.title_layout(200);
+            assert_eq!(layout.views.last(), Some(&view));
+            // The arrows leave it for its neighbours in the strip.
+            app.process_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+            assert_eq!(app.current_view(), Some(1), "right from {label}");
+        }
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -443,19 +528,22 @@ mod tests {
         app.initial_history_loader_rx = None;
         app.history_loading = false;
         let mut seen = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..9 {
             seen.push(app.current_view().unwrap());
             arrow(&mut app, KeyCode::Right);
         }
+        // Options (view 8 inside) stands before Undo (7), as in the strip.
         assert_eq!(
             seen,
-            [1, 2, 3, 4, 5, 6, 7, 1],
+            [1, 2, 3, 4, 5, 6, 8, 7, 1],
             "right, wrapping to the list"
         );
         arrow(&mut app, KeyCode::Left);
         assert_eq!(app.current_view(), Some(1));
         arrow(&mut app, KeyCode::Left);
         assert_eq!(app.current_view(), Some(7), "left from the list wraps");
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(8), "Options stands before Undo");
         arrow(&mut app, KeyCode::Left);
         assert_eq!(app.current_view(), Some(6));
         arrow(&mut app, KeyCode::Left);
@@ -584,7 +672,7 @@ mod tests {
             .iter()
             .map(|(label, ..)| label.as_str())
             .collect();
-        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "0"]);
+        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "7", "0"]);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -618,12 +706,13 @@ mod tests {
     fn clicking_the_title_switches_views_and_pages_hints() {
         let (mut app, dir) = app("views-click");
         for width in [240u16, 80] {
-            for view in [3, 6, 2, 7, 5, 4, 1] {
-                let start = app.title_layout(width).strip[view - 1].1;
+            for view in [3, 6, 2, 7, 8, 5, 4, 1] {
+                let item = STRIP_ORDER.iter().position(|v| *v == view).unwrap();
+                let start = app.title_layout(width).strip[item].1;
                 assert!(app.click_title(start, width));
                 assert_eq!(app.base_view(), view, "first column, width {width}");
                 // Now it is the current view: its item may be wider.
-                let end = app.title_layout(width).strip[view - 1].2;
+                let end = app.title_layout(width).strip[item].2;
                 assert!(app.click_title(end - 1, width));
                 assert_eq!(app.base_view(), view, "last column, width {width}");
             }
@@ -683,7 +772,8 @@ mod tests {
         let (mut app, dir) = app("views-minus");
         let branch = |dir: &std::path::Path| crate::git::current_branch(dir);
         let mut expected = ["topic", "main"].into_iter().cycle();
-        for view in VIEW_KEYS {
+        // Not Options: `-` is the previous value of a setting there.
+        for view in VIEW_KEYS.into_iter().filter(|key| *key != '7') {
             press(&mut app, '1');
             press(&mut app, view);
             press(&mut app, '-');
@@ -946,6 +1036,7 @@ mod tests {
                 remote: true,
                 tags: false,
                 undo: false,
+                options: true,
             }
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());

@@ -87,7 +87,7 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
     );
     put(&mut spans, layout.name.1 + 1, "\u{2502}".into(), quiet);
     for (index, (text, start, _)) in layout.strip.iter().enumerate() {
-        let style = if index + 1 == current {
+        let style = if layout.views.get(index) == Some(&current) {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)

@@ -196,7 +196,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
 
     // The Refs screen stays behind its popups (choice, confirm, help): its
     // state exists exactly while the screen is open.
-    if app.undo_view.is_some() {
+    if app.options.is_some() {
+        super::screens::render_options(frame, app);
+    } else if app.undo_view.is_some() {
         super::screens::render_undo(frame, app);
     } else if app.refs.is_some() {
         super::screens::render_refs(frame, app);

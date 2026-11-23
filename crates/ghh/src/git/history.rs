@@ -1034,7 +1034,14 @@ pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
         output = format!("(no diff for commit {hash})");
     }
 
-    Ok(output)
+    Ok(super::binary::describe_binaries(
+        repo_path,
+        output,
+        &super::binary::BinarySides::Revs {
+            before: None,
+            after: hash.to_string(),
+        },
+    ))
 }
 
 pub fn get_commit_patch(repo_path: &Path, hash: &str) -> Result<String> {

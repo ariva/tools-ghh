@@ -5,8 +5,11 @@
 #                            named): each starts ghh on a fresh
 #                            repository; its `Screenshot` lines become
 #                            /out/features/<name>.png
-#   record film scene…       one tape of the named scenes, in that order,
-#                            one ghh session: /out/demo.gif
+#   record film scene…       one tape of the named scenes: /out/demo.gif.
+#                            The scenes without `# setup:` lines first, in
+#                            the order given, in one ghh session; then
+#                            each scene that has setup lines: ghh is quit,
+#                            the lines run unseen, ghh starts again
 #
 # A scene (scenes/<id>.tape) is the body of a VHS tape: the keys to
 # press, `Sleep`s, `Screenshot name.png`. Lines `# setup: <command>` run
@@ -90,8 +93,35 @@ film)
         echo 'Type "ghh shop-api"'
         echo 'Enter'
         echo 'Sleep 2500ms'
+        # A scene with setup lines needs the repository changed before it
+        # (files to stage, …); changed from the start, every scene before
+        # it would show those changes too. So: the plain scenes first,
+        # then, for each of the others, ghh is left, its lines run where
+        # the film does not look, and ghh starts again (--fresh: on the
+        # commit list, not where the session was left).
+        plain=() prepared=()
         for scene in "$@"; do
+            if grep -q '^# setup: ' "$(scene_file "$scene")"; then prepared+=("$scene"); else plain+=("$scene"); fi
+        done
+        for scene in "${plain[@]}"; do
             echo "# --- $scene"
+            sed -e '/^Screenshot /d' "$(scene_file "$scene")"
+        done
+        for scene in "${prepared[@]}"; do
+            setup="/tmp/film-setup-$scene.sh"
+            sed -n 's/^# setup: //p' "$(scene_file "$scene")" > "$setup"
+            chmod a+r "$setup"
+            echo "# --- $scene (prepared)"
+            echo 'Type "q"'
+            echo 'Sleep 800ms'
+            echo 'Hide'
+            echo "Type \"(cd shop-api && PATH=$HERE:\$PATH bash -e $setup); clear\""
+            echo 'Enter'
+            echo 'Sleep 1500ms'
+            echo 'Show'
+            echo 'Type "ghh --fresh shop-api"'
+            echo 'Enter'
+            echo 'Sleep 2500ms'
             sed -e '/^# setup: /d' -e '/^Screenshot /d' "$(scene_file "$scene")"
         done
         echo 'Type "q"'

@@ -36,9 +36,36 @@ pub struct Setting {
 }
 
 /// The groups, in the order the view lists them.
-pub const GROUPS: [&str; 4] = ["Behaviour", "Looks", "Layout", "Diagnostics"];
+pub const GROUPS: [&str; 5] = ["Behaviour", "Force-push", "Looks", "Layout", "Diagnostics"];
 
 pub const SETTINGS: &[Setting] = &[
+    Setting {
+        key: "force_push.offer",
+        group: "Force-push",
+        label: "Offer a force-push when a push is refused",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "A push that git refuses because the remote branch has commits yours does not build on (after a fixup, a squash or a move of pushed commits): ask whether to force it. The question is a DANGER one, lists what the remote would lose, has Cancel preselected, and the push only goes through while the remote is still at the commit shown. no: the refusal is an error and the two settings below do nothing.",
+    },
+    Setting {
+        key: "force_push.main",
+        group: "Force-push",
+        label: "Allow it on the main branch",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: true,
+        text: "no: a refused push of the main branch is never offered a force-push; the error says so. yes: it is asked like any other branch, with a line saying it is the main branch.",
+    },
+    Setting {
+        key: "force_push.tags",
+        group: "Force-push",
+        label: "Allow it for tags",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: true,
+        text: "no: a tag that is on the remote at another commit is never force-pushed from ghh; the error says so. yes: asked, showing the commit the tag is at there and the one it would move to.",
+    },
     Setting {
         key: "pull_mode",
         group: "Behaviour",
@@ -47,6 +74,15 @@ pub const SETTINGS: &[Setting] = &[
         default: "ask",
         at_once: true,
         text: "Pull (F) when your branch and the remote one both have new commits. ask: the question, one answer preselected by what your commits are. rebase / merge: that one is preselected, and done without a question when nothing speaks against it. git's own branch.<name>.rebase and pull.rebase, when set, come before this.",
+    },
+    Setting {
+        key: "commit_mode",
+        group: "Behaviour",
+        label: "Enter in staging",
+        kind: Kind::Choice(&["new", "fixup"]),
+        default: "new",
+        at_once: true,
+        text: "new: Enter opens the message editor and makes a new commit. fixup: Enter puts the staged changes into the last commit instead, which keeps its message and gets a new hash (git commit --amend --no-edit); it asks first, as a DANGER question when that commit is already on the remote. With either, m does the fixup and c the new commit.",
     },
     Setting {
         key: "confirm_quit",

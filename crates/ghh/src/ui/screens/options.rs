@@ -268,6 +268,7 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
         Some(OptionRow::Group { name, count, .. }) => {
             let text = match *name {
                 "Behaviour" => "What ghh does: pull, quit, the session, the undo list, the check for changes made outside.",
+                "Force-push" => "When ghh asks whether to force a push that git refused. Each of these only decides whether the question is asked: nothing is forced without it.",
                 "Looks" => "What the commit list and the first line show.",
                 "Layout" => "Sizes of the panes of every view and whether the panes beside a list are shown. Set by dragging a border and by v in each view; here they can be read, set by number, and put back: d on this line resets them all.",
                 "Diagnostics" => "The debug screen (D) and the log file.",

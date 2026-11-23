@@ -125,6 +125,8 @@ impl App {
                 "h/?: help",
                 "Space: toggle",
                 "Enter: commit",
+                "m: into the last commit",
+                "c: new commit",
                 "a: stage all",
                 "A: unstage all",
                 "Tab: file list / diff",

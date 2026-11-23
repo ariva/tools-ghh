@@ -36,6 +36,8 @@ fn net_git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
         Ok(said)
+    } else if args.first() == Some(&"push") && said.contains("! [rejected]") {
+        Err(Error::PushRejected(last_lines(&said, 3)))
     } else {
         Err(Error::Cli(last_lines(&said, 3)))
     }
@@ -118,7 +120,8 @@ pub fn fetch_prune(repo_path: &Path) -> Result<String> {
     })
 }
 
-/// Push a local branch to `remote` as `remote_branch`; never forced.
+/// Push a local branch to `remote` as `remote_branch`; not forced
+/// (`force_push` is its own function, asked about first).
 /// `set_upstream`: make the local branch track it (first push).
 pub fn push_branch(
     repo_path: &Path,
@@ -142,12 +145,28 @@ pub fn fetch_remote(repo_path: &Path, remote: &str) -> Result<()> {
 }
 
 /// Push the branch only up to `hash`: `remote_branch` on the remote moves
-/// to that commit, the newer local commits stay local. Never forced: git
+/// to that commit, the newer local commits stay local. Not forced: git
 /// refuses when the remote branch is not under that commit.
 /// (`git push <remote> <hash>:refs/heads/<branch>`)
 pub fn push_commit(repo_path: &Path, remote: &str, hash: &str, remote_branch: &str) -> Result<()> {
     let refspec = format!("{hash}:refs/heads/{remote_branch}");
     net_git(repo_path, &["push", remote, &refspec]).map(|_| ())
+}
+
+/// Force `full_ref` on the remote to `source` (a commit, or a tag
+/// object), but only while the remote still holds `expect` there: the
+/// commit the user was shown. Somebody pushed in between: refused.
+/// (`git push --force-with-lease=<ref>:<expect> <remote> <source>:<ref>`)
+pub fn force_push(
+    repo_path: &Path,
+    remote: &str,
+    source: &str,
+    full_ref: &str,
+    expect: &str,
+) -> Result<()> {
+    let lease = format!("--force-with-lease={full_ref}:{expect}");
+    let refspec = format!("{source}:{full_ref}");
+    net_git(repo_path, &["push", &lease, remote, &refspec]).map(|_| ())
 }
 
 pub fn push_tag(repo_path: &Path, remote: &str, tag: &str) -> Result<()> {
@@ -244,6 +263,15 @@ mod tests {
         run(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
         let refused = push_branch(&dir, "origin", "topic", "topic", false).unwrap_err();
         assert!(!refused.to_string().is_empty());
+        assert!(matches!(refused, Error::PushRejected(_)), "{refused:?}");
+        // Forced with a lease on what the remote holds: it goes through;
+        // with a lease on something else: refused, nothing moved.
+        let theirs = on_origin("refs/heads/topic").unwrap();
+        let ours = ref_hash(&dir, "refs/heads/topic").unwrap();
+        assert!(force_push(&dir, "origin", &ours, "refs/heads/topic", &ours).is_err());
+        assert_eq!(on_origin("refs/heads/topic").as_deref(), Some(theirs.as_str()));
+        force_push(&dir, "origin", &ours, "refs/heads/topic", &theirs).unwrap();
+        assert_eq!(on_origin("refs/heads/topic").as_deref(), Some(ours.as_str()));
         run(&dir, &["checkout", "-q", "main"]);
 
         // Tags.

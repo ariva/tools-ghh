@@ -85,6 +85,20 @@ pub enum RefOp {
         id: String,
     },
     Push(crate::app::features::remote_actions::PushWhat),
+    /// Force `full_ref` on `remote` from `expect` to `source` (DANGER);
+    /// `label` is "feature/x" / "tag v1" for the messages.
+    ForcePush {
+        remote: String,
+        full_ref: String,
+        source: String,
+        expect: String,
+        label: String,
+    },
+    /// Put the staged changes into the last commit, which was `expect`
+    /// when the question was asked.
+    Fixup {
+        expect: String,
+    },
     /// Delete `full_ref` on `remote`; `object` is what it holds, kept for
     /// the undo; `label` is "branch x" / "tag v1" for the messages.
     DeleteOnRemote {
@@ -853,6 +867,14 @@ impl App {
             RefOp::Undo { id } => self.execute_undo(&id),
             RefOp::Forget { id } => self.forget_undo_entry(&id),
             RefOp::Push(what) => self.execute_push(what),
+            RefOp::ForcePush {
+                remote,
+                full_ref,
+                source,
+                expect,
+                label,
+            } => self.execute_force_push(remote, full_ref, source, expect, label),
+            RefOp::Fixup { expect } => self.execute_fixup(expect),
             RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
             RefOp::DeleteOnRemote {

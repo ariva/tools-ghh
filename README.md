@@ -219,6 +219,58 @@ the diff:
 - One rule for the keys in every view with more than one pane: `j`/`k`,
   `PgUp`/`PgDn`, `p`/`P`, `g`/`G`, `Home`/`End` act on the pane that has
   the focus; `Tab` moves the focus. (In stashes `p` is pop.)
+- A binary file in a diff (commit, staging, row 0, stash, the changes of
+  a branch or an undo entry) is named with its size and date, before and
+  after, instead of git's bare "Binary files differ":
+
+  ```text
+  Binary file docs/logo.png
+    before  48.2 KB    2026-03-01 14:20   (commit a1b2c3d)
+    after   51.7 KB    2026-03-03 01:27   (commit 3f2a91c)
+  ```
+
+  An added file has only `after`, a deleted one only `before`. git keeps
+  no time of a file: for a committed version the date is the commit's;
+  for a staged or changed file it is the file's time on disk
+  (`(staged)`, `(on disk)`, `(on disk, untracked)`).
+
+## Force-push after a refused push
+
+A push that git refuses because the remote branch has commits yours does
+not build on — after a fixup (`m` in staging), a squash, an edit or a
+move of commits that were already pushed — is not just an error: ghh
+looks at the remote and asks.
+
+```text
+┌ Confirm ──────────────────────────────────────────────┐
+│  DANGER                                               │
+│  origin/feature/coupons has 1 commit                  │
+│  your branch does not build on.                       │
+│  A force-push removes it from the remote:             │
+│    3f2a91c Add coupon codes to checkout (Ines Duarte) │
+│  Your 1 commit takes their place.                     │
+│  Who pulled them has to repair their branch.          │
+│  To keep them instead: No, then F (pull).             │
+│  U can put the old one back.                          │
+│    Yes     No                                         │
+└───────────────────────────────────────────────────────┘
+```
+
+- No is preselected; `-y` does not answer it.
+- Yes pushes with a lease on the commit the question showed
+  (`git push --force-with-lease=<ref>:<that commit>`): when somebody
+  pushed again in between, nothing is pushed.
+- `U` (or the undo list) forces the old commit back, as long as the
+  remote is still where the force-push left it — also a DANGER question.
+- Only this kind of refusal is offered a force. A refusal by the server
+  (a protected branch), no network, no permission: the error, as before.
+- Three settings, group Force-push in the Options view (`O`):
+
+| Setting | Default | |
+|---|---|---|
+| Offer a force-push when a push is refused (`force_push.offer`) | yes | no: the refusal is an error, nothing is asked |
+| Allow it on the main branch (`force_push.main`) | no | the main branch is not force-pushed from ghh unless this says yes; the refusal names the setting |
+| Allow it for tags (`force_push.tags`) | no | a tag that is on the remote at another commit is not moved unless this says yes |
 
 ## Uncommitted changes (row 0)
 
@@ -238,6 +290,17 @@ numbered 0, above the newest commit:
   changes), their changes beside it — staged first, then unstaged, then untracked files as
   additions. An untracked file over 1 MB or a binary one is named, not shown.
 - `Enter` on the row opens staging, same as `s`.
+- In staging: `Enter` (or `c`) writes a message and makes a new commit;
+  `m` puts the staged changes **into the last commit** instead — no
+  message, that commit keeps its own and gets a new hash (what a commit
+  followed by a fixup in `git rebase -i HEAD~2` gives;
+  `git commit --amend --no-edit`). It asks first and names the commit;
+  when that commit is already on the remote the question is a DANGER
+  one with No preselected, since pushing it then needs a
+  [force-push](#force-push-after-a-refused-push). Not into a merge
+  commit. `U` undoes it: the commit as it was, the changes staged again.
+  The setting `commit_mode: "fixup"` ("Enter in staging" in the Options
+  view) makes `Enter` do what `m` does; `c` still makes a new commit.
 - It is not a commit: edit, squash, move, `m` and `M` do nothing on it, and
   search does not match it.
 - Shown in the top-level list only, not inside a drill view or a filtered list.
@@ -367,10 +430,9 @@ Changing branches:
   `F` continues — or aborts back to exactly before. `U` undoes a pull.
 - Push only part of your work: in the commit list `w` on a commit pushes
   the current branch up to that commit; the newer ones stay local
-  (`git push origin <commit>:refs/heads/<branch>`). It asks first and is
-  never forced.
+  (`git push origin <commit>:refs/heads/<branch>`). It asks first.
 - The remote: `f` fetches (with prune; `f` works in every view), `w` pushes the branch or tag
-  (asks; never forced), `X` deletes it on the remote (DANGER). They run in
+  (asks), `X` deletes it on the remote (DANGER). They run in
   the background; the status line names the one running. Every flow, popup
   and rule:
   [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md).

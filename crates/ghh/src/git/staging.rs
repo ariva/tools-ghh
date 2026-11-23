@@ -244,6 +244,62 @@ pub fn unstage_all(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The commit HEAD is at, as the fixup question shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastCommit {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    /// When it was written: "2026-03-03 01:27", as the commit list
+    /// shows dates. (Not git's "2 hours ago": for a commit dated after
+    /// this machine's clock that reads "in the future".)
+    pub date: String,
+    /// A merge commit has more than one.
+    pub parents: usize,
+    /// The author's email is `user.email` of this repository.
+    pub mine: bool,
+}
+
+/// `None`: no commit yet.
+pub fn last_commit(repo_path: &Path) -> Option<LastCommit> {
+    let out = cli(
+        repo_path,
+        &[
+            "log",
+            "-1",
+            "--date=format:%Y-%m-%d %H:%M",
+            "--format=%H%x1f%s%x1f%an%x1f%ad%x1f%P%x1f%ae",
+        ],
+    )
+    .ok()?;
+    let fields: Vec<&str> = out.trim_end().split('\u{1f}').collect();
+    let [hash, subject, author, date, parents, email] = fields[..] else {
+        return None;
+    };
+    let me = cli(repo_path, &["config", "user.email"]).unwrap_or_default();
+    Some(LastCommit {
+        hash: hash.to_string(),
+        subject: subject.to_string(),
+        author: author.to_string(),
+        date: date.to_string(),
+        parents: parents.split_whitespace().count(),
+        mine: me.trim() == email,
+    })
+}
+
+/// Put what is staged into the commit HEAD is at: its message, author
+/// and author date stay, its hash is new. What a commit followed by a
+/// fixup of it in `git rebase -i HEAD~2` gives, in one step that cannot
+/// stop half-way. Through the git CLI, so hooks and signing run.
+/// Returns the hash before and after.
+/// (`git commit --amend --no-edit`)
+pub fn amend_staged(repo_path: &Path) -> Result<(String, String)> {
+    let head = |repo: &Path| cli(repo, &["rev-parse", "HEAD"]).map(|out| out.trim().to_string());
+    let before = head(repo_path)?;
+    cli(repo_path, &["commit", "--quiet", "--amend", "--no-edit"])?;
+    Ok((before, head(repo_path)?))
+}
+
 pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
     let mut index = repo.index()?;
@@ -276,7 +332,9 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
         let workdir = repo.workdir().ok_or(Error::NoWorkdir)?;
         let full_path = workdir.join(&file.path);
         return match std::fs::read_to_string(&full_path) {
-            Ok(content) => {
+            // git's own test for "binary": a NUL byte (such a file can
+            // still be valid UTF-8).
+            Ok(content) if !content.contains('\0') => {
                 let mut out = format!("+++ new file: {}\n", file.path);
                 for line in content.lines() {
                     out.push('+');
@@ -285,7 +343,7 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
                 }
                 Ok(out)
             }
-            Err(_) => Ok(format!("(binary or unreadable: {})", file.path)),
+            _ => Ok(super::binary::untracked_binary(repo_path, &file.path)),
         };
     }
 
@@ -309,7 +367,11 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
         output = format!("(no diff for {})", file.path);
     }
 
-    Ok(output)
+    let sides = match file.stage_state {
+        StageState::Staged => super::binary::BinarySides::Staged,
+        _ => super::binary::BinarySides::Unstaged,
+    };
+    Ok(super::binary::describe_binaries(repo_path, output, &sides))
 }
 
 /// A libgit2 diff as patch text, one line per line (`diff --git` headers
@@ -376,9 +438,12 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
         }
     };
 
-    section(&mut lines, "Staged", &diff(true)?);
+    use super::binary::{BinarySides, describe_binaries};
+    let staged = describe_binaries(repo_path, diff(true)?, &BinarySides::Staged);
+    section(&mut lines, "Staged", &staged);
     let unstaged_from = lines.len();
-    section(&mut lines, "Unstaged", &diff(false)?);
+    let unstaged = describe_binaries(repo_path, diff(false)?, &BinarySides::Unstaged);
+    section(&mut lines, "Unstaged", &unstaged);
     let untracked_from = lines.len();
 
     let workdir = repo.workdir().ok_or(Error::NoWorkdir)?;
@@ -399,14 +464,17 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
             untracked.push_str("(not shown: patch is already very long)\n");
         } else {
             match std::fs::read_to_string(&full_path) {
-                Ok(content) => {
+                Ok(content) if !content.contains('\0') => {
                     for line in content.lines() {
                         untracked.push('+');
                         untracked.push_str(line);
                         untracked.push('\n');
                     }
                 }
-                Err(_) => untracked.push_str("(binary or unreadable)\n"),
+                _ => {
+                    untracked.push_str(&super::binary::untracked_binary(repo_path, &file.path));
+                    untracked.push('\n');
+                }
             }
         }
     }
@@ -422,6 +490,49 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The staged changes go into the last commit: message and author
+    /// stay, the hash is new, nothing else is touched. A hook that
+    /// refuses leaves everything as it was.
+    #[test]
+    fn amend_puts_the_index_into_the_last_commit() {
+        use crate::git::refs::testing::{commit, repo, run};
+        let dir = repo("amend");
+        commit(&dir, "n.txt", "the last one");
+        let was = last_commit(&dir).unwrap();
+        assert_eq!((was.subject.as_str(), was.author.as_str(), was.parents), ("the last one", "Tester", 1));
+        assert!(was.mine);
+        std::fs::write(dir.join("n.txt"), "forgotten\n").unwrap();
+        std::fs::write(dir.join("other.txt"), "not staged\n").unwrap();
+        run(&dir, &["add", "n.txt"]);
+
+        // A pre-commit hook that says no.
+        let hook = dir.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho 'not like this' >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let refused = amend_staged(&dir).unwrap_err().to_string();
+        assert!(refused.contains("not like this"), "{refused}");
+        assert_eq!(last_commit(&dir).unwrap().hash, was.hash);
+        assert!(has_staged_changes(&dir));
+        std::fs::remove_file(&hook).unwrap();
+
+        let (before, after) = amend_staged(&dir).unwrap();
+        let now = last_commit(&dir).unwrap();
+        assert_eq!(before, was.hash);
+        assert_eq!(after, now.hash);
+        assert_ne!(before, after);
+        assert_eq!((now.subject, now.author, now.parents), (was.subject, was.author, 1));
+        assert!(!has_staged_changes(&dir));
+        assert!(dir.join("other.txt").exists());
+        let shown = cli(&dir, &["show", "HEAD:n.txt"]).unwrap();
+        assert_eq!(shown, "forgotten\n");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     /// Files by kind and lines, for what is staged and for what is not.
     #[test]

@@ -19,6 +19,12 @@ pub enum Error {
     /// A `git` CLI call failed and git's own message is the whole story.
     #[error("{0}")]
     Cli(String),
+    /// A push git refused because the remote ref is not under what was
+    /// pushed (`! [rejected]`: non-fast-forward, fetch first, a tag that
+    /// already exists). The only refusal a force-push cures; a refusal by
+    /// the server (`! [remote rejected]`) is a plain `Cli`.
+    #[error("{0}")]
+    PushRejected(String),
     #[error("Cannot read rev-list output")]
     NoRevListOutput,
 

@@ -48,6 +48,14 @@ fn render_diff_lines(lines: &[String]) -> Vec<Line<'static>> {
                 Style::default().fg(Color::Red)
             } else if line.starts_with('@') {
                 Style::default().fg(Color::Cyan)
+            // A binary file: its name, the version before and the one
+            // after (`git::binary`), in the colours of a diff.
+            } else if line.starts_with("Binary file ") {
+                Style::default().fg(Color::Yellow)
+            } else if line.starts_with("  before  ") {
+                Style::default().fg(Color::Red)
+            } else if line.starts_with("  after   ") {
+                Style::default().fg(Color::Green)
             } else if line.starts_with("diff")
                 || line.starts_with("index")
                 || line.starts_with("+++")

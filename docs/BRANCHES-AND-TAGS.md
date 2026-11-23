@@ -563,8 +563,12 @@ a tag pushes the tag.
   origin/topic? 1 commit to push.`), or `First push: …`.
 - Nothing to push (in step, or only behind): said on the status line,
   nothing asked.
-- Never forced. A push the remote would refuse (the branch is behind, or
-  history was rewritten) fails with git's message and changes nothing.
+- Not forced. A push git refuses because the remote has commits the
+  branch does not build on (the branch is behind, or history was
+  rewritten) changes nothing; ghh then asks whether to force-push —
+  DANGER, No preselected, with a lease — where the settings allow it
+  (not for the main branch and for tags by default):
+  [README](../README.md#force-push-after-a-refused-push).
 - A push cannot be undone from ghh; the confirm says so.
 
 #### Push only up to a commit
@@ -578,7 +582,7 @@ ten local commits, the cursor on the fourth, four go and six stay local.
 │  Push feature to origin/feature up to 7c1d2aa?        │
 │  "search: tabs" (Ned Flanders)                        │
 │  4 commits go, 6 newer stay local.                    │
-│  Cannot be undone from ghh: nothing is ever forced.   │
+│  A push cannot be undone from ghh.                    │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -591,7 +595,8 @@ ten local commits, the cursor on the fourth, four go and six stay local.
   commit that is not on the current branch, a commit the remote already
   has, no remote.
 - The remote branch has commits that are not under the selected one: the
-  confirm says git will refuse, and it does — nothing changes.
+  confirm says git will refuse, and it does — nothing changes, and a
+  force-push is asked about where the settings allow it.
 - The same from a shell: `git push origin 7c1d2aa:refs/heads/feature`.
 
 ### Delete on the remote

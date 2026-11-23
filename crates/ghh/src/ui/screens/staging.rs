@@ -167,7 +167,8 @@ fn stats_spans(stats: &crate::git::CommitStats) -> Vec<Span<'static>> {
 }
 
 /// Under the panes, full width: what is staged (what the commit would
-/// hold), what is not, and the key that commits.
+/// hold), what is not, and the keys that commit: a new commit, or into
+/// the last one.
 fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
     let Some(staging) = app.staging.as_ref().filter(|s| !s.files.is_empty()) else {
         return;
@@ -200,7 +201,47 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
     }
     if staging.has_staged() {
         spans.push(divider());
-        spans.push(Span::styled("Enter: commit", bold(Color::Green)));
+        // What Enter does follows the setting (`commit_mode`); the other
+        // way to commit is named beside it.
+        let fixup = app.settings.resolved.commit_mode.as_deref() == Some("fixup");
+        // Whole when the row has the room, shorter when the counters
+        // leave less: the keys are never the part that is cut off.
+        let width_of = |spans: &[Span]| -> usize {
+            spans.iter().map(|span| span.content.chars().count()).sum()
+        };
+        let mut room = usize::from(rect.width).saturating_sub(width_of(&spans));
+        // The two keys are set apart like the counters are; 7 columns
+        // wide, 3 when the dividers gave up their margins.
+        let mut between = 7;
+        // Not even the short form: the dividers give up their margins.
+        if room < "Enter: commit".len() + between + "m: fixup".len() {
+            between = 3;
+            for span in spans.iter_mut().filter(|span| span.content.contains('\u{2502}')) {
+                span.content = " \u{2502} ".into();
+            }
+            room = usize::from(rect.width).saturating_sub(width_of(&spans));
+        }
+        let forms: [(&str, &str); 3] = match fixup {
+            true => [
+                ("Enter: into the last commit", "c: new commit"),
+                ("Enter: into last commit", "c: new commit"),
+                ("Enter: fixup", "c: new"),
+            ],
+            false => [
+                ("Enter: commit", "m: into the last commit"),
+                ("Enter: commit", "m: into last commit"),
+                ("Enter: commit", "m: fixup"),
+            ],
+        };
+        let (enter, other) = (forms.into_iter())
+            .find(|(enter, other)| enter.len() + between + other.len() <= room)
+            .unwrap_or(forms[2]);
+        spans.push(Span::styled(enter, bold(Color::Green)));
+        spans.push(match between {
+            3 => Span::styled(" \u{2502} ", Style::default().fg(crate::ui::helpers::MUTED)),
+            _ => divider(),
+        });
+        spans.push(Span::styled(other, bold(Color::Yellow)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), rect);
 }
@@ -309,7 +350,7 @@ mod tests {
             "+added line",
             "Staged: +0 ~1 -0 (1 file)   +12 -3 lines",
             "Not staged: +1 ~0 -0 (1 file)   +7 -0 lines",
-            "Enter: commit",
+            "Enter: commit \u{2502} m: fixup",
             "2 files",
         ] {
             assert!(all.contains(needle), "{needle:?} missing:\n{all}");

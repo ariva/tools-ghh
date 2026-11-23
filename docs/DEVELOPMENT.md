@@ -134,6 +134,9 @@ How it is put together:
   tape, with `Screenshot name.png` where a picture is taken. Lines
   `# setup: <command>` run in the repository before ghh starts. A scene
   starts on the commit list and, to be usable in the film, ends there.
+  In the film the scenes without setup lines play first, in one ghh
+  session; a scene with setup lines comes after them: ghh is quit, its
+  lines run where the film does not look, ghh starts again.
 - The image (`Dockerfile`) compiles ghh; `record` composes a tape per
   scene (pictures) or one of all the film's scenes; `make-repo` builds
   the made-up repository `shop-api` with its remote, afresh for every

@@ -136,6 +136,19 @@
             { file: "commit-confirm.png", alt: "The commit is confirmed before it is made" },
           ],
           scene: "staging",
+          in_demo: true,
+        },
+        {
+          id: "fixup",
+          title: "Put a forgotten change into the last commit",
+          keys: "`m` in staging",
+          text: "Stage what you forgot and press `m`: it goes into the last commit, which keeps its message and gets a new hash. No second commit, no rebase, no message to write. ghh asks first and names the commit; when that commit is already on the remote the question is a DANGER one with No preselected. `U` takes it back, with the changes staged again. A setting makes `Enter` do this; `c` then makes a normal commit.",
+          stills: [
+            { file: "fixup-confirm.png", alt: "m in staging: the question names the commit the staged changes go into" },
+            { file: "fixup-done.png", alt: "Still one commit, with a new hash; U takes it back" },
+          ],
+          scene: "fixup",
+          in_demo: true,
         },
         {
           id: "message-editor",
@@ -261,12 +274,20 @@
           id: "push",
           title: "Push a branch, or only part of it",
           keys: "`w`",
-          text: "In the branches view `w` pushes the selected branch or tag, and says how many commits go. In the commit list `w` pushes the current branch only up to the selected commit: the newer commits stay local. Nothing is ever forced.",
+          text: "In the branches view `w` pushes the selected branch or tag, and says how many commits go. In the commit list `w` pushes the current branch only up to the selected commit: the newer commits stay local. A plain push is never forced; a refused one asks.",
           stills: [
             { file: "push-up-to.png", alt: "Push up to a commit: how many commits go, how many stay" },
             { file: "push-branch.png", alt: "Push a branch" },
           ],
           scene: "push",
+        },
+        {
+          id: "force-push",
+          title: "A refused push asks about a force-push",
+          keys: "`w`",
+          text: "After a commit that was already pushed is rewritten, git refuses the push. ghh then looks at the remote and asks whether to force it: the commits the remote would lose are listed, No is preselected, and the push goes through only while the remote is still at the commit shown. `U` puts the old one back. The main branch and tags are left out unless the settings allow them.",
+          stills: [{ file: "force-push.png", alt: "The force-push question: DANGER, the commit the remote would lose, No preselected" }],
+          scene: "force-push",
         },
         {
           id: "remote-delete",

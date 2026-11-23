@@ -82,6 +82,20 @@ pub enum UndoAction {
         after: String,
         commits: usize,
     },
+    /// Staged changes were put into the last commit of `branch` (a
+    /// fixup): `before` is that commit as it was, `after` as it is.
+    Amended {
+        branch: String,
+        before: String,
+        after: String,
+    },
+    /// `full_ref` on `remote` was forced from `before` to `after`.
+    ForcePushed {
+        remote: String,
+        full_ref: String,
+        before: String,
+        after: String,
+    },
     /// A branch or tag deleted on a remote (`refs/heads/x`, `refs/tags/v`).
     RemoteDeleted {
         remote: String,
@@ -137,13 +151,19 @@ impl UndoAction {
             Self::RemoteDeleted {
                 remote, full_ref, ..
             } => format!("Deleted {} on {remote}", ref_words(full_ref)),
+            Self::Amended { branch, after, .. } => {
+                format!("Put staged changes into {} on {branch}", short(after))
+            }
+            Self::ForcePushed {
+                remote, full_ref, ..
+            } => format!("Force-pushed {} to {remote}", ref_words(full_ref)),
         }
     }
 
     /// The undo reaches the remote: it needs the network, runs in the
     /// background, and asks with a DANGER confirm.
     pub fn is_remote(&self) -> bool {
-        matches!(self, Self::RemoteDeleted { .. })
+        matches!(self, Self::RemoteDeleted { .. } | Self::ForcePushed { .. })
     }
 
     /// The files this entry is about, for the Changes pane: the changes
@@ -176,6 +196,10 @@ impl UndoAction {
             // What the commits that left the branch had changed.
             Self::ResetSoft { before, after, .. } => {
                 Some(ChangesOf::Between(after.clone(), before.clone()))
+            }
+            // What was put into the commit; what the remote had and has.
+            Self::Amended { before, after, .. } | Self::ForcePushed { before, after, .. } => {
+                Some(ChangesOf::Between(before.clone(), after.clone()))
             }
             Self::BranchRenamed { .. } | Self::UpstreamSet { .. } | Self::TagRenamed { .. } => None,
         }
@@ -215,6 +239,14 @@ impl UndoAction {
             Self::RemoteDeleted { remote, .. } => {
                 format!("Pushes it back to {remote} (needs the network).")
             }
+            Self::Amended { before, .. } => format!(
+                "The commit is {} again; the changes are staged.",
+                short(before)
+            ),
+            Self::ForcePushed { remote, before, .. } => format!(
+                "Forces {remote} back to {} (needs the network).",
+                short(before)
+            ),
         }
     }
 
@@ -311,6 +343,23 @@ impl UndoAction {
                 format!("move {branch} forward again to {}; files and index stay", short(before)),
                 format!("git reset --soft {}", short(before)),
             )],
+            Self::Amended { branch, before, .. } => vec![step(
+                format!("move {branch} to the commit as it was; the changes stay, staged"),
+                format!("git reset --soft {}", short(before)),
+            )],
+            Self::ForcePushed {
+                remote,
+                full_ref,
+                before,
+                after,
+            } => vec![step(
+                format!("force {} on {remote} back, if it is still where the push left it", ref_words(full_ref)),
+                format!(
+                    "git push --force-with-lease={full_ref}:{} {remote} {}:{full_ref}",
+                    short(after),
+                    short(before)
+                ),
+            )],
             Self::TagRenamed { old, new } => vec![
                 step(
                     format!("point tag {old} at what {new} holds"),
@@ -337,6 +386,9 @@ impl UndoAction {
             }
             Self::ResetSoft { .. } => {
                 Some("nothing of the commits; a stash made for the reset stays in the stash list")
+            }
+            Self::ForcePushed { .. } => {
+                Some("what others pushed after it: then the undo is refused, nothing is forced")
             }
             _ => None,
         }
@@ -402,6 +454,14 @@ impl UndoAction {
             Self::RemoteDeleted { remote, object, .. } => {
                 format!("Was at {} on {remote}", commit(object))
             }
+            Self::Amended { before, after, .. } => {
+                format!("Was {}, is {} now", commit(before), short(after))
+            }
+            Self::ForcePushed { remote, before, after, .. } => format!(
+                "{remote} had {}, has {} now",
+                commit(before),
+                short(after)
+            ),
         }
     }
 
@@ -411,7 +471,10 @@ impl UndoAction {
             Self::BranchDeleted { hash, .. } => Some(hash),
             // After a rebase the commits before it are on no branch; after
             // a reset the commits that left it are not either.
-            Self::Pulled { before, .. } | Self::ResetSoft { before, .. } => Some(before),
+            Self::Pulled { before, .. }
+            | Self::ResetSoft { before, .. }
+            | Self::Amended { before, .. }
+            | Self::ForcePushed { before, .. } => Some(before),
             Self::TagDeleted { object, .. } | Self::RemoteDeleted { object, .. } => Some(object),
             Self::Switched {
                 snapshot: Some(snapshot),
@@ -499,9 +562,11 @@ impl UndoAction {
             },
             // Whether the remote has it again is asked when the undo runs:
             // that needs the network, this check must not.
-            Self::RemoteDeleted { object, .. } => git::commit_summary(repo, object)
-                .is_none()
-                .then(|| format!("commit {} is no longer in this repository", short(object))),
+            Self::RemoteDeleted { object, .. } | Self::ForcePushed { before: object, .. } => {
+                git::commit_summary(repo, object)
+                    .is_none()
+                    .then(|| format!("commit {} is no longer in this repository", short(object)))
+            }
             Self::Pulled {
                 branch: name,
                 before,
@@ -513,6 +578,11 @@ impl UndoAction {
                 before,
                 after,
                 ..
+            }
+            | Self::Amended {
+                branch: name,
+                before,
+                after,
             } => {
                 if let Some(operation) = git::operation_in_progress(repo) {
                     Some(format!("a {operation} is in progress"))
@@ -521,7 +591,11 @@ impl UndoAction {
                 } else if branch(name).as_deref() != Some(after.as_str()) {
                     Some(format!(
                         "{name} has moved since the {}",
-                        if matches!(self, Self::Pulled { .. }) { "pull" } else { "reset" }
+                        match self {
+                            Self::Pulled { .. } => "pull",
+                            Self::Amended { .. } => "fixup",
+                            _ => "reset",
+                        }
                     ))
                 } else if git::ref_hash(repo, before).is_none() {
                     Some(format!("commit {} is no longer in the repository", short(before)))
@@ -625,6 +699,33 @@ impl UndoAction {
             Self::ResetSoft { branch, before, .. } => {
                 git::reset_soft(repo, before)?;
                 Ok(format!("{branch} is at {} again (before the reset).", short(before)))
+            }
+            Self::Amended { branch, before, .. } => {
+                git::reset_soft(repo, before)?;
+                Ok(format!(
+                    "{branch} is at {} again; the changes are staged (s).",
+                    short(before)
+                ))
+            }
+            Self::ForcePushed {
+                remote,
+                full_ref,
+                before,
+                after,
+            } => {
+                // The lease: only while the remote is where the push left it.
+                git::force_push(repo, remote, before, full_ref, after).map_err(|e| match e {
+                    git::Error::PushRejected(_) => git::Error::Cli(format!(
+                        "{} on {remote} changed since the force-push; nothing pushed",
+                        ref_words(full_ref)
+                    )),
+                    other => other,
+                })?;
+                Ok(format!(
+                    "{} on {remote} is at {} again.",
+                    ref_words(full_ref),
+                    short(before)
+                ))
             }
             Self::RemoteDeleted {
                 remote,

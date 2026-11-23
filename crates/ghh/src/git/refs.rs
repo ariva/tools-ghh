@@ -716,22 +716,37 @@ pub enum ChangesOf {
 /// The text of `what`, patch included; an error when an object it names
 /// is gone.
 pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
-    match what {
-        ChangesOf::Commit(rev) => git(
-            repo_path,
-            &[
-                "show",
-                "--stat",
-                "--patch",
-                "--date=format:%Y-%m-%d %H:%M",
-                "--format=commit %h  %an  %ad%n%s%n",
-                // A tag object is followed to its commit.
-                &format!("{rev}^{{commit}}"),
-            ],
+    use super::binary::{BinarySides, describe_binaries};
+    let (patch, sides) = match what {
+        ChangesOf::Commit(rev) => (
+            git(
+                repo_path,
+                &[
+                    "show",
+                    "--stat",
+                    "--patch",
+                    "--date=format:%Y-%m-%d %H:%M",
+                    "--format=commit %h  %an  %ad%n%s%n",
+                    // A tag object is followed to its commit.
+                    &format!("{rev}^{{commit}}"),
+                ],
+            )?,
+            BinarySides::Revs {
+                before: None,
+                after: format!("{rev}^{{commit}}"),
+            },
         ),
-        ChangesOf::Stash(hash) => super::stash_patch(repo_path, hash),
-        ChangesOf::Between(from, to) => git(repo_path, &["diff", "--stat", "--patch", from, to, "--"]),
-    }
+        // Described there already.
+        ChangesOf::Stash(hash) => return super::stash_patch(repo_path, hash),
+        ChangesOf::Between(from, to) => (
+            git(repo_path, &["diff", "--stat", "--patch", from, to, "--"])?,
+            BinarySides::Revs {
+                before: Some(from.clone()),
+                after: to.clone(),
+            },
+        ),
+    };
+    Ok(describe_binaries(repo_path, patch, &sides))
 }
 
 /// Hidden ref that keeps `hash` from garbage collection while an undo

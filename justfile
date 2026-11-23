@@ -68,7 +68,7 @@ features-doc:
     cargo run -q -p tool-ghh -- features --list-markdown > crates/ghh/docker/demo/docs/FEATURES-LIST.md.new
     mv crates/ghh/docker/demo/docs/FEATURES-LIST.md.new crates/ghh/docker/demo/docs/FEATURES-LIST.md
 
-# the demo film docs/assets/demo.gif: the scenes the features list marks `in_demo`, in its order, in one session
+# the demo film docs/assets/demo.gif: the scenes the features list marks `in_demo` — those without `# setup:` lines first, in its order, in one session; then each scene that needs the repository prepared, after a restart of ghh
 demo:
     docker build -f crates/ghh/docker/demo/Dockerfile -t ghh-demo .
     docker run --rm --hostname demo-box -v "$PWD/docs/assets:/out" ghh-demo film $(cargo run -q -p tool-ghh -- features --demo-scenes)

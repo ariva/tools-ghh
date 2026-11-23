@@ -136,6 +136,30 @@ pub struct SidePanes {
     pub options: bool,
 }
 
+/// Force-push after a push git refused because the remote has commits
+/// the local branch does not build on. All three only decide whether
+/// ghh ASKS: nothing is forced without the DANGER question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForcePush {
+    /// Ask at all. Off: the refusal is an error, as it always was.
+    pub offer: bool,
+    /// Ask for the main branch too.
+    pub main: bool,
+    /// Ask for a tag that is on the remote at another commit.
+    pub tags: bool,
+}
+
+impl Default for ForcePush {
+    fn default() -> Self {
+        Self {
+            offer: true,
+            main: false,
+            tags: false,
+        }
+    }
+}
+
 /// Which views the strip of the first line names. A view left out of it
 /// keeps its keys (`O` / `7`, `u` / `0`) and is named while it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +316,13 @@ pub struct RepoSettings {
     /// Options and Undo in the strip of the first line. Default: both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub menu: Option<Menu>,
+    /// What `Enter` does in staging: "new" (default: message, new commit)
+    /// or "fixup" (the staged changes go into the last commit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_mode: Option<String>,
+    /// When a refused push offers a force-push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub force_push: Option<ForcePush>,
 }
 
 impl RepoSettings {
@@ -322,6 +353,8 @@ impl RepoSettings {
         take!(session_conflict);
         take!(undo_keep);
         take!(menu);
+        take!(commit_mode);
+        take!(force_push);
     }
 
     /// The same settings with `debug` and `logs` in their object form,
@@ -595,6 +628,12 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if entry.menu == Some(defaults.menu.unwrap_or_default()) {
         entry.menu = None;
+    }
+    if same(&entry.commit_mode, &defaults.commit_mode, "new".into()) {
+        entry.commit_mode = None;
+    }
+    if entry.force_push == Some(defaults.force_push.unwrap_or_default()) {
+        entry.force_push = None;
     }
     if debug_norm(entry.debug.as_ref()) == debug_norm(defaults.debug.as_ref()) {
         entry.debug = None;
@@ -1004,6 +1043,21 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // left out of the strip; its keys still open it (O or 7: Options,
       // u or 0: Undo), and it is named while it is open. Default: both true.
       menu: { options: true, undo: true },
+
+      // Enter in staging: "new" (default) opens the message editor and
+      // makes a new commit; "fixup" puts the staged changes into the last
+      // commit instead (git commit --amend --no-edit), after asking. With
+      // either, m does the fixup and c the new commit.
+      commit_mode: "new",
+
+      // A push git refuses because the remote has commits your branch
+      // does not build on. offer: ask whether to force-push (DANGER,
+      // Cancel preselected, with a lease on what was shown); false = the
+      // refusal is an error, as before. main: ask for the main branch
+      // too. tags: ask for a tag that is on the remote at another commit.
+      // Nothing is ever forced without the question.
+      // Defaults: offer true, main false, tags false.
+      force_push: { offer: true, main: false, tags: false },
     },
   },
 }

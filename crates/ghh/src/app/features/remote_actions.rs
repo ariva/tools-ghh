@@ -1,4 +1,6 @@
-//! Fetch, push and delete on the remote, from the Refs screen. Each runs
+//! Fetch, push and delete on the remote, from the Refs screen; a push
+//! git refuses because the remote has other commits may be forced, after
+//! a DANGER question (ticket G-0019). Each runs
 //! on a background thread (`NetJob`): the screen stays usable, the status
 //! line says what is running, and the result lands when it is done.
 //! Ticket G-0013, phase 4.
@@ -38,10 +40,55 @@ pub enum PushWhat {
     },
 }
 
+impl PushWhat {
+    fn remote(&self) -> &str {
+        match self {
+            Self::Branch { remote, .. } | Self::Tag { remote, .. } | Self::BranchUpTo { remote, .. } => {
+                remote
+            }
+        }
+    }
+
+    /// The ref the push writes on the remote.
+    fn full_ref(&self) -> String {
+        match self {
+            Self::Branch { remote_branch, .. } | Self::BranchUpTo { remote_branch, .. } => {
+                format!("refs/heads/{remote_branch}")
+            }
+            Self::Tag { name, .. } => format!("refs/tags/{name}"),
+        }
+    }
+
+    /// "feature/x", "tag v1": for the messages.
+    fn label(&self) -> String {
+        match self {
+            Self::Branch { remote_branch, .. } | Self::BranchUpTo { remote_branch, .. } => {
+                remote_branch.clone()
+            }
+            Self::Tag { name, .. } => format!("tag {name}"),
+        }
+    }
+
+    /// What the push puts there: a commit, or the object of a tag.
+    fn source(&self, repo: &Path) -> Option<String> {
+        match self {
+            Self::Branch { local, .. } => git::ref_hash(repo, &format!("refs/heads/{local}")),
+            Self::BranchUpTo { hash, .. } => Some(hash.clone()),
+            Self::Tag { name, .. } => git::tag_object(repo, name),
+        }
+    }
+}
+
 /// What happens in the app when a network command ended well.
 pub(crate) enum NetDone {
     /// Lists and labels are read again.
     Refresh,
+    /// A push: as `Refresh` when it went through; refused because the
+    /// remote is not under what was pushed, a force-push may be offered.
+    Pushed(PushWhat),
+    /// The look at the remote before the force-push question ended: the
+    /// command's text is what the remote holds at the ref now.
+    ForceOffer(PushWhat),
     /// The change is recorded for undo, then as `Refresh`.
     Record(UndoAction),
     /// The undo entry with this id was carried out: remove it.
@@ -113,6 +160,12 @@ impl App {
             Err(TryRecvError::Disconnected) => {
                 self.status_message = Some(format!("{} stopped without a result.", job.label));
             }
+            Ok(Err(git::Error::PushRejected(said))) if matches!(job.done, NetDone::Pushed(_)) => {
+                tracing::warn!("{} refused: {said}", job.label);
+                if let NetDone::Pushed(what) = job.done {
+                    self.push_refused(what);
+                }
+            }
             Ok(Err(e)) => {
                 tracing::warn!("{} failed: {e}", job.label);
                 // The lists are read again all the same: a refused push
@@ -128,7 +181,8 @@ impl App {
                         remote_branch,
                     } => return self.pull_after_fetch(branch, remote, remote_branch),
                     NetDone::PullStep => return self.pull_step_done(said),
-                    NetDone::Refresh => {}
+                    NetDone::ForceOffer(what) => return self.ask_force_push(what, said),
+                    NetDone::Refresh | NetDone::Pushed(_) => {}
                     NetDone::Record(action) => self.undo.record(&repo, action),
                     NetDone::UndoDone { id } => {
                         self.undo.remove(&repo, &id);
@@ -152,7 +206,7 @@ impl App {
             return;
         };
         let repo = self.repo_path.clone();
-        let cannot_undo = "Cannot be undone from ghh: nothing is ever forced.".to_string();
+        let cannot_undo = "A push cannot be undone from ghh.".to_string();
         match entry.group {
             RefGroup::Remote => {
                 self.status_message =
@@ -311,7 +365,7 @@ impl App {
             String::new(),
         ];
         lines.extend(warning.map(|text| fit(&text)));
-        lines.push("Cannot be undone from ghh: nothing is ever forced.".into());
+        lines.push("A push cannot be undone from ghh.".into());
         self.confirm_net(
             RefOp::Push(PushWhat::BranchUpTo {
                 remote,
@@ -403,6 +457,8 @@ impl App {
 
     /// The push confirm was answered Yes.
     pub(crate) fn execute_push(&mut self, what: PushWhat) {
+        // Kept for the case that git refuses the push.
+        let pushed = NetDone::Pushed(what.clone());
         match what {
             PushWhat::Branch {
                 remote,
@@ -411,7 +467,7 @@ impl App {
                 set_upstream,
             } => {
                 let label = format!("Pushing {local} to {remote}");
-                self.start_net_job(label, NetDone::Refresh, move |repo| {
+                self.start_net_job(label, pushed, move |repo| {
                     git::push_branch(repo, &remote, &local, &remote_branch, set_upstream)?;
                     Ok(format!("Pushed {local} to {remote}/{remote_branch}."))
                 });
@@ -425,7 +481,7 @@ impl App {
             } => {
                 let at = short(&hash).to_string();
                 let label = format!("Pushing {local} up to {at} to {remote}");
-                self.start_net_job(label, NetDone::Refresh, move |repo| {
+                self.start_net_job(label, pushed, move |repo| {
                     // Asked a moment ago; the branch may have been rewritten since.
                     let branch_ref = format!("refs/heads/{local}");
                     if !git::is_ancestor(repo, &hash, &branch_ref) {
@@ -452,12 +508,170 @@ impl App {
             }
             PushWhat::Tag { remote, name } => {
                 let label = format!("Pushing tag {name} to {remote}");
-                self.start_net_job(label, NetDone::Refresh, move |repo| {
+                self.start_net_job(label, pushed, move |repo| {
                     git::push_tag(repo, &remote, &name)?;
                     Ok(format!("Pushed tag {name} to {remote}."))
                 });
             }
         }
+    }
+
+    /// git refused a push because the remote is not under what was
+    /// pushed. Where the settings allow a force-push for it, look at the
+    /// remote and ask; else say why nothing is offered.
+    fn push_refused(&mut self, what: PushWhat) {
+        let force = self.settings.resolved.force_push.unwrap_or_default();
+        let repo = self.repo_path.clone();
+        let (remote, label) = (what.remote().to_string(), what.label());
+        let is_tag = matches!(what, PushWhat::Tag { .. });
+        // The main branch as the settings or the remote name it.
+        let main = git::main_branch(&repo, self.settings.resolved.main_branch.as_deref());
+        let is_main = !is_tag
+            && main.as_deref().is_some_and(|main| {
+                main == format!("refs/heads/{label}") || main == format!("refs/remotes/{remote}/{label}")
+            });
+        let off = if !force.offer {
+            Some("Offering a force-push is off (Options).")
+        } else if is_tag && !force.tags {
+            Some("Force-pushing tags is off (Options: Allow it for tags).")
+        } else if is_main && !force.main {
+            Some("Force-pushing the main branch is off (Options: Allow it on the main branch).")
+        } else {
+            None
+        };
+        if let Some(off) = off {
+            let what_is = match is_tag {
+                true => format!("{label} is on {remote} at another commit"),
+                false => format!("{remote}/{label} has commits yours does not build on"),
+            };
+            return self.after_ref_change(format!("Push refused, nothing changed: {what_is}. {off}"));
+        }
+        let full_ref = what.full_ref();
+        self.start_net_job(
+            format!("Looking at {label} on {remote}"),
+            NetDone::ForceOffer(what),
+            move |repo| {
+                // The commits the remote would lose must be here to be
+                // listed. Not for a tag: a fetch refuses to move one.
+                if !is_tag {
+                    git::fetch_remote(repo, &remote)?;
+                }
+                git::remote_object(repo, &remote, &full_ref)?.ok_or_else(|| {
+                    git::Error::Cli(format!("{label} is not on {remote} any more: push again"))
+                })
+            },
+        );
+    }
+
+    /// The DANGER question of a force-push: what the remote holds at the
+    /// ref (`theirs`) and would lose.
+    fn ask_force_push(&mut self, what: PushWhat, theirs: String) {
+        let repo = self.repo_path.clone();
+        let (remote, label, full_ref) = (what.remote().to_string(), what.label(), what.full_ref());
+        let Some(source) = what.source(&repo) else {
+            return self.after_ref_change(format!("{label} is not here any more. Nothing pushed."));
+        };
+        let is_tag = matches!(what, PushWhat::Tag { .. });
+        if source == theirs {
+            return self.after_ref_change(format!("{label} on {remote} is what you have. Nothing to push."));
+        }
+        // The remote turned out to be under ours after all: no force.
+        if !is_tag && git::is_ancestor(&repo, &theirs, &source) {
+            return self.execute_push(what);
+        }
+        // `commit_summary` is hash, message, author: written here as
+        // the question popups colour it — hash "message" (author).
+        let summary = |rev: &str| match git::commit_summary(&repo, rev) {
+            Some(text) => text,
+            None => short(rev).to_string(),
+        };
+        let mut lines = Vec::new();
+        if is_tag {
+            lines.push(fit(&format!("{label} is on {remote} at another commit.")));
+            lines.push(String::new());
+            lines.push("A force-push moves it there:".into());
+            lines.push(format!("  from {}", summary(&theirs)));
+            lines.push(format!("  to   {}", summary(&source)));
+            lines.push(String::new());
+            lines.push("Who fetched the tag keeps the old one.".into());
+        } else {
+            let lost_range = format!("{source}..{theirs}");
+            let lost = git::count_commits(&repo, &[&lost_range]);
+            let mine = git::count_commits(&repo, &[&format!("{theirs}..{source}")]);
+            let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+            lines.push(fit(&format!("{remote}/{label} has {}", commits(lost))));
+            lines.push("your branch does not build on.".into());
+            lines.push(String::new());
+            lines.push(format!(
+                "A force-push removes {} from the remote:",
+                if lost == 1 { "it" } else { "them" }
+            ));
+            const LISTED: usize = 4;
+            // Whole, not cut: the popup grows to the longest line.
+            for line in git::commit_lines(&repo, &lost_range, LISTED) {
+                lines.push(format!("  {line}"));
+            }
+            if lost > LISTED {
+                lines.push(format!("  and {} more", lost - LISTED));
+            }
+            lines.push(String::new());
+            lines.push(fit(&format!("Your {} take{} their place.", commits(mine), if mine == 1 { "s" } else { "" })));
+            let main = git::main_branch(&repo, self.settings.resolved.main_branch.as_deref());
+            if main.is_some_and(|main| main.ends_with(&format!("/{label}"))) {
+                lines.push("This is the main branch.".into());
+            }
+            lines.push("Who pulled them has to repair their branch.".into());
+            lines.push(String::new());
+            lines.push("To keep them instead: No, then F (pull).".into());
+        }
+        lines.push("U can put the old one back.".into());
+        self.confirm_net(
+            RefOp::ForcePush {
+                remote,
+                full_ref,
+                source,
+                expect: theirs,
+                label,
+            },
+            lines,
+            true,
+        );
+    }
+
+    /// The DANGER question was answered Yes: force, but only while the
+    /// remote still holds what the question showed.
+    pub(crate) fn execute_force_push(
+        &mut self,
+        remote: String,
+        full_ref: String,
+        source: String,
+        expect: String,
+        label: String,
+    ) {
+        let action = UndoAction::ForcePushed {
+            remote: remote.clone(),
+            full_ref: full_ref.clone(),
+            before: expect.clone(),
+            after: source.clone(),
+        };
+        tracing::info!("force-pushing {full_ref} on {remote}: {expect} -> {source}");
+        self.start_net_job(
+            format!("Force-pushing {label} to {remote}"),
+            NetDone::Record(action),
+            move |repo| {
+                git::force_push(repo, &remote, &source, &full_ref, &expect).map_err(|e| match e {
+                    git::Error::PushRejected(_) => git::Error::Cli(format!(
+                        "{label} on {remote} changed again since the question"
+                    )),
+                    other => other,
+                })?;
+                Ok(format!(
+                    "Force-pushed {label}: {remote} had {}, has {} now. U puts the old one back.",
+                    short(&expect),
+                    short(&source)
+                ))
+            },
+        );
     }
 
     /// The DANGER confirm of a delete on the remote was answered Yes.
@@ -547,6 +761,132 @@ mod tests {
             if *d == danger && *y == yes)
     }
 
+    fn question(app: &App) -> String {
+        match app.mode() {
+            Mode::Confirm(action, _) => action.prompt_lines().join("\n"),
+            _ => panic!("no question asked: {:?}", app.status_message),
+        }
+    }
+
+    /// A push git refuses because the remote has a commit ours does not
+    /// build on: a force-push is offered where the settings allow it —
+    /// DANGER, No preselected, the commit to be lost named — and goes
+    /// through with a lease; `U` forces the old commit back.
+    #[test]
+    fn a_refused_push_offers_a_force_push() {
+        let (mut app, dir) = app("net-force");
+        let origin = dir.parent().unwrap().join("origin.git");
+        let on_origin = |full: &str| git::ref_hash(&origin, full);
+        let local = |full: &str| git::ref_hash(&dir, full);
+        // topic has a pushed commit; rewrite it here.
+        run(&dir, &["checkout", "-q", "topic"]);
+        run(&dir, &["reset", "-q", "--hard", "origin/topic"]);
+        run(&dir, &["commit", "-q", "--amend", "-m", "topic one, reworded"]);
+        let theirs = on_origin("refs/heads/topic").unwrap();
+        let ours = local("refs/heads/topic").unwrap();
+        let push = |branch: &str| PushWhat::Branch {
+            remote: "origin".into(),
+            local: branch.into(),
+            remote_branch: branch.into(),
+            set_upstream: false,
+        };
+
+        // Offering switched off: the refusal is an error, nothing asked.
+        app.settings.resolved.force_push = Some(crate::settings::ForcePush {
+            offer: false,
+            ..Default::default()
+        });
+        app.execute_push(push("topic"));
+        finish(&mut app);
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert!(status(&app).contains("Offering a force-push is off"), "{}", status(&app));
+        assert_eq!(on_origin("refs/heads/topic").as_deref(), Some(theirs.as_str()));
+
+        // On (the default): asked.
+        app.settings.resolved.force_push = None;
+        app.execute_push(push("topic"));
+        finish(&mut app);
+        assert!(confirm_is(&app, true, false), "DANGER, No preselected: {}", status(&app));
+        let text = question(&app);
+        assert!(text.contains("origin/topic has 1 commit"), "{text}");
+        assert!(text.contains("\"topic one\" (Tester)"), "{text}");
+        assert!(text.contains("Your 1 commit takes their place."), "{text}");
+        assert!(!text.contains("main branch"), "{text}");
+        // Enter is No.
+        press(&mut app, KeyCode::Enter);
+        assert!(app.net_job.is_none());
+        assert_eq!(on_origin("refs/heads/topic").as_deref(), Some(theirs.as_str()));
+
+        app.execute_push(push("topic"));
+        finish(&mut app);
+        press(&mut app, KeyCode::Char('y'));
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/topic").as_deref(), Some(ours.as_str()));
+        assert!(status(&app).starts_with("Force-pushed topic"), "{}", status(&app));
+
+        // Undo: DANGER too; the remote gets the old commit back.
+        app.request_undo();
+        assert!(confirm_is(&app, true, false));
+        press(&mut app, KeyCode::Char('y'));
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/topic").as_deref(), Some(theirs.as_str()), "{}", status(&app));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The main branch and tags are not offered a force-push unless the
+    /// settings allow it; the refusal names the setting.
+    #[test]
+    fn main_branch_and_tags_need_their_own_setting() {
+        let (mut app, dir) = app("net-force-main");
+        let origin = dir.parent().unwrap().join("origin.git");
+        let on_origin = |full: &str| git::ref_hash(&origin, full);
+        run(&dir, &["commit", "-q", "--amend", "-m", "main, reworded"]);
+        let theirs = on_origin("refs/heads/main").unwrap();
+        let main = PushWhat::Branch {
+            remote: "origin".into(),
+            local: "main".into(),
+            remote_branch: "main".into(),
+            set_upstream: false,
+        };
+        app.execute_push(main.clone());
+        finish(&mut app);
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert!(status(&app).contains("Allow it on the main branch"), "{}", status(&app));
+        assert_eq!(on_origin("refs/heads/main").as_deref(), Some(theirs.as_str()));
+
+        let allow = |main: bool, tags: bool| crate::settings::ForcePush { offer: true, main, tags };
+        app.settings.resolved.force_push = Some(allow(true, false));
+        app.execute_push(main);
+        finish(&mut app);
+        assert!(confirm_is(&app, true, false));
+        assert!(question(&app).contains("This is the main branch."), "{}", question(&app));
+        press(&mut app, KeyCode::Char('n'));
+
+        // A tag that is on the remote at another commit.
+        run(&dir, &["push", "-q", "origin", "v1"]);
+        run(&dir, &["tag", "-f", "v1", "topic"]);
+        let tag = PushWhat::Tag {
+            remote: "origin".into(),
+            name: "v1".into(),
+        };
+        let there = on_origin("refs/tags/v1").unwrap();
+        app.execute_push(tag.clone());
+        finish(&mut app);
+        assert!(status(&app).contains("Allow it for tags"), "{}", status(&app));
+        assert_eq!(on_origin("refs/tags/v1").as_deref(), Some(there.as_str()));
+
+        app.settings.resolved.force_push = Some(allow(false, true));
+        app.execute_push(tag);
+        finish(&mut app);
+        assert!(confirm_is(&app, true, false), "{}", status(&app));
+        let text = question(&app);
+        assert!(text.contains("tag v1 is on origin at another commit.") && text.contains("  from ") && text.contains("  to   "), "{text}");
+        press(&mut app, KeyCode::Char('y'));
+        finish(&mut app);
+        assert_eq!(on_origin("refs/tags/v1"), git::tag_object(&dir, "v1"), "{}", status(&app));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// `w` in the commit list pushes the current branch up to the selected
     /// commit and no further; what is newer stays local.
     #[test]
@@ -590,7 +930,7 @@ mod tests {
         assert!(text.contains(&format!("Push main to origin/main up to {}?", &second[..7])), "{text}");
         assert!(text.contains("\"local 2\" (Tester)"), "{text}");
         assert!(text.contains("2 commits go, 2 newer stay local."), "{text}");
-        assert!(text.contains("nothing is ever forced"), "{text}");
+        assert!(text.contains("A push cannot be undone from ghh."), "{text}");
         press(&mut app, KeyCode::Char('n'));
         assert!(app.net_job.is_none());
         assert_eq!(on_origin("refs/heads/main"), before);
@@ -657,7 +997,10 @@ mod tests {
         assert!(question(&app).contains("has other commits: git will refuse."), "{}", question(&app));
         press(&mut app, KeyCode::Enter);
         finish(&mut app);
-        assert!(status(&app).contains("failed, nothing changed"), "{}", status(&app));
+        // main: no force-push is offered for it unless the settings allow.
+        assert!(status(&app).contains("Push refused, nothing changed"), "{}", status(&app));
+        assert!(status(&app).contains("main branch is off"), "{}", status(&app));
+        assert!(app.net_job.is_none() && !matches!(app.mode(), Mode::Confirm(..)));
         assert_eq!(on_origin("refs/heads/main").as_deref(), Some(second.as_str()));
         assert_eq!(local("refs/heads/main").as_deref(), Some(diverged.as_str()));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());

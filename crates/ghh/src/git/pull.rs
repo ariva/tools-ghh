@@ -103,6 +103,17 @@ pub fn subjects(repo_path: &Path, range: &str, count: usize) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// The newest `count` commits of `range`, each as `hash "subject" (author)`:
+/// the form the question popups colour.
+pub fn commit_lines(repo_path: &Path, range: &str, count: usize) -> Vec<String> {
+    checked(
+        repo_path,
+        &["log", "--format=%h \"%s\" (%an)", &format!("-{count}"), range],
+    )
+    .map(|out| out.lines().map(String::from).collect())
+    .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

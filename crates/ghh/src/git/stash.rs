@@ -46,10 +46,18 @@ pub fn list_stashes(repo_path: &Path) -> Result<Vec<StashEntry>> {
 
 /// Full patch of a stash, untracked files (`stash -u`) included.
 pub fn stash_patch(repo_path: &Path, hash: &str) -> Result<String> {
-    run(
+    let patch = run(
         repo_path,
         &["stash", "show", "-p", "--include-untracked", hash],
-    )
+    )?;
+    Ok(super::binary::describe_binaries(
+        repo_path,
+        patch,
+        &super::binary::BinarySides::Revs {
+            before: None,
+            after: hash.to_string(),
+        },
+    ))
 }
 
 /// `--stat` lines: one per file, then the "N files changed" summary.

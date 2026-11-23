@@ -512,7 +512,7 @@ impl App {
         };
         let popup = confirm_popup_rect_in(
             action.is_dangerous(),
-            action.prompt_lines().len(),
+            &action.prompt_lines(),
             Self::screen_area()?,
         );
         let button_y = popup.y
@@ -1314,10 +1314,21 @@ pub fn edit_popup_rect_in(area: Rect) -> Rect {
 /// As tall as the question needs: borders, a blank row, the DANGER row,
 /// the `lines` of the prompt, a blank row and the buttons. A fixed height
 /// cut the buttons off a prompt of five lines.
-pub fn confirm_popup_rect_in(dangerous: bool, lines: usize, area: Rect) -> Rect {
+///
+/// 58 % of the screen wide; wider when a line is longer than that leaves
+/// room for (a commit named with its whole message), up to the screen.
+pub fn confirm_popup_rect_in(dangerous: bool, lines: &[String], area: Rect) -> Rect {
     let danger_row = u16::from(dangerous);
-    let needed = lines as u16 + 5 + danger_row;
-    crate::ui::helpers::centered_rect(58, needed.max(9 + danger_row), area)
+    let needed = lines.len() as u16 + 5 + danger_row;
+    let usual = crate::ui::helpers::centered_rect(58, needed.max(9 + danger_row), area);
+    // Two columns of margin on each side, and the borders.
+    let longest = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0) as u16;
+    let width = usual.width.max(longest + 6).min(area.width);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        width,
+        ..usual
+    }
 }
 
 /// Multiline editor popup rect (commit/squash message editors) — ONE source

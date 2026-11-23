@@ -1,3 +1,4 @@
+pub mod binary;
 pub mod error;
 pub mod graph;
 pub mod graph_engine;
@@ -25,7 +26,7 @@ pub use history::{
 pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageState};
 pub use pull::{
     abort_merge, abort_rebase, conclude_merge, config_value, conflict_files, continue_rebase,
-    merge_from, rebase_onto, subjects,
+    commit_lines, merge_from, rebase_onto, subjects,
 };
 pub use refs::{
     ahead_behind, count_commits, fast_forward, files_between, is_ancestor, reset_keep,
@@ -40,7 +41,7 @@ pub use refs::{
     switch_new_tracking, tag_name_problem, tag_object, upstream_of,
 };
 pub use remote::{
-    fetch_remote, push_commit,
+    fetch_remote, force_push, push_commit,
     default_remote, delete_on_remote, fetch_prune, last_fetch, push_branch, push_object, push_tag,
     remote_object, split_remote_branch,
 };
@@ -48,6 +49,7 @@ pub use reorder::{
     RebaseOutcome, movable_chain, move_commit, rebase_abort, rebase_continue, rebase_in_progress,
 };
 pub use staging::{
+    amend_staged, last_commit,
     change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, stage_all, stage_file, unstage_all,
     unstage_file, working_tree_patch,
 };

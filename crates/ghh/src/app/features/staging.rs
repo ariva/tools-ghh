@@ -325,6 +325,31 @@ impl App {
         if matches!(key.code, KeyCode::Char(' ' | 'a' | 'A' | 'r')) {
             self.repo_watch.discard_pending();
         }
+        // m: into the last commit. c: a new commit. Enter: the one the
+        // settings name (`commit_mode`).
+        let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
+        let fixup_mode = self.settings.resolved.commit_mode.as_deref() == Some("fixup");
+        match key.code {
+            KeyCode::Char('m') if plain => {
+                self.request_fixup();
+                return false;
+            }
+            KeyCode::Enter if fixup_mode => {
+                self.request_fixup();
+                return false;
+            }
+            KeyCode::Char('c') if plain => {
+                match self.staging.as_mut() {
+                    Some(staging) if !staging.has_staged() => {
+                        staging.status_msg = Some(NOTHING_STAGED.into())
+                    }
+                    Some(_) => self.enter_commit_message_editor(),
+                    None => {}
+                }
+                return false;
+            }
+            _ => {}
+        }
         let Some(staging) = self.staging.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
@@ -460,6 +485,151 @@ impl App {
         self.nav
             .push(Mode::Confirm(ConfirmAction::Commit { msg }, true));
         false
+    }
+
+    /// `m` (or `Enter` with `commit_mode: "fixup"`): put the staged
+    /// changes into the last commit. Asks first, naming that commit; a
+    /// DANGER question when the commit is already on the remote.
+    pub(crate) fn request_fixup(&mut self) {
+        let repo = self.repo_path.clone();
+        let refuse = |app: &mut Self, why: String| {
+            if let Some(staging) = app.staging.as_mut() {
+                staging.status_msg = Some(why);
+            }
+        };
+        if let Some(operation) = git::operation_in_progress(&repo) {
+            return refuse(
+                self,
+                format!("A {operation} is in progress: no commit from here. Finish or abort it first."),
+            );
+        }
+        if !git::has_staged_changes(&repo) {
+            return refuse(self, NOTHING_STAGED.into());
+        }
+        let Some(last) = git::last_commit(&repo) else {
+            return refuse(
+                self,
+                "There is no commit to put the changes into: c makes the first one.".into(),
+            );
+        };
+        if last.parents > 1 {
+            return refuse(
+                self,
+                "The last commit is a merge: make a new commit instead (c).".into(),
+            );
+        }
+        let fit = |text: String| crate::ui::helpers::truncate(&text, 52);
+        let short = &last.hash[..7.min(last.hash.len())];
+        let branch = git::current_branch(&repo);
+        // On the remote already? Only a branch that tracks one can tell.
+        let upstream = (branch.as_deref())
+            .and_then(|branch| git::upstream_of(&repo, branch))
+            .filter(|name| git::ref_hash(&repo, &format!("refs/remotes/{name}")).is_some());
+        let pushed = (upstream.clone())
+            .filter(|name| git::is_ancestor(&repo, &last.hash, &format!("refs/remotes/{name}")));
+        let staged = (self.staging.as_ref())
+            .map_or(0, |s| s.files.iter().filter(|f| f.stage_state == git::StageState::Staged).count());
+        // The commit as the other questions write one — hash, "message"
+        // (author) — so the popup colours it. The message is whole: the
+        // popup grows to the line (`confirm_popup_rect_in`).
+        let mut lines = vec![
+            "Put the staged changes into the last commit?".to_string(),
+            String::new(),
+            format!("  {short} \"{}\" ({})", last.subject, last.author),
+            fit(format!(
+                "  {}{}",
+                last.date,
+                if last.mine { "" } else { ", not your commit" }
+            )),
+            String::new(),
+            format!("{staged} file{} staged.", if staged == 1 { "" } else { "s" }),
+            "The commit keeps its message, gets a new hash.".into(),
+        ];
+        match (&branch, &upstream, &pushed) {
+            (None, ..) => {
+                lines.push(String::new());
+                lines.push("HEAD is detached: no undo for this.".into());
+            }
+            (_, _, Some(name)) => {
+                lines.push(String::new());
+                lines.push(fit(format!("It is already on {name}: rewriting it")));
+                lines.push("needs a force-push, and who pulled it has to".into());
+                lines.push("repair their branch.".into());
+            }
+            (_, None, _) => {
+                lines.push(String::new());
+                lines.push("Not known whether it is pushed: no upstream.".into());
+            }
+            _ => {}
+        }
+        if branch.is_some() {
+            lines.push(String::new());
+            lines.push("U can undo this.".into());
+        }
+        let danger = pushed.is_some();
+        // `-y` answers a plain question, never a DANGER one.
+        if self.yes && !danger {
+            return self.execute_fixup(last.hash);
+        }
+        self.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: crate::app::features::ref_actions::RefOp::Fixup { expect: last.hash },
+                lines,
+                danger,
+            },
+            !danger,
+        ));
+    }
+
+    /// The fixup question was answered Yes.
+    pub(crate) fn execute_fixup(&mut self, expect: String) {
+        let repo = self.repo_path.clone();
+        let refuse = |app: &mut Self, why: String| match app.staging.as_mut() {
+            Some(staging) => staging.status_msg = Some(why),
+            None => app.status_message = Some(why),
+        };
+        // Asked a moment ago: nothing may have moved in between.
+        if git::head_commit_hash(&repo).as_deref() != Some(expect.as_str()) {
+            return refuse(self, "The last commit changed since the question. Nothing done.".into());
+        }
+        let (before, after) = match git::amend_staged(&repo) {
+            Ok(hashes) => hashes,
+            // Stay in staging and show the error there (a hook, no identity).
+            Err(e) => return refuse(self, format!("Nothing changed: {e}")),
+        };
+        let short = |hash: &str| hash[..7.min(hash.len())].to_string();
+        let branch = git::current_branch(&repo);
+        if let Some(branch) = &branch {
+            self.undo.record(
+                &repo,
+                crate::app::features::undo::UndoAction::Amended {
+                    branch: branch.clone(),
+                    before: before.clone(),
+                    after: after.clone(),
+                },
+            );
+        }
+        // On the remote as it was: the branch and the remote differ now.
+        let differs = (branch.as_deref())
+            .and_then(|branch| git::upstream_of(&repo, branch))
+            .filter(|name| git::is_ancestor(&repo, &before, &format!("refs/remotes/{name}")))
+            .map_or(String::new(), |name| format!(" {name} still has the old one: w pushes."));
+        if let Ok(commits) = git::load_commits(&repo, self.commit_sort) {
+            self.replace_commits(commits);
+        }
+        self.staging = None;
+        self.nav.reset(Mode::Normal);
+        self.status_message = Some(format!(
+            "Staged changes put into the last commit: {} is {} now.{differs}{}",
+            short(&before),
+            short(&after),
+            if branch.is_some() { " U: undo" } else { "" }
+        ));
+        self.event_bus.emit(AppEvent::Action {
+            kind: ActionKind::CommitCreated,
+            screen: self.current_screen(),
+            at: EventTime::now(),
+        });
     }
 
     pub(crate) fn execute_commit(&mut self, msg: String) -> bool {
@@ -600,6 +770,158 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository with a remote, on main; staging open on one staged file.
+    fn staged_app(name: &str, file: &str) -> (App, std::path::PathBuf) {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo(name);
+        std::fs::write(dir.join(file), "changed for the fixup\n").unwrap();
+        run(&dir, &["add", file]);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        (app, dir)
+    }
+
+    fn key(app: &mut App, code: KeyCode) {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn question(app: &App) -> (String, bool, bool) {
+        match app.mode() {
+            Mode::Confirm(action @ ConfirmAction::RefOp { danger, .. }, yes) => {
+                (action.prompt_lines().join("\n"), *danger, *yes)
+            }
+            other => panic!("no question: {other:?} {:?}", app.staging.as_ref().and_then(|s| s.status_msg.clone())),
+        }
+    }
+
+    /// `m` puts what is staged into the last commit: asked first, the
+    /// commit named; its message stays, its hash is new; `U` takes it back
+    /// with the changes staged again.
+    #[test]
+    fn m_puts_staged_changes_into_the_last_commit() {
+        use crate::git::refs::testing::{commit, run};
+        let (app, dir) = staged_app("fixup-plain", "a.txt");
+        drop(app);
+        // A commit that is not pushed, then the change to put into it.
+        run(&dir, &["reset", "-q"]);
+        run(&dir, &["checkout", "-q", "--", "a.txt"]);
+        commit(&dir, "n.txt", "local work");
+        std::fs::write(dir.join("n.txt"), "more\n").unwrap();
+        std::fs::write(dir.join("left.txt"), "not staged\n").unwrap();
+        run(&dir, &["add", "n.txt"]);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        let head = || git::head_commit_hash(&dir).unwrap();
+        let before = head();
+
+        key(&mut app, KeyCode::Char('m'));
+        let (text, danger, yes) = question(&app);
+        assert!(!danger && yes, "plain question, Yes preselected");
+        assert!(text.contains("\"local work\" (Tester)") && text.contains("1 file staged."), "{text}");
+        assert!(!text.contains("not your commit"), "{text}");
+        // Written the way the other questions write a commit, so the popup
+        // colours it as it colours those: hash yellow, author cyan.
+        let line = text.lines().find(|line| line.contains("local work")).unwrap();
+        let spans = crate::ui::helpers::highlight_question(
+            line,
+            &Default::default(),
+            ratatui::style::Style::default(),
+        );
+        let colour_of = |what: &str| {
+            (spans.iter())
+                .find(|span| span.content.as_ref() == what)
+                .and_then(|span| span.style.fg)
+        };
+        assert_eq!(colour_of(&before[..7]), Some(ratatui::style::Color::Yellow), "{spans:?}");
+        assert_eq!(colour_of("Tester"), Some(ratatui::style::Color::Cyan), "{spans:?}");
+        // Sections are set apart by empty lines.
+        assert!(text.contains("?\n\n  ") && text.contains("\n\n1 file staged."), "{text}");
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(head(), before, "No changes nothing");
+
+        key(&mut app, KeyCode::Char('m'));
+        key(&mut app, KeyCode::Enter);
+        let after = head();
+        assert_ne!(after, before);
+        assert!(app.staging.is_none() && matches!(app.mode(), Mode::Normal));
+        assert_eq!(git::last_commit(&dir).unwrap().subject, "local work");
+        assert!(!git::has_staged_changes(&dir));
+        assert!(dir.join("left.txt").exists(), "what was not staged is untouched");
+        assert_eq!(std::fs::read_to_string(dir.join("n.txt")).unwrap(), "more\n");
+        let said = app.status_message.clone().unwrap();
+        assert!(said.contains(&before[..7]) && said.contains(&after[..7]) && said.ends_with("U: undo"), "{said}");
+        // Still one commit ahead of the remote, not two.
+        assert_eq!(git::count_commits(&dir, &["origin/main..HEAD"]), 1);
+
+        // Undo: the commit as it was, the changes staged again.
+        app.request_undo();
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(head(), before, "{:?}", app.status_message);
+        assert!(git::has_staged_changes(&dir));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A commit that is on the remote: a DANGER question, No preselected,
+    /// the remote branch named. A merge commit is refused.
+    #[test]
+    fn fixup_of_a_pushed_commit_is_a_danger_question() {
+        use crate::git::refs::testing::run;
+        let (mut app, dir) = staged_app("fixup-pushed", "a.txt");
+        let before = git::head_commit_hash(&dir).unwrap();
+        key(&mut app, KeyCode::Char('m'));
+        let (text, danger, yes) = question(&app);
+        assert!(danger && !yes, "DANGER, No preselected");
+        assert!(text.contains("already on origin/main") && text.contains("force-push"), "{text}");
+        // Enter is No.
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(git::head_commit_hash(&dir).unwrap(), before);
+        // -y does not answer a DANGER question.
+        app.yes = true;
+        key(&mut app, KeyCode::Char('m'));
+        assert!(question(&app).1);
+        key(&mut app, KeyCode::Char('y'));
+        assert_ne!(git::head_commit_hash(&dir).unwrap(), before);
+        let said = app.status_message.clone().unwrap();
+        assert!(said.contains("origin/main still has the old one: w pushes."), "{said}");
+
+        // The last commit is a merge now: refused, with the way out.
+        run(&dir, &["merge", "-q", "--no-ff", "-m", "merge topic", "topic"]);
+        std::fs::write(dir.join("a.txt"), "again\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        let merge = git::head_commit_hash(&dir).unwrap();
+        key(&mut app, KeyCode::Char('m'));
+        let said = app.staging.as_ref().unwrap().status_msg.clone().unwrap();
+        assert!(said.contains("is a merge"), "{said}");
+        assert_eq!(git::head_commit_hash(&dir).unwrap(), merge);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `commit_mode: "fixup"`: Enter asks the fixup question; `c` opens
+    /// the message editor for a new commit with either setting.
+    #[test]
+    fn enter_follows_commit_mode_and_c_makes_a_new_commit() {
+        let (mut app, dir) = staged_app("fixup-mode", "a.txt");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitMessage), "new: the editor");
+        app.nav.pop();
+        app.settings.resolved.commit_mode = Some("fixup".into());
+        key(&mut app, KeyCode::Enter);
+        assert!(question(&app).0.contains("into the last commit"));
+        key(&mut app, KeyCode::Char('n'));
+        key(&mut app, KeyCode::Char('c'));
+        assert!(matches!(app.mode(), Mode::EditCommitMessage), "c: a new commit");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     /// Space toggles the file and moves to the one that was under it:
     /// three Spaces stage three files; on the last row it stays there.

@@ -96,6 +96,16 @@ The staging view lists changed files in groups — staged, not staged, new — w
 
 <p><img src="assets/features/commit-confirm.png" alt="The commit is confirmed before it is made" width="860"></p>
 
+### Put a forgotten change into the last commit
+
+Keys: `m` in staging
+
+Stage what you forgot and press `m`: it goes into the last commit, which keeps its message and gets a new hash. No second commit, no rebase, no message to write. ghh asks first and names the commit; when that commit is already on the remote the question is a DANGER one with No preselected. `U` takes it back, with the changes staged again. A setting makes `Enter` do this; `c` then makes a normal commit.
+
+<p><img src="assets/features/fixup-confirm.png" alt="m in staging: the question names the commit the staged changes go into" width="860"></p>
+
+<p><img src="assets/features/fixup-done.png" alt="Still one commit, with a new hash; U takes it back" width="860"></p>
+
 ### A message editor with vim keys and its own help
 
 Keys: `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?`
@@ -200,11 +210,19 @@ A pull that stops on a conflict names the files. Resolve them in your editor, ma
 
 Keys: `w`
 
-In the branches view `w` pushes the selected branch or tag, and says how many commits go. In the commit list `w` pushes the current branch only up to the selected commit: the newer commits stay local. Nothing is ever forced.
+In the branches view `w` pushes the selected branch or tag, and says how many commits go. In the commit list `w` pushes the current branch only up to the selected commit: the newer commits stay local. A plain push is never forced; a refused one asks.
 
 <p><img src="assets/features/push-up-to.png" alt="Push up to a commit: how many commits go, how many stay" width="860"></p>
 
 <p><img src="assets/features/push-branch.png" alt="Push a branch" width="860"></p>
+
+### A refused push asks about a force-push
+
+Keys: `w`
+
+After a commit that was already pushed is rewritten, git refuses the push. ghh then looks at the remote and asks whether to force it: the commits the remote would lose are listed, No is preselected, and the push goes through only while the remote is still at the commit shown. `U` puts the old one back. The main branch and tags are left out unless the settings allow them.
+
+<p><img src="assets/features/force-push.png" alt="The force-push question: DANGER, the commit the remote would lose, No preselected" width="860"></p>
 
 ### Fetch, and delete on the remote
 

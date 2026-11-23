@@ -179,7 +179,10 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
             | Mode::Confirm(ConfirmAction::Commit { .. }, _)
             | Mode::Confirm(ConfirmAction::DiscardStagingMessageEditor, _)
             | Mode::EditCommitMessage
-    );
+    )
+        // A question asked from staging (the fixup) stays over staging.
+        || (app.staging.is_some()
+            && matches!(&app.mode(), Mode::Confirm(ConfirmAction::RefOp { .. }, _)));
     let under_squash_confirm =
         matches!(&app.mode(), Mode::Confirm(ConfirmAction::Squash { .. }, _));
     let squash_msg_active = matches!(app.mode(), Mode::SquashMessage)

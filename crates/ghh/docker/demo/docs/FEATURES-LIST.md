@@ -14,7 +14,8 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Search by text, hash, author, date, file, branch or tag](../../../../../docs/FEATURES.md#search-by-text-hash-author-date-file-branch-or-tag) | `/`, `Enter`, `n` `N` | yes |
 | [Show only the matches](../../../../../docs/FEATURES.md#show-only-the-matches) | `z`, `Z` | yes |
 | [Uncommitted changes on top of the list](../../../../../docs/FEATURES.md#uncommitted-changes-on-top-of-the-list) | row 0, `v` |  |
-| [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `5`, `Space`, `a` `A`, `Enter` |  |
+| [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `5`, `Space`, `a` `A`, `Enter` | yes |
+| [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `6`, `a` `p` `d` | yes |
 | [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `B`, `T`), `o` | yes |
@@ -26,6 +27,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Fast-forward without a question](../../../../../docs/FEATURES.md#fast-forward-without-a-question) | `F` |  |
 | [A conflict that can wait, continue or be taken back](../../../../../docs/FEATURES.md#a-conflict-that-can-wait-continue-or-be-taken-back) | `F`, `5`, `Space` |  |
 | [Push a branch, or only part of it](../../../../../docs/FEATURES.md#push-a-branch-or-only-part-of-it) | `w` |  |
+| [A refused push asks about a force-push](../../../../../docs/FEATURES.md#a-refused-push-asks-about-a-force-push) | `w` |  |
 | [Fetch, and delete on the remote](../../../../../docs/FEATURES.md#fetch-and-delete-on-the-remote) | `f`, `X` |  |
 | [Edit a commit's message, author or date](../../../../../docs/FEATURES.md#edit-a-commits-message-author-or-date) | `e` |  |
 | [Squash commits into one](../../../../../docs/FEATURES.md#squash-commits-into-one) | `C`, `Space`, `Enter` |  |

@@ -16,7 +16,7 @@ pub fn render_confirm_popup(
 ) {
     let popup = crate::app::layout::confirm_popup_rect_in(
         action.is_dangerous(),
-        action.prompt_lines().len(),
+        &action.prompt_lines(),
         area,
     );
     frame.render_widget(Clear, popup);
@@ -37,12 +37,16 @@ pub fn render_confirm_popup(
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ));
     }
-    let text = Style::default()
+    // The question itself is bold; what explains it under it is plain
+    // text — a popup of ten bold lines shouts, and nothing in it stands out.
+    let question = Style::default()
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
-    for l in action.prompt_lines() {
+    let text = Style::default();
+    for (index, l) in action.prompt_lines().iter().enumerate() {
+        let base = if index == 0 { question } else { text };
         let mut spans = vec![Span::raw("  ")];
-        spans.extend(crate::ui::helpers::highlight_question(&l, refs, text));
+        spans.extend(crate::ui::helpers::highlight_question(l, refs, base));
         lines.push(Line::from(spans));
     }
     lines.push(Line::raw(""));
@@ -97,7 +101,7 @@ mod tests {
             let buffer = terminal.backend().buffer().clone();
             let popup = crate::app::layout::confirm_popup_rect_in(
                 action.is_dangerous(),
-                action.prompt_lines().len(),
+                &action.prompt_lines(),
                 area,
             );
             (popup.x..popup.right())
@@ -254,6 +258,36 @@ mod tests {
         assert!(row(at + 3).contains("Yes"), "then the buttons");
     }
 
+    /// A line longer than the popup's usual width (a commit named with
+    /// its whole message) widens the popup instead of being cut; only the
+    /// question itself is bold.
+    #[test]
+    fn a_long_line_widens_the_popup_and_only_the_question_is_bold() {
+        let long = format!("  1234abc \"{}\" (Ines Duarte)", "a message of some length ".repeat(3).trim());
+        let action = ConfirmAction::RestoreOptions {
+            lines: vec!["Do it?".into(), String::new(), long.clone(), "Plain words.".into()],
+        };
+        let area = Rect::new(0, 0, 140, 24);
+        let mut terminal = Terminal::new(TestBackend::new(140, 24)).unwrap();
+        terminal
+            .draw(|frame| render_confirm_popup(frame, &action, false, area, &Default::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let popup = crate::app::layout::confirm_popup_rect_in(false, &action.prompt_lines(), area);
+        assert!(usize::from(popup.width) >= long.chars().count() + 6, "{popup:?}");
+        let row = |y: u16| -> String { (0..140).map(|x| buffer[(x, y)].symbol().to_string()).collect() };
+        let at = (0..24).find(|y| row(*y).contains("1234abc")).unwrap();
+        assert!(row(at).contains("some length\" (Ines Duarte)"), "whole: {}", row(at));
+        let bold = |y: u16, needle: &str| {
+            let line = row(y);
+            // A column, not a byte: the borders are wider than a byte.
+            let x = line[..line.find(needle).unwrap()].chars().count() as u16;
+            buffer[(x, y)].modifier.contains(ratatui::style::Modifier::BOLD)
+        };
+        assert!(bold(at - 2, "Do it?"), "the question is bold");
+        assert!(!bold(at + 1, "Plain words."), "the rest is not");
+    }
+
     /// Drift catcher: the rendered Yes/No must sit on the button zones
     /// App::confirm_popup_button_rects hands to mouse hit-testing — and
     /// inside the popup, however many lines the question has: a prompt
@@ -302,7 +336,7 @@ mod tests {
             };
             let popup = crate::app::layout::confirm_popup_rect_in(
                 action.is_dangerous(),
-                lines.len(),
+                &lines,
                 area,
             );
             // Same math as App::confirm_popup_button_rects.

@@ -54,8 +54,8 @@
         {
           id: "merge-jump",
           title: "Which pull request brought this commit in",
-          keys: "`m`, `b`",
-          text: "On any commit, `m` jumps to the merge that brought it into the main line — the pull request it belonged to. `b` goes back to where you were. The Details pane names that merge for the selected commit without jumping.",
+          keys: "`m`, `M`",
+          text: "On any commit, `m` jumps to the merge that brought it into the main line — the pull request it belonged to. `M` goes back to where you were. The Details pane names that merge for the selected commit without jumping.",
           stills: [{ file: "merge-jump.png", alt: "After m: the cursor is on the merge commit of the pull request" }],
           scene: "merge",
           in_demo: true,
@@ -382,6 +382,15 @@
             { file: "options-restore.png", alt: "Restore default settings asks first and lists what will change" },
           ],
           scene: "options",
+          in_demo: true,
+        },
+        {
+          id: "image-preview",
+          title: "A changed image is shown as a picture",
+          keys: "`v`, `s`",
+          text: "A binary file in a diff says how large it was and is, and from when. When it is an image, the picture follows: the version before and the one after side by side, drawn with coloured half blocks. Coarse, but enough to see which picture it is and that it changed, in any terminal. In kitty and Ghostty the terminal draws the real picture instead. A setting switches it off.",
+          stills: [{ file: "image-diff.png", alt: "A changed image in staging: size and date before and after, the two pictures side by side" }],
+          scene: "picture",
           in_demo: true,
         },
         {

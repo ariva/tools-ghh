@@ -359,7 +359,7 @@ pub enum ContextMenuAction {
     CopyDiffPatch,
     /// Jump the cursor to the mainline merge that brought this commit in (m).
     GotoMergeCommit,
-    /// Drill into that merge with this commit selected (M / Shift+Enter).
+    /// Drill into that merge with this commit selected (`\` / Shift+Enter).
     DrillIntoMerge,
     PasteClipboard,
     /// Open the branches / tags screen on a ref at this commit.
@@ -402,10 +402,10 @@ impl ContextMenuAction {
             Self::CopyAllInfo => "Copy info",
             Self::CopyDiffPatch => "Copy diff/patch",
             Self::GotoMergeCommit => "Go to merge commit  m",
-            Self::DrillIntoMerge => "Drill into merge  M",
+            Self::DrillIntoMerge => "Drill into merge  \\",
             Self::ShowRefsHere => "Branches / tags at this commit",
-            Self::NewBranchHere => "New branch here\u{2026}",
-            Self::NewTagHere => "New tag here\u{2026}",
+            Self::NewBranchHere => "New branch here\u{2026} (b)",
+            Self::NewTagHere => "New tag here\u{2026} (t)",
             Self::PushUpToHere => "Push the branch up to here\u{2026} (w)",
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",

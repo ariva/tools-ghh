@@ -567,7 +567,7 @@ impl App {
                     let c = &self.commits[merge_idx];
                     let suffix = note.map(|n| format!(" ({n})")).unwrap_or_default();
                     self.status_message = Some(format!(
-                        "Merged via {} {}{suffix}. b: back",
+                        "Merged via {} {}{suffix}. M: back",
                         c.short_hash(),
                         c.message
                     ));
@@ -588,7 +588,7 @@ impl App {
         }
     }
 
-    /// Return to the commit the last `m` jump started from (b). One step
+    /// Return to the commit the last `m` jump started from (`M`). One step
     /// back, not a history: the origin is forgotten once used. Scopes that
     /// `m` left (drill, filter) stay left; the commit is selected in the
     /// view as it is now.

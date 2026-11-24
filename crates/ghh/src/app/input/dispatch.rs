@@ -374,9 +374,19 @@ impl App {
                 self.jump_to_merge_point();
                 self.mark_perf_action("commit_list.action.jump_merge_point");
             }
-            KeyCode::Char('b') if self.commit_list_focus == CommitListFocus::List => {
+            // `M`: back from `m`. (It was `b`, and `M` the merge view: that
+            // is `\` now, so `b` and `t` can make a branch and a tag.)
+            KeyCode::Char('M') if self.commit_list_focus == CommitListFocus::List => {
                 self.jump_back_from_merge_point();
                 self.mark_perf_action("commit_list.action.jump_back_from_merge_point");
+            }
+            // A branch / a tag at the selected commit, as in the `.` menu.
+            KeyCode::Char(kind @ ('b' | 't'))
+                if self.commit_list_focus == CommitListFocus::List
+                    && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.mark_perf_action("commit_list.action.new_ref_here");
+                self.ask_new_ref_at_selected_commit(kind == 't');
             }
             KeyCode::Char(c @ ('{' | '}')) if self.commit_list_focus == CommitListFocus::List => {
                 self.jump_labeled(c == '}');
@@ -503,7 +513,7 @@ impl App {
                 self.mark_perf_action("commit_list.action.cycle_commit_list_view_back");
                 self.cycle_commit_list_view_back()
             }
-            KeyCode::Char('M') => {
+            KeyCode::Char('\\') => {
                 self.mark_perf_action("commit_list.action.drill_into_merge_of_selected");
                 self.drill_into_merge_of_selected()
             }

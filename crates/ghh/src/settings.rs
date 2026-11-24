@@ -323,6 +323,11 @@ pub struct RepoSettings {
     /// When a refused push offers a force-push.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force_push: Option<ForcePush>,
+    /// An image file in a diff is shown as a picture: "auto" (default),
+    /// "blocks" (coloured half blocks, always), "terminal" (the
+    /// terminal's own graphics over the half blocks) or "off".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_preview: Option<String>,
 }
 
 impl RepoSettings {
@@ -355,6 +360,7 @@ impl RepoSettings {
         take!(menu);
         take!(commit_mode);
         take!(force_push);
+        take!(image_preview);
     }
 
     /// The same settings with `debug` and `logs` in their object form,
@@ -634,6 +640,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if entry.force_push == Some(defaults.force_push.unwrap_or_default()) {
         entry.force_push = None;
+    }
+    if same(&entry.image_preview, &defaults.image_preview, "auto".into()) {
+        entry.image_preview = None;
     }
     if debug_norm(entry.debug.as_ref()) == debug_norm(defaults.debug.as_ref()) {
         entry.debug = None;
@@ -1058,6 +1067,19 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // Nothing is ever forced without the question.
       // Defaults: offer true, main false, tags false.
       force_push: { offer: true, main: false, tags: false },
+
+      // An image file (png, jpg, gif, webp, bmp) in a diff is shown as a
+      // picture under its size and date: before and after side by side.
+      // "auto" (default): the real picture in kitty and Ghostty (drawn by
+      // the terminal, when the picture is wholly in view), coloured half
+      // blocks everywhere else. "blocks": half blocks always — two pixels
+      // per character, coarse, works in every terminal.
+      // "terminal": the real picture also in iTerm2, WezTerm, VS Code,
+      // foot and Windows Terminal — not tried there yet
+      // (GHH_IMAGE_PROTOCOL=kitty|iterm2|sixel names the protocol for
+      // another terminal).
+      // "off": the text lines only.
+      image_preview: "auto",
     },
   },
 }

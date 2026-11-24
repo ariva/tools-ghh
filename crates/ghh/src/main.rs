@@ -418,6 +418,7 @@ fn run_tui(
         app.begin_session(!fresh, previous_session);
     }
     app.interactive = interactive;
+    app.apply_image_preview();
     app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_app_init(app_init_started.elapsed());
@@ -804,7 +805,7 @@ fn spawn_hang_watchdog(
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
 /// Ask the terminal to report modified keys unambiguously, when it can:
-/// only then are Ctrl+Shift+Enter (message editor) and Shift+Enter (`M`
+/// only then are Ctrl+Shift+Enter (message editor) and Shift+Enter (`\\`
 /// drill) different from Enter. A terminal without the protocol is left
 /// alone. The support
 /// question is answered at once by a real terminal; crossterm gives up

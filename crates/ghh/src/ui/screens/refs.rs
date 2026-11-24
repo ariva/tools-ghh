@@ -441,6 +441,7 @@ fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
         ),
         rect,
     );
+    super::diff::overlay_pictures(frame, text, scroll, rect);
 }
 
 fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {

@@ -145,8 +145,8 @@ answers it for ALL commits at once):
    O(commits + edges) — one ~50–100 ms pass on a 568k-commit repo, computed
    lazily on first use, cached until reload.
 
-`b` goes back to the commit `m` jumped from, so you can look at the
-merge and return. It is one step, not a history: after returning, `b` has
+`M` goes back to the commit `m` jumped from, so you can look at the
+merge and return. It is one step, not a history: after returning, `M` has
 nothing to go back to until the next `m`.
 
 `m` works from any view: drill scopes are exited, an active filter is dropped,
@@ -233,6 +233,25 @@ the diff:
   no time of a file: for a committed version the date is the commit's;
   for a staged or changed file it is the file's time on disk
   (`(staged)`, `(on disk)`, `(on disk, untracked)`).
+- An image (png, jpg, gif, webp, bmp) also gets its pixel size on those
+  lines (`800×600`) and, under them, the picture itself: before and
+  after side by side, one alone when the file was added or deleted. It
+  is drawn with coloured half blocks — two pixels per character, at most
+  72 columns wide and 24 rows high — so it is coarse: enough to tell
+  which picture it is and that it changed, not to read it. It works in
+  every terminal and scrolls with the diff. `image_preview: "off"`
+  ("Pictures of image files in a diff" in the Options view) leaves the
+  text lines only. Files over 20 MB or 40 megapixels are not drawn.
+- In kitty and Ghostty the real picture is drawn instead of the blocks
+  (by the terminal itself), when the picture is wholly in view; partly
+  scrolled out it is blocks. Nothing to set up: ghh tells the terminal
+  from its environment. Not inside tmux.
+- Other terminals with graphics — iTerm2, WezTerm, VS Code's terminal,
+  foot, Windows Terminal — were not tried yet: `image_preview:
+  "terminal"` switches real pictures on there
+  (`GHH_IMAGE_PROTOCOL=kitty|iterm2|sixel` names the protocol for one
+  ghh does not know). If a terminal leaves something behind, `Ctrl+L`
+  redraws the screen, and `"blocks"` is the way back.
 
 ## Force-push after a refused push
 
@@ -301,7 +320,7 @@ numbered 0, above the newest commit:
   commit. `U` undoes it: the commit as it was, the changes staged again.
   The setting `commit_mode: "fixup"` ("Enter in staging" in the Options
   view) makes `Enter` do what `m` does; `c` still makes a new commit.
-- It is not a commit: edit, squash, move, `m` and `M` do nothing on it, and
+- It is not a commit: edit, squash, move, `m`, `\`, `b` and `t` do nothing on it, and
   search does not match it.
 - Shown in the top-level list only, not inside a drill view or a filtered list.
 - It follows the working tree by itself: a file edited, staged or created in
@@ -428,6 +447,10 @@ Changing branches:
   are) and the reason shown. A conflict stops the pull without losing
   anything: resolve in your editor, mark resolved in staging (`Space`),
   `F` continues — or aborts back to exactly before. `U` undoes a pull.
+- A branch or a tag at any commit: in the commit list `b` (branch) or
+  `t` (tag) on the commit asks for the name — the same popups as `n` and
+  `t` in the branches and tags views and as "New branch here…" / "New
+  tag here…" in the `.` menu. `U` undoes it.
 - Push only part of your work: in the commit list `w` on a commit pushes
   the current branch up to that commit; the newer ones stay local
   (`git push origin <commit>:refs/heads/<branch>`). It asks first.
@@ -633,7 +656,7 @@ you back there on the next start:
 
 ## Search inside a merge view
 
-After `Enter` on a merge (or `M`) the list shows only what that merge
+After `Enter` on a merge (or `\`) the list shows only what that merge
 brought in. A search started there looks at those commits and nothing
 else: the popup title reads "Search this merge view: N commits", `n`/`N`
 and the `z` filter stay inside the view, suggestions come from its

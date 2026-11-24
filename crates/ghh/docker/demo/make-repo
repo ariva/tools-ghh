@@ -6,6 +6,7 @@
 set -euo pipefail
 
 REPO="${1:?usage: make-repo <dir>}"
+HERE="$(dirname "$(readlink -f "$0")")"
 mkdir -p "$REPO"
 cd "$REPO"
 git init -q -b main
@@ -54,6 +55,11 @@ def create_app():
     routes.register(app)
     return app
 EOF
+# A picture in the repository from its first commit: the scene `picture`
+# replaces it and shows the two side by side. (In the first commit, so
+# that no row of the commit list is another one than before.)
+mkdir -p docs
+cp "$HERE/assets/logo-old.png" docs/logo.png
 commit "Ines Duarte" "Initial commit"
 
 cat > shop/routes.py <<'EOF'

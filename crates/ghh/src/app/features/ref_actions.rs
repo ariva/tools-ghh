@@ -1184,6 +1184,38 @@ mod tests {
         (app, dir)
     }
 
+    /// In the commit list `b` asks for the name of a branch at the
+    /// selected commit and `t` for a tag's — the popups of the `.` menu —
+    /// and the branch is made there. Nothing on the row of uncommitted
+    /// changes.
+    #[test]
+    fn b_and_t_make_a_branch_and_a_tag_at_the_selected_commit() {
+        let (mut app, dir) = app("keys-b-t");
+        press(&mut app, KeyCode::Char('1'));
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        // An older commit, not the tip.
+        let at = app.commits.iter().position(|c| c.message == "root").unwrap();
+        app.select_commit_idx(at);
+        let root = app.commits[at].hash.clone();
+        let title = |app: &App| app.ref_choice.as_ref().map(|choice| choice.title.clone());
+
+        press(&mut app, KeyCode::Char('t'));
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        assert_eq!(title(&app).as_deref(), Some("New tag"));
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Normal));
+
+        press(&mut app, KeyCode::Char('b'));
+        assert_eq!(title(&app).as_deref(), Some("New branch"));
+        type_text(&mut app, "from-the-list");
+        press(&mut app, KeyCode::Enter);
+        let made = git::ref_hash(&dir, "refs/heads/from-the-list");
+        // Made at the selected commit (switched to or not: the popup's choice).
+        assert_eq!(made.as_deref(), Some(root.as_str()), "{:?}", app.status_message);
+        cleanup(&dir);
+    }
+
     fn cleanup(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }

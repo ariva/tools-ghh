@@ -166,6 +166,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "The changes of the selected commit beside the commit list. v in the commit list changes it too.",
     },
     Setting {
+        key: "image_preview",
+        group: "Looks",
+        label: "Pictures of image files in a diff",
+        kind: Kind::Choice(&["auto", "blocks", "terminal", "off"]),
+        default: "auto",
+        at_once: true,
+        text: "An image file (png, jpg, gif, webp, bmp) in a diff is shown as a picture under its size and date: the version before and the one after side by side. auto: the real picture in kitty and Ghostty, drawn by the terminal when the picture is wholly in view; coloured half blocks everywhere else, and for a picture that is partly scrolled out. blocks: half blocks always — two pixels per character cell, coarse, works in every terminal. terminal: the real picture also in iTerm2, WezTerm, VS Code, foot and Windows Terminal (not tried there yet; Ctrl+L redraws a garbled screen, blocks is the way back). off: the text lines only. A file over 20 MB or 40 megapixels is not drawn.",
+    },
+    Setting {
         key: "menu.options",
         group: "Looks",
         label: "Show Options view in menu",

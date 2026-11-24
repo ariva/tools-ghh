@@ -50,7 +50,7 @@ pub struct App {
     /// mainline). Computed lazily from in-memory topology; see
     /// `git::compute_merge_points`.
     pub(crate) merge_points: Option<Vec<u32>>,
-    /// Hash of the commit the last `m` jump started from; `b` returns to
+    /// Hash of the commit the last `m` jump started from; `M` returns to
     /// it. A hash, not an index: it survives a reload of the list.
     pub(crate) merge_jump_origin: Option<String>,
     /// Incremental lane engine for the Graph view.
@@ -103,6 +103,9 @@ pub struct App {
     pub interactive: bool,
     /// The open Options view (`Mode::Options`).
     pub options: Option<crate::app::features::options::OptionsState>,
+    /// The size of the diff pane the pictures in the kept diffs were
+    /// made for (`git::binary::PANE`).
+    pub picture_pane: u32,
     /// When the settings files were last looked at for somebody else's
     /// change.
     pub settings_checked: std::time::Instant,
@@ -264,6 +267,7 @@ impl App {
             interactive: false,
             options: None,
             settings_checked: std::time::Instant::now(),
+            picture_pane: 0,
             session_guard: None,
             result_after_reload: None,
             quit_now: false,
@@ -381,6 +385,7 @@ impl App {
         self.repo_watch.set_interval(resolved.watch_secs);
         self.undo.set_keep(resolved.undo_keep);
         self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
+        self.apply_image_preview();
         // The views that are open follow their pane switch.
         let panes = self.side_panes;
         if let Some(view) = self.undo_view.as_mut() {
@@ -392,6 +397,61 @@ impl App {
             if shown == refs.side.hidden {
                 refs.show_side(shown);
             }
+        }
+    }
+
+    /// `image_preview` of the settings, for the diffs read from now on;
+    /// the diffs that are kept are read again when it changed. No
+    /// pictures without Unicode (`--ascii`): there are no half blocks.
+    /// `"terminal"`: real pictures through the terminal's own graphics,
+    /// where the terminal is one known to have them — else the status
+    /// line says why it stays with half blocks.
+    pub(crate) fn apply_image_preview(&mut self) {
+        use crate::app::features::pictures;
+        use std::sync::atomic::Ordering;
+        let setting = self.settings.resolved.image_preview.clone();
+        let wanted = setting.as_deref() != Some("off") && !crate::ui::helpers::ascii_symbols();
+        if crate::git::binary::PICTURES.swap(wanted, Ordering::Relaxed) != wanted {
+            self.commit_diff_cache.clear();
+            self.commit_diff_file_cache.clear();
+        }
+        // "terminal": whatever protocol the terminal is known for, and the
+        // reason on the status line when there is none. "auto" (also when
+        // nothing is set): the same, but only the protocol that was seen
+        // working (kitty's: kitty, Ghostty), and silently half blocks
+        // elsewhere. Not in a replayed run: its screen is no terminal.
+        let asked = setting.as_deref() == Some("terminal");
+        let auto = matches!(setting.as_deref(), None | Some("auto"));
+        if wanted && self.interactive && (asked || auto) {
+            match pictures::start(&self.repo_path, auto) {
+                Ok(protocol) => tracing::info!("pictures: drawn by the terminal ({protocol:?})"),
+                Err(why) => {
+                    pictures::stop();
+                    tracing::info!("pictures: half blocks ({why})");
+                    if asked {
+                        self.status_message = Some(format!("Pictures stay half blocks: {why}."));
+                    }
+                }
+            }
+        } else {
+            pictures::stop();
+        }
+    }
+
+    /// Once per main-loop turn: the diff pane has another size than the
+    /// pictures were made for (a dragged border, another view, a resized
+    /// terminal) — the diffs are read again, so their pictures fit.
+    pub(crate) fn maybe_refit_pictures(&mut self) {
+        let pane = crate::git::binary::PANE.load(std::sync::atomic::Ordering::Relaxed);
+        if pane == self.picture_pane {
+            return;
+        }
+        self.picture_pane = pane;
+        self.commit_diff_cache.clear();
+        self.commit_diff_file_cache.clear();
+        let repo = self.repo_path.clone();
+        if let Some(staging) = self.staging.as_mut() {
+            staging.refresh_diff(&repo);
         }
     }
 

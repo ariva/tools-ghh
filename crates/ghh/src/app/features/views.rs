@@ -68,6 +68,8 @@ impl App {
             "f: fetch".into(),
             "F: pull".into(),
             "w: push up to here".into(),
+            "b: new branch".into(),
+            "t: new tag".into(),
             "-: previous branch".into(),
             "U: undo".into(),
             format!("l: view {}", self.commit_list_view.label()),

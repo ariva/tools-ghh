@@ -3,5 +3,7 @@
 # (a commit or a stash made while recording gets the same date on every
 # run) and with GHH_DEMO set (durations in status texts show as zero).
 # Two recordings of one scene are then the same picture, byte for byte.
-export GHH_DEMO=1 DONT_FAKE_MONOTONIC=1
+# The recorder's terminal (xterm.js) shows 24-bit colours and does not say
+# so: pictures in a diff are drawn in their own colours.
+export GHH_DEMO=1 DONT_FAKE_MONOTONIC=1 COLORTERM=truecolor
 exec faketime -f '2026-03-04 09:30:00' /usr/local/libexec/ghh "$@"

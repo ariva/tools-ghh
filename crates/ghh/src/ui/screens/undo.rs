@@ -108,6 +108,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
             ),
             changes_rect,
         );
+        super::diff::overlay_pictures(frame, text, scroll, changes_rect);
     }
 
     let quiet = Style::default().fg(crate::ui::helpers::MUTED);

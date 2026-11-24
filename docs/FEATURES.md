@@ -30,9 +30,9 @@ Keys: `v`, `Tab`
 
 ### Which pull request brought this commit in
 
-Keys: `m`, `b`
+Keys: `m`, `M`
 
-On any commit, `m` jumps to the merge that brought it into the main line — the pull request it belonged to. `b` goes back to where you were. The Details pane names that merge for the selected commit without jumping.
+On any commit, `m` jumps to the merge that brought it into the main line — the pull request it belonged to. `M` goes back to where you were. The Details pane names that merge for the selected commit without jumping.
 
 <p><img src="assets/features/merge-jump.png" alt="After m: the cursor is on the merge commit of the pull request" width="860"></p>
 
@@ -299,6 +299,14 @@ The Options view lists every setting with its value; the pane beside it says wha
 <p><img src="assets/features/options-changed.png" alt="A changed value stands out; Undo is no longer named in the first line" width="860"></p>
 
 <p><img src="assets/features/options-restore.png" alt="Restore default settings asks first and lists what will change" width="860"></p>
+
+### A changed image is shown as a picture
+
+Keys: `v`, `s`
+
+A binary file in a diff says how large it was and is, and from when. When it is an image, the picture follows: the version before and the one after side by side, drawn with coloured half blocks. Coarse, but enough to see which picture it is and that it changed, in any terminal. In kitty and Ghostty the terminal draws the real picture instead. A setting switches it off.
+
+<p><img src="assets/features/image-diff.png" alt="A changed image in staging: size and date before and after, the two pictures side by side" width="860"></p>
 
 ### Every screen lists its own keys
 

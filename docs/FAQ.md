@@ -23,7 +23,7 @@ file, and `just check` fails on a number out of order.
 | 1.4 | How do I change how the graph is drawn? | `l` cycles focused (gitk-style), graph and simple; `L` goes the other way | [architecture](ARCHITECTURE.md#the-commit-graph) |
 | 1.5 | How do I hide the commits of a merged branch? | `Space` on the merge collapses and expands it | |
 | 1.6 | How do I see only what one merge brought in? | `Enter` on the merge drills in; `Esc` or `Backspace` goes back (the first line of the screen says so while you are inside) | |
-| 1.7 | Which pull request did this commit come in with? | `m` jumps to the merge that brought it to the main line; `b` goes back to the commit you came from | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
+| 1.7 | Which pull request did this commit come in with? | `m` jumps to the merge that brought it to the main line; `M` goes back to the commit you came from | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
 | 1.8 | How do I jump between branch tips and tags? | `{` and `}`: previous and next labelled commit | |
 | 1.9 | How do I go to a commit's parent or child? | `[` first parent, `]` nearest child | |
 | 1.10 | How do I list commits strictly by date? | `o` switches between topological order and date order | |
@@ -59,6 +59,8 @@ file, and `just check` fails on a number out of order.
 | 1.40 | What does `no +27` in the Merged column of a branch or tag mean? | it is not merged into the main branch: 27 of its commits are not there. `yes` = all of it is in the main branch (deleting it loses nothing), `main` = the main branch itself. The Details pane under the list says it in a sentence, and the commits pane marks those commits with `+` | [branches and tags](BRANCHES-AND-TAGS.md#columns) |
 | 1.41 | My push was refused after I rewrote a commit that was already pushed. | ghh asks whether to force-push: a DANGER question that lists the commits the remote would lose, No preselected; Yes pushes only while the remote is still at the commit shown, and `U` puts the old one back. Not offered for the main branch and for tags unless the settings allow it (`O`, group Force-push) | [README](../README.md#force-push-after-a-refused-push) |
 | 1.42 | A diff only says a file is binary. How big is it, and from when? | the diff names it with size and date before and after: `before  48.2 KB  2026-03-01 14:20  (commit a1b2c3d)` / `after …`. The date of a committed version is its commit's; of a staged or changed file, the file's time on disk | [README](../README.md#changed-files-beside-the-diff) |
+| 1.43 | Can I see an image that changed, not only its size? | yes: under the size and date lines of a png, jpg, gif, webp or bmp the diff shows the picture, before and after side by side, drawn with coloured half blocks (coarse: two pixels per character). Switch it off with `image_preview: "off"` (`O`: Pictures of image files in a diff) | [README](../README.md#changed-files-beside-the-diff) |
+| 1.44 | How do I make a branch or a tag at a commit I see in the list? | put the cursor on it and press `b` (branch) or `t` (tag); a name is asked. Also in the `.` menu. `U` undoes it | [README](../README.md#branches-and-tags-b-t) |
 
 ## 2. Finding commits
 

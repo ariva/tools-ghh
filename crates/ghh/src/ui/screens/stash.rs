@@ -72,6 +72,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
             .border_style(border(stash.diff_focused)),
     );
     frame.render_widget(diff, diff_rect);
+    super::diff::overlay_pictures(frame, &stash.diff_lines, stash.diff_scroll, diff_rect);
 
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();

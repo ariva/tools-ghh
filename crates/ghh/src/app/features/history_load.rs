@@ -84,6 +84,7 @@ impl App {
         self.maybe_poll_refs();
         self.maybe_poll_undo_changes();
         self.maybe_reload_settings();
+        self.maybe_refit_pictures();
         self.maybe_finish_net_job();
         if let Some(rx) = self.initial_history_loader_rx.take() {
             match rx.try_recv() {
@@ -772,7 +773,7 @@ mod tests {
         assert_eq!(app.list_state.offset(), 1);
     }
 
-    /// M / Shift+Enter: drill into the containing merge — merge pinned as
+    /// `\` / Shift+Enter: drill into the containing merge — merge pinned as
     /// the header row, ORIGINAL commit selected inside; Backspace restores
     /// the outer view (cursor + scroll) exactly.
     #[test]
@@ -1219,7 +1220,7 @@ mod tests {
         search(&mut app, "fix");
         assert!(app.search.matches_scoped);
         let outside = (0..6).find(|i| !scope.contains(i)).unwrap();
-        // (What `m` and `b` use to show a commit that is not in the view.)
+        // (What `m` and `M` use to show a commit that is not in the view.)
         assert_eq!(app.reveal_and_select_commit(outside), Ok(Some("left drill view")));
         assert!(app.drill_stack.is_empty(), "the jump left the view");
         assert!(app.search.matches.is_empty());
@@ -1402,8 +1403,9 @@ mod tests {
         };
         let header = at("── Merges and branches");
         assert_eq!(at("m  "), header + 1);
-        assert_eq!(at("b  "), header + 2);
-        assert_eq!(at("M, S-Enter"), header + 3);
+        assert_eq!(at("M  "), header + 2);
+        assert_eq!(at("\\, S-Enter"), header + 3);
+        assert_eq!(at("b / t"), header + 4);
     }
 
     /// b after m: back on the commit the jump started from, once.

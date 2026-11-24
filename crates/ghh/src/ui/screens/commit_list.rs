@@ -537,6 +537,7 @@ fn render_diff_panels(
         );
         frame.render_widget(Clear, diff_sections[1]);
         frame.render_widget(diff_para, diff_sections[1]);
+        super::diff::overlay_pictures(frame, diff_lines, app.commit_diff_scroll, diff_sections[1]);
         if let Some(files_rect) = files_rect {
             // Room for the path: borders, cursor column, then the row's
             // own status and counts.

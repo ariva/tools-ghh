@@ -36,10 +36,118 @@ pub fn render_diff_window(lines: &[String], scroll: usize, area_height: u16) -> 
     render_diff_lines(&lines[start..end])
 }
 
+/// The diff of `lines` was just drawn into `area` (a bordered pane) from
+/// line `scroll` on. Where real pictures are on
+/// (`app::features::pictures`), each picture that is wholly inside the
+/// pane is drawn over its half blocks. One that is partly scrolled out
+/// stays half blocks: a terminal picture cannot be cut.
+pub fn overlay_pictures(frame: &mut ratatui::Frame, lines: &[String], scroll: usize, area: ratatui::layout::Rect) {
+    use crate::git::binary::{PICTURE_ROW, PICTURE_SOURCE};
+    let inner = ratatui::layout::Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    };
+    // Pictures are made for the pane they are shown in (`git::binary`).
+    crate::git::binary::PANE.store(
+        u32::from(inner.width) << 16 | u32::from(inner.height),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let shown = lines.iter().enumerate().skip(scroll).take(usize::from(inner.height));
+    for (index, line) in shown {
+        if !line.starts_with(PICTURE_ROW) {
+            continue;
+        }
+        // `<source> <column> <columns> <rows>` per picture of the row.
+        for note in line.split(PICTURE_SOURCE).skip(1) {
+            let fields: Vec<&str> = note.split('\u{3}').collect();
+            let [source, column, columns, rows] = fields[..] else {
+                continue;
+            };
+            let (Ok(column), Ok(columns), Ok(rows)) =
+                (column.parse::<u16>(), columns.parse::<u16>(), rows.parse::<u16>())
+            else {
+                continue;
+            };
+            let place = ratatui::layout::Rect {
+                x: inner.x + column,
+                y: inner.y + (index - scroll) as u16,
+                width: columns,
+                height: rows,
+            };
+            if place.right() > inner.right() || place.bottom() > inner.bottom() {
+                continue;
+            }
+            crate::app::features::pictures::with_picture(source, columns, rows, |picture| {
+                frame.render_widget(ratatui_image::Image::new(picture), place);
+            });
+        }
+    }
+}
+
+/// A colour of a picture as this terminal can show it: as it is with
+/// true colour, else the nearest of the 216 colours of the 256 palette.
+fn picture_colour(hex: &str, true_colour: bool) -> Option<Color> {
+    let part = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+    let (r, g, b) = (part(0)?, part(2)?, part(4)?);
+    Some(match true_colour {
+        true => Color::Rgb(r, g, b),
+        false => {
+            // The 6x6x6 cube of the palette has these levels, not even
+            // steps; a grey is nearer on the ramp of 24 greys after it.
+            const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+            let step = |c: u8| {
+                (0..6u8).min_by_key(|level| (i16::from(LEVELS[usize::from(*level)]) - i16::from(c)).abs()).unwrap_or(0)
+            };
+            let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+            if high - low < 12 && (8..=238).contains(&low) {
+                Color::Indexed(232 + (u16::from(low).saturating_sub(8) / 10).min(23) as u8)
+            } else {
+                Color::Indexed(16 + 36 * step(r) + 6 * step(g) + step(b))
+            }
+        }
+    })
+}
+
+/// A row of a picture (`git::binary::PICTURE_ROW`): per cell an upper
+/// half block in the colour of the upper pixel on the colour of the lower.
+fn picture_row(cells: &str, true_colour: bool) -> Line<'static> {
+    // After the cells of a first row: where the whole picture is (for
+    // `overlay_pictures`), not something to draw.
+    let cells = cells.split(crate::git::binary::PICTURE_SOURCE).next().unwrap_or("");
+    let mut spans = Vec::with_capacity(cells.len() / 12);
+    let mut at = 0;
+    while let Some(cell) = cells.get(at..at + 12) {
+        at += 12;
+        spans.push(
+            match (picture_colour(&cell[..6], true_colour), picture_colour(&cell[6..], true_colour)) {
+                (Some(upper), Some(lower)) => {
+                    Span::styled("\u{2580}", Style::default().fg(upper).bg(lower))
+                }
+                // An empty cell (dashes), or a row that is not what it should be.
+                _ => Span::raw(" "),
+            },
+        );
+    }
+    Line::from(spans)
+}
+
+/// Does the terminal say it shows 24-bit colours?
+fn true_colour() -> bool {
+    static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KNOWN.get_or_init(|| {
+        std::env::var("COLORTERM").is_ok_and(|value| value == "truecolor" || value == "24bit")
+    })
+}
+
 fn render_diff_lines(lines: &[String]) -> Vec<Line<'static>> {
     lines
         .iter()
         .map(|line| {
+            if let Some(cells) = line.strip_prefix(crate::git::binary::PICTURE_ROW) {
+                return picture_row(cells, true_colour());
+            }
             let style = if line == "Loading commit data..." {
                 Style::default().fg(crate::ui::helpers::MUTED)
             } else if line.starts_with('+') && !line.starts_with("+++") {
@@ -85,6 +193,74 @@ fn sanitize_diff_line(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{render_diff_window, sanitize_diff_line};
+
+    /// With real pictures on, a picture that is wholly in the pane is
+    /// handed to the terminal (here: as sixel, an escape sequence in its
+    /// first cell); one that is partly scrolled out stays half blocks, and
+    /// with real pictures off nothing is drawn over them.
+    #[test]
+    fn whole_pictures_are_drawn_by_the_terminal() {
+        use crate::app::features::pictures;
+        use crate::git::refs::testing::{repo, run};
+        use ratatui::{Terminal, backend::TestBackend, layout::Rect, widgets::{Block, Borders, Paragraph}};
+        let dir = repo("overlay");
+        image::RgbImage::from_pixel(40, 40, image::Rgb([200, 30, 30])).save(dir.join("red.png")).unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "a picture"]);
+        let text = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        let first = lines.iter().position(|line| line.starts_with('\u{1}')).unwrap();
+        // The cell where the picture starts, for a scroll position.
+        let cell_at = |scroll: usize| -> String {
+            let area = Rect::new(0, 0, 80, 30);
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let pane = Paragraph::new(render_diff_window(&lines, scroll, area.height))
+                        .block(Block::default().borders(Borders::ALL));
+                    frame.render_widget(pane, area);
+                    super::overlay_pictures(frame, &lines, scroll, area);
+                })
+                .unwrap();
+            // Border, then the margin of two cells.
+            let y = 1 + first.saturating_sub(scroll) as u16;
+            terminal.backend().buffer()[(3, y)].symbol().to_string()
+        };
+        pictures::stop();
+        assert_eq!(cell_at(0), "\u{2580}", "off: the half blocks");
+        pictures::start_for_test(&dir, ratatui_image::picker::ProtocolType::Sixel);
+        assert!(cell_at(0).contains("\u{1b}P"), "in view: a sixel sequence, not {:?}", cell_at(0));
+        // Scrolled so that its first rows are above the pane: the rows
+        // that are left are half blocks.
+        assert_eq!(cell_at(first + 3), "\u{2580}");
+        pictures::stop();
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A picture row becomes half blocks: the upper pixel is the
+    /// foreground, the lower the background; dashes are an empty cell.
+    /// Without true colour the nearest palette colour is used.
+    #[test]
+    fn picture_rows_are_drawn_as_half_blocks() {
+        use ratatui::style::Color;
+        let row = super::picture_row("------------ff000000ff00", true);
+        assert_eq!(row.spans.len(), 2);
+        assert_eq!(row.spans[0].content, " ");
+        assert_eq!(row.spans[1].content, "\u{2580}");
+        assert_eq!(row.spans[1].style.fg, Some(Color::Rgb(255, 0, 0)));
+        assert_eq!(row.spans[1].style.bg, Some(Color::Rgb(0, 255, 0)));
+        let row = super::picture_row("ff0000ffffff", false);
+        assert_eq!(row.spans[0].style.fg, Some(Color::Indexed(196)), "pure red of the cube");
+        assert_eq!(row.spans[0].style.bg, Some(Color::Indexed(231)), "white of the cube");
+        // A dark grey is a grey of the ramp, not the cube's lightest dark.
+        let row = super::picture_row("1e1e1e5f8787", false);
+        assert_eq!(row.spans[0].style.fg, Some(Color::Indexed(234)));
+        assert_eq!(row.spans[0].style.bg, Some(Color::Indexed(66)), "95,135,135 is a level of the cube");
+        // In a diff: found by its first character, drawn as a row.
+        let lines = vec!["text".to_string(), format!("{}0000ff0000ff", crate::git::binary::PICTURE_ROW)];
+        let drawn = render_diff_window(&lines, 0, 6);
+        assert_eq!(drawn[1].spans[0].content, "\u{2580}");
+    }
 
     fn sample(count: usize) -> Vec<String> {
         (0..count).map(|i| format!("line {i}")).collect()

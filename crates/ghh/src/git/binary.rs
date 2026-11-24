@@ -4,8 +4,243 @@
 //! is from. git keeps no time of a file: for a committed version the date
 //! is the commit's, for one on disk the file's modification time.
 
+//!
+//! When the file is an image ghh can read, the picture follows: rows of
+//! half-cell pixels (`PICTURE_ROW` lines), which every diff pane draws as
+//! coloured half-blocks. Coarse — two pixels per character cell — but it
+//! works in every terminal. (Real pictures through a terminal's graphics
+//! protocol: ticket G-0020, phase 2.)
+
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Pictures are put into the diffs (`image_preview` of the settings).
+pub static PICTURES: AtomicBool = AtomicBool::new(true);
+
+/// First character of a line that is a row of a picture, not text. After
+/// it, twelve hex digits per cell: the colour of the upper half pixel,
+/// then of the lower one (`rrggbbrrggbb`); twelve dashes: an empty cell.
+pub const PICTURE_ROW: char = '\u{1}';
+
+/// In the first row of a picture, after its cells: where the whole
+/// picture can be read from, for a terminal that draws real pictures.
+/// One per picture of the row, each `<source>\u{3}<column>\u{3}<columns>
+/// \u{3}<rows>`: `blob:<id>` or `disk:<path in the repository>`, the cell
+/// the picture starts at, and its size in cells.
+pub const PICTURE_SOURCE: char = '\u{2}';
+const FIELD: char = '\u{3}';
+
+/// Where a version of a file is read from.
+#[derive(Clone)]
+enum Source {
+    Blob(String),
+    Disk(String),
+}
+
+impl Source {
+    fn text(&self) -> String {
+        match self {
+            Self::Blob(id) => format!("blob:{id}"),
+            Self::Disk(path) => format!("disk:{path}"),
+        }
+    }
+}
+
+/// The bytes a `PICTURE_SOURCE` names; `None` when they are gone or too
+/// many.
+pub fn source_bytes(repo: &Path, source: &str) -> Option<Vec<u8>> {
+    let bytes = match source.split_once(':')? {
+        ("blob", id) => git_bytes(repo, &["cat-file", "blob", id])?,
+        ("disk", path) => {
+            let root = git(repo, &["rev-parse", "--show-toplevel"])?;
+            std::fs::read(Path::new(&root).join(path)).ok()?
+        }
+        _ => return None,
+    };
+    (bytes.len() as u64 <= MOST_BYTES).then_some(bytes)
+}
+
+/// The largest a picture is drawn, in cells, while the size of the pane
+/// is not known: one alone, and each of two side by side (before and
+/// after). A row is two pixels high.
+const ALONE: (u32, u32) = (72, 24);
+const BESIDE: (u32, u32) = (38, 20);
+
+/// Inner size of the diff pane last drawn, in cells (`columns << 16 |
+/// rows`; 0: not known). The UI notes it; pictures are made to fill it.
+pub static PANE: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PANE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The boxes for a pane: a picture alone takes the pane's width, and of
+/// its height what the lines above the picture leave, so that the whole
+/// picture is in view at once; two side by side share the width.
+fn boxes() -> ((u32, u32), (u32, u32)) {
+    // Tests run side by side and each draws panes of its own: a test
+    // sees only the pane it names itself.
+    #[cfg(test)]
+    let pane = TEST_PANE.with(|pane| pane.get());
+    #[cfg(not(test))]
+    let pane = PANE.load(Ordering::Relaxed);
+    let (columns, rows) = (pane >> 16, pane & 0xffff);
+    if columns < 20 || rows < 10 {
+        return (ALONE, BESIDE);
+    }
+    // Margins of two cells; the header, name, before / after and caption
+    // lines above. Bounded: a row of the text is twelve characters a cell.
+    let height = rows.saturating_sub(7).clamp(6, 100);
+    let alone = (columns.saturating_sub(4).min(240), height);
+    let beside = ((columns.saturating_sub(6) / 2).min(120), height);
+    (alone, beside)
+}
+/// Not decoded beyond these: the bytes of the file, its pixels.
+const MOST_BYTES: u64 = 20 * 1024 * 1024;
+const MOST_PIXELS: u64 = 40_000_000;
+
+/// A version of an image file: its pixel size, and its pixels scaled
+/// down to a box — or why there is no picture.
+struct Picture {
+    size: Option<(u32, u32)>,
+    pixels: Result<image::RgbImage, &'static str>,
+    /// Where the whole picture is, when it is known.
+    source: Option<Source>,
+}
+
+fn is_image_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
+        .iter()
+        .any(|ext| lower.ends_with(&format!(".{ext}")))
+}
+
+/// Decode `bytes` and scale the picture down to `fit` cells (never up).
+fn picture_of(bytes: &[u8], fit: (u32, u32)) -> Picture {
+    let reader = match image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
+        Ok(reader) => reader,
+        Err(_) => return Picture { size: None, pixels: Err("not a readable image"), source: None },
+    };
+    let Ok((width, height)) = reader.into_dimensions() else {
+        return Picture { size: None, pixels: Err("not a readable image"), source: None };
+    };
+    let size = Some((width, height));
+    if u64::from(width) * u64::from(height) > MOST_PIXELS {
+        return Picture { size, pixels: Err("too large"), source: None };
+    }
+    let Ok(decoded) = image::load_from_memory(bytes) else {
+        return Picture { size, pixels: Err("not a readable image"), source: None };
+    };
+    // A cell is one pixel wide and two high: the box in pixels.
+    let (most_w, most_h) = (fit.0, fit.1 * 2);
+    let scaled = match width > most_w || height > most_h {
+        true => decoded.resize(most_w, most_h, image::imageops::FilterType::Triangle),
+        false => decoded,
+    };
+    // Transparent parts over the dark ground the panes have.
+    let mut flat = image::RgbImage::from_pixel(scaled.width(), scaled.height(), image::Rgb([30, 30, 46]));
+    for (x, y, pixel) in scaled.to_rgba8().enumerate_pixels() {
+        let alpha = u32::from(pixel[3]);
+        let ground = flat.get_pixel(x, y).0;
+        let mix = |c: usize| ((u32::from(pixel[c]) * alpha + u32::from(ground[c]) * (255 - alpha)) / 255) as u8;
+        flat.put_pixel(x, y, image::Rgb([mix(0), mix(1), mix(2)]));
+    }
+    Picture { size, pixels: Ok(flat), source: None }
+}
+
+/// The rows of one picture, each `width` cells wide (shorter pictures
+/// are padded with empty cells so two can stand side by side).
+fn picture_rows(pixels: &image::RgbImage, width: u32) -> Vec<String> {
+    let hex = |x: u32, y: u32| -> String {
+        match (x < pixels.width() && y < pixels.height()).then(|| pixels.get_pixel(x, y).0) {
+            Some([r, g, b]) => format!("{r:02x}{g:02x}{b:02x}"),
+            // Under the last row of an odd height: the ground.
+            None => "1e1e2e".to_string(),
+        }
+    };
+    (0..pixels.height().div_ceil(2))
+        .map(|row| {
+            (0..width)
+                .map(|x| match x < pixels.width() {
+                    true => format!("{}{}", hex(x, row * 2), hex(x, row * 2 + 1)),
+                    false => "------------".to_string(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The pictures of a binary file, as lines: a caption, then the rows —
+/// before and after side by side when both are there.
+fn picture_lines(before: Option<&Picture>, after: Option<&Picture>) -> Vec<String> {
+    let mut lines = Vec::new();
+    fn drawn(picture: Option<&Picture>) -> Option<&image::RgbImage> {
+        picture.and_then(|picture| picture.pixels.as_ref().ok())
+    }
+    for (name, picture) in [("before", before), ("after", after)] {
+        if let Some(Picture { pixels: Err(why), .. }) = picture {
+            lines.push(format!("  ({name}: picture not shown: {why})"));
+        }
+    }
+    // What a terminal with graphics needs to draw the whole picture in
+    // the place of the half blocks: appended to the first row.
+    let reference = |picture: Option<&Picture>, column: u32| -> String {
+        match picture.and_then(|p| Some((p.source.as_ref()?, p.pixels.as_ref().ok()?))) {
+            Some((source, pixels)) => format!(
+                "{PICTURE_SOURCE}{}{FIELD}{column}{FIELD}{}{FIELD}{}",
+                source.text(),
+                pixels.width(),
+                pixels.height().div_ceil(2)
+            ),
+            None => String::new(),
+        }
+    };
+    const MARGIN: u32 = 2;
+    let margin = "------------".repeat(MARGIN as usize);
+    match (drawn(before), drawn(after)) {
+        (Some(old), Some(new)) => {
+            let width = old.width().max(8);
+            lines.push(format!("  {:<w$}  after", "before", w = width as usize));
+            let (left, right) = (picture_rows(old, width), picture_rows(new, new.width()));
+            let empty_left = "------------".repeat(width as usize);
+            for row in 0..left.len().max(right.len()) {
+                let sources = match row {
+                    0 => reference(before, MARGIN) + &reference(after, MARGIN + width + MARGIN),
+                    _ => String::new(),
+                };
+                lines.push(format!(
+                    "{PICTURE_ROW}{margin}{}{margin}{}{sources}",
+                    left.get(row).unwrap_or(&empty_left),
+                    right.get(row).map_or("", String::as_str)
+                ));
+            }
+        }
+        (Some(only), None) | (None, Some(only)) => {
+            let which = if drawn(before).is_some() { before } else { after };
+            for (index, row) in picture_rows(only, only.width()).into_iter().enumerate() {
+                let sources = if index == 0 { reference(which, MARGIN) } else { String::new() };
+                lines.push(format!("{PICTURE_ROW}{margin}{row}{sources}"));
+            }
+        }
+        (None, None) => {}
+    }
+    lines
+}
+
+fn git_bytes(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new("git").arg("-C").arg(repo).args(args).output().ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// "   800×600", or nothing when the size is not known.
+fn pixel_size(picture: Option<&Picture>) -> String {
+    match picture.and_then(|picture| picture.size) {
+        Some((width, height)) => format!("   {width}\u{d7}{height}"),
+        None => String::new(),
+    }
+}
 
 /// The two versions a patch compares.
 pub enum BinarySides {
@@ -60,13 +295,36 @@ fn side_text(size: Option<u64>, date: Option<&str>, label: &str) -> String {
 
 /// The untracked binary file `path`, as one line.
 pub fn untracked_binary(repo: &Path, path: &str) -> String {
-    match disk_meta(repo, path) {
-        Some((size, when)) => format!(
-            "Binary file {path}\n  after   {}",
-            side_text(Some(size), when.as_deref(), "on disk, untracked")
-        ),
-        None => format!("(binary or unreadable: {path})"),
+    let Some((size, when)) = disk_meta(repo, path) else {
+        return format!("(binary or unreadable: {path})");
+    };
+    let picture = disk_picture(repo, path, size, boxes().0);
+    let mut text = format!(
+        "Binary file {path}\n  after   {}{}",
+        side_text(Some(size), when.as_deref(), "on disk, untracked"),
+        pixel_size(picture.as_ref())
+    );
+    for line in picture_lines(None, picture.as_ref()) {
+        text.push('\n');
+        text.push_str(&line);
     }
+    text
+}
+
+/// The picture of the file on disk, when pictures are on and it is an
+/// image of a size that is read.
+fn disk_picture(repo: &Path, path: &str, size: u64, fit: (u32, u32)) -> Option<Picture> {
+    if !PICTURES.load(Ordering::Relaxed) || !is_image_path(path) {
+        return None;
+    }
+    if size > MOST_BYTES {
+        return Some(Picture { size: None, pixels: Err("too large"), source: None });
+    }
+    let root = git(repo, &["rev-parse", "--show-toplevel"])?;
+    let bytes = std::fs::read(Path::new(&root).join(path)).ok()?;
+    let mut picture = picture_of(&bytes, fit);
+    picture.source = Some(Source::Disk(path.to_string()));
+    Some(picture)
 }
 
 /// `patch` with every "Binary files … differ" line replaced by:
@@ -142,16 +400,36 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
             false => new_name.strip_prefix("b/").unwrap_or(new_name),
         };
         out.push_str(&format!("Binary file {path}\n"));
+        let disk = disk_meta(repo, path);
+        let disk_date = disk.as_ref().and_then(|(_, when)| when.as_deref());
+        // The pictures, when the file is an image: both sides in boxes
+        // that fit beside each other, one alone in a larger box.
+        let wanted = PICTURES.load(Ordering::Relaxed) && is_image_path(path);
+        let fit = if added || deleted { boxes().0 } else { boxes().1 };
+        let blob_picture = |id: &str| -> Option<Picture> {
+            if !wanted {
+                return None;
+            }
+            match blob_size(id) {
+                Some(size) if size > MOST_BYTES => Some(Picture { size: None, pixels: Err("too large"), source: None }),
+                Some(_) => git_bytes(repo, &["cat-file", "blob", id]).map(|bytes| {
+                    let mut picture = picture_of(&bytes, fit);
+                    picture.source = Some(Source::Blob(id.to_string()));
+                    picture
+                }),
+                None => None,
+            }
+        };
+        let (mut old_picture, mut new_picture) = (None, None);
         if !added {
             let side = match sides {
                 BinarySides::Unstaged => side_text(blob_size(&old_id), None, "staged, or the last commit"),
                 _ => from_commit(&old_id, &before_commit),
             };
-            out.push_str(&format!("  before  {side}\n"));
+            old_picture = blob_picture(&old_id);
+            out.push_str(&format!("  before  {side}{}\n", pixel_size(old_picture.as_ref())));
         }
         if !deleted {
-            let disk = disk_meta(repo, path);
-            let disk_date = disk.as_ref().and_then(|(_, when)| when.as_deref());
             let side = match sides {
                 BinarySides::Revs { .. } => from_commit(&new_id, &after_commit),
                 // The index holds the content: its size; the time is the
@@ -161,7 +439,18 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
                     side_text(disk.as_ref().map(|(size, _)| *size), disk_date, "on disk")
                 }
             };
-            out.push_str(&format!("  after   {side}\n"));
+            new_picture = match sides {
+                // Not in git yet: the file itself.
+                BinarySides::Unstaged if wanted => {
+                    disk_picture(repo, path, disk.as_ref().map_or(0, |(size, _)| *size), fit)
+                }
+                _ => blob_picture(&new_id),
+            };
+            out.push_str(&format!("  after   {side}{}\n", pixel_size(new_picture.as_ref())));
+        }
+        for line in picture_lines(old_picture.as_ref(), new_picture.as_ref()) {
+            out.push_str(&line);
+            out.push('\n');
         }
     }
     out
@@ -171,6 +460,84 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
 mod tests {
     use super::*;
     use crate::git::refs::testing::{repo, run};
+
+    /// An image file: its pixel size on the text lines, and the picture
+    /// as rows of half-cell pixels — one alone, before and after side by
+    /// side; a file that is no image says so; switched off, text only.
+    #[test]
+    fn image_files_are_followed_by_their_picture() {
+        let dir = repo("pictures");
+        let save = |name: &str, colours: [[u8; 3]; 4]| {
+            let mut picture = image::RgbImage::new(2, 2);
+            for (index, colour) in colours.into_iter().enumerate() {
+                picture.put_pixel(index as u32 % 2, index as u32 / 2, image::Rgb(colour));
+            }
+            picture.save(dir.join(name)).unwrap();
+        };
+        let (red, green, blue, white) = ([255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]);
+        save("dot.png", [red, green, blue, white]);
+        std::fs::write(dir.join("broken.png"), [0u8, 1, 2, 3, 0, 0, 0]).unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "pictures"]);
+        let added = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        let rows = |text: &str| -> Vec<String> {
+            (text.lines())
+                .filter_map(|line| line.strip_prefix(PICTURE_ROW))
+                // Without the note for terminals with graphics.
+                .map(|row| row.split(PICTURE_SOURCE).next().unwrap_or("").to_string())
+                .collect()
+        };
+        // 2x2 pixels are one row of two cells: upper pixel, lower pixel.
+        let margin = "------------".repeat(2);
+        assert_eq!(rows(&added), [format!("{margin}ff00000000ff00ff00ffffff")], "{added}");
+        assert!(added.contains("2\u{d7}2"), "the pixel size: {added}");
+        // The first row says where the whole picture is, where it stands
+        // and how large: column 2, 2 cells wide, 1 row.
+        let note = added.split(PICTURE_SOURCE).nth(1).unwrap().lines().next().unwrap();
+        let fields: Vec<&str> = note.split(FIELD).collect();
+        assert!(fields[0].starts_with("blob:") && fields[1..] == ["2", "2", "1"], "{fields:?}");
+        let bytes = source_bytes(&dir, fields[0]).unwrap();
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 2);
+        assert!(added.contains("(after: picture not shown: not a readable image)"), "{added}");
+
+        // Changed: before and after in one row, under a caption.
+        save("dot.png", [white, white, white, white]);
+        run(&dir, &["commit", "-qam", "all white"]);
+        let changed = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        assert!(changed.contains("  before    after"), "{changed}");
+        let both = rows(&changed);
+        assert_eq!(both.len(), 1, "{changed}");
+        assert!(both[0].contains("ff00000000ff") && both[0].ends_with("ffffffffffffffffffffffff"), "{}", both[0]);
+
+        // On disk, not staged: read from the file.
+        save("dot.png", [blue, blue, blue, blue]);
+        let files = crate::git::load_status(&dir).unwrap();
+        let unstaged = crate::git::get_file_diff(&dir, &files[0]).unwrap();
+        assert!(rows(&unstaged)[0].ends_with("0000ff0000ff0000ff0000ff"), "{unstaged}");
+
+        // Larger than the box: scaled down, proportions kept (4:1).
+        image::RgbImage::from_pixel(400, 100, image::Rgb(green)).save(dir.join("wide.png")).unwrap();
+        let files = crate::git::load_status(&dir).unwrap();
+        let wide = (files.iter()).find(|f| f.path == "wide.png").unwrap();
+        let untracked = crate::git::get_file_diff(&dir, wide).unwrap();
+        let drawn = rows(&untracked);
+        assert!(untracked.contains("400\u{d7}100"), "{untracked}");
+        assert_eq!((drawn[0].len() / 12 - 2, drawn.len()), (72, 9), "72 cells wide, 18 pixels high");
+
+        // The pane is known: a picture alone fills its width or its
+        // height, whichever is reached first (200x60 cells: 196 wide).
+        TEST_PANE.with(|pane| pane.set(200 << 16 | 60));
+        let fitted = rows(&crate::git::get_file_diff(&dir, wide).unwrap());
+        TEST_PANE.with(|pane| pane.set(0));
+        assert_eq!((fitted[0].len() / 12 - 2, fitted.len()), (196, 25), "400x100 scaled down to the width");
+
+        // Switched off: the text lines only.
+        PICTURES.store(false, Ordering::Relaxed);
+        let plain = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        PICTURES.store(true, Ordering::Relaxed);
+        assert!(rows(&plain).is_empty() && plain.contains("Binary file dot.png"), "{plain}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     #[test]
     fn sizes_read_like_a_file_manager_writes_them() {

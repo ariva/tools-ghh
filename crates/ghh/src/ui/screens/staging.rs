@@ -130,6 +130,7 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     ))
     .block(diff_block);
     frame.render_widget(diff_para, rect);
+    super::diff::overlay_pictures(frame, &staging.diff_lines, staging.diff_scroll, rect);
 }
 
 /// What Enter does, shown only while there is something to commit.

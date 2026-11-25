@@ -394,6 +394,15 @@
           in_demo: true,
         },
         {
+          id: "input-history",
+          title: "Earlier messages and names come back",
+          keys: "`↑` `↓`, `Tab`, `Alt+p` `Alt+n`",
+          text: "What you typed as commit messages, branch names and tag names is remembered per repository. In a popup that asks for a name, `↑` and `↓` walk the earlier ones, typing narrows them and `Tab` completes. In a message editor `Alt+p` and `Alt+n` bring back earlier messages. A setting also offers what the repository already has: commit subjects, branches and tags.",
+          stills: [{ file: "input-history.png", alt: "New branch: the name typed before is suggested under the input" }],
+          scene: "history",
+          in_demo: true,
+        },
+        {
           id: "help",
           title: "Every screen lists its own keys",
           keys: "`h` or `?`",

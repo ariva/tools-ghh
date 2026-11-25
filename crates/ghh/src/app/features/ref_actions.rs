@@ -222,6 +222,7 @@ fn fit(text: &str) -> String {
 impl App {
     pub(crate) fn open_choice(&mut self, mut choice: RefChoice) {
         choice.cursor = choice.input.as_ref().map_or(0, |(_, text)| text.chars().count());
+        self.input_walk = None;
         self.ref_choice = Some(choice);
         self.nav.push(Mode::RefChoice);
     }
@@ -887,26 +888,72 @@ impl App {
     }
 
     pub(crate) fn handle_ref_choice(&mut self, key: KeyEvent) -> bool {
+        // Tab completes what is typed from the history, when there is
+        // something to complete; else it moves between the options.
+        if key.code == KeyCode::Tab && self.complete_choice() {
+            return false;
+        }
         let Some(choice) = self.ref_choice.as_mut() else {
             self.nav.pop();
             return false;
         };
         let last = choice.options.len().saturating_sub(1);
         let typing = choice.input.is_some();
+        let history = crate::app::features::input_history::kind_of(choice).is_some();
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
+            // A candidate of the history is in the input: back to what
+            // was typed first.
+            KeyCode::Esc if self.input_walk.is_some() => {
+                if let Some(walk) = self.input_walk.take()
+                    && let Some((_, text)) = choice.input.as_mut()
+                {
+                    *text = walk.draft;
+                    choice.cursor = text.chars().count();
+                }
+            }
             KeyCode::Esc => self.close_choice(),
+            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.forget_walked_choice()
+            }
+            // In an input that has a history the arrows walk it; the
+            // options keep Tab and take Ctrl with the arrows.
+            KeyCode::Up | KeyCode::Down
+                if history && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.walk_choice(key.code == KeyCode::Up)
+            }
             KeyCode::Down | KeyCode::Tab => choice.selected = (choice.selected + 1).min(last),
             KeyCode::Up | KeyCode::BackTab => choice.selected = choice.selected.saturating_sub(1),
             KeyCode::Char('j') if !typing => choice.selected = (choice.selected + 1).min(last),
             KeyCode::Char('k') if !typing => choice.selected = choice.selected.saturating_sub(1),
-            KeyCode::Enter => self.accept_choice(),
+            KeyCode::Enter => {
+                // What is accepted is remembered — when the popup took it
+                // (it is gone, or another one follows), not when it said no.
+                let asked = crate::app::features::input_history::kind_of(choice)
+                    .zip(choice.input.as_ref().map(|(_, text)| text.trim().to_string()))
+                    .filter(|_| {
+                        (choice.options.get(choice.selected))
+                            .is_some_and(|option| option.action != ChoiceAction::Cancel)
+                    });
+                let title = choice.title.clone();
+                self.accept_choice();
+                let taken = self.ref_choice.as_ref().is_none_or(|open| open.title != title);
+                if taken {
+                    self.input_walk = None;
+                    if let Some((kind, text)) = asked {
+                        self.input_history.add(kind, &text);
+                    }
+                }
+            }
             // The rest edits the name: arrows, Home, End, Delete, typing.
             _ => {
                 if let Some((_, text)) = choice.input.as_mut()
                     && edit_line(text, &mut choice.cursor, key) == LineEdit::Changed
                 {
                     choice.error = None;
+                    // Typed over a candidate: a draft of its own again.
+                    self.input_walk = None;
                 }
             }
         }
@@ -914,6 +961,7 @@ impl App {
     }
 
     fn close_choice(&mut self) {
+        self.input_walk = None;
         self.ref_choice = None;
         self.nav.pop();
     }
@@ -1516,7 +1564,8 @@ mod tests {
         // Annotated: name, then the message.
         press(&mut app, KeyCode::Char('t'));
         type_text(&mut app, "v3");
-        press(&mut app, KeyCode::Down);
+        // The options: Tab (the arrows walk the history of the input).
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Enter);
         assert!(
             app.ref_choice
@@ -1677,7 +1726,7 @@ mod tests {
             press(&mut app, KeyCode::Backspace);
         }
         type_text(&mut app, "feature/new");
-        press(&mut app, KeyCode::Down); // "Create and switch to it"
+        press(&mut app, KeyCode::Tab); // "Create and switch to it"
         press(&mut app, KeyCode::Enter);
         assert_eq!(branch("feature/new"), branch("topic"));
         assert_eq!(on(&dir).as_deref(), Some("feature/new"));

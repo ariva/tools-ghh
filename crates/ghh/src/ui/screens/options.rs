@@ -334,8 +334,6 @@ mod tests {
             "0 Undo",
             "Behaviour",
             "Pull: both sides have new commits",
-            "Layout",
-            "more: Enter opens",
             "About this setting",
             "pull_mode",
             "ask | rebase | merge",
@@ -344,6 +342,11 @@ mod tests {
         ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");
         }
+        // Layout is folded (it is further down than this screen shows).
+        let folded = app.options.as_ref().unwrap().rows.iter().any(|row| {
+            matches!(row, crate::app::features::options::OptionRow::Group { name: "Layout", folded: true, .. })
+        });
+        assert!(folded);
         // The end of the list: ghh itself.
         app.process_key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::NONE));
         let screen = draw(&mut app);

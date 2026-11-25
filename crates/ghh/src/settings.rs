@@ -323,6 +323,21 @@ pub struct RepoSettings {
     /// When a refused push offers a force-push.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force_push: Option<ForcePush>,
+    /// Keep what is typed as commit messages, branch names and tag names
+    /// (`.git/ghh/inputs.json`) and offer it again. Default true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_history: Option<bool>,
+    /// How many entries of it a repository keeps (0-10000). Default 1000.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_history_keep: Option<usize>,
+    /// Also offer the repository's own commit subjects, branch names and
+    /// tag names where text is typed. Default false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complete_from_repo: Option<bool>,
+    /// The most characters of one suggestion under an input (10-200).
+    /// Default 40.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion_width: Option<usize>,
     /// An image file in a diff is shown as a picture: "auto" (default),
     /// "blocks" (coloured half blocks, always), "terminal" (the
     /// terminal's own graphics over the half blocks) or "off".
@@ -361,6 +376,10 @@ impl RepoSettings {
         take!(commit_mode);
         take!(force_push);
         take!(image_preview);
+        take!(input_history);
+        take!(input_history_keep);
+        take!(complete_from_repo);
+        take!(suggestion_width);
     }
 
     /// The same settings with `debug` and `logs` in their object form,
@@ -643,6 +662,18 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.image_preview, &defaults.image_preview, "auto".into()) {
         entry.image_preview = None;
+    }
+    if same(&entry.input_history, &defaults.input_history, true) {
+        entry.input_history = None;
+    }
+    if same(&entry.input_history_keep, &defaults.input_history_keep, 1000) {
+        entry.input_history_keep = None;
+    }
+    if same(&entry.complete_from_repo, &defaults.complete_from_repo, false) {
+        entry.complete_from_repo = None;
+    }
+    if same(&entry.suggestion_width, &defaults.suggestion_width, 40) {
+        entry.suggestion_width = None;
     }
     if debug_norm(entry.debug.as_ref()) == debug_norm(defaults.debug.as_ref()) {
         entry.debug = None;
@@ -1080,6 +1111,27 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // another terminal).
       // "off": the text lines only.
       image_preview: "auto",
+
+      // What you type as commit messages, branch names and tag names is
+      // kept per repository (.git/ghh/inputs.json) and offered again:
+      // Up / Down walk it in the name popups, Alt+p / Alt+n in a message
+      // (Up / Down too while the message is empty); with text typed, only
+      // what matches. true | false. Default: true.
+      input_history: true,
+
+      // How many of those entries a repository keeps, the three kinds
+      // together: 0-10000 (0 keeps none). Over it, the entry used longest
+      // ago goes. Default: 1000.
+      input_history_keep: 1000,
+
+      // Also offer what the repository already has: the subjects of its
+      // commits, its branch names, its tag names. true | false.
+      // Default: false.
+      complete_from_repo: false,
+
+      // The most characters of one suggestion shown under an input; a
+      // longer one is cut with "...". 10-200. Default: 40.
+      suggestion_width: 40,
     },
   },
 }

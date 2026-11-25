@@ -500,6 +500,39 @@ names the keys.
   Terminal, tmux without `extended-keys`) `Ctrl+Shift+Enter` arrives as `Enter`
   and adds a line: use `Ctrl+S`, or `Esc` and then `Enter`.
 
+## Earlier messages and names (`↑` / `↓`, `Alt+p` / `Alt+n`)
+
+ghh remembers what you type as commit messages, branch names and tag
+names, per repository, and offers it again.
+
+| Where | Key | Does |
+|---|---|---|
+| a popup that asks for a branch or tag name (new, rename) | `↑` / `↓` | the name you typed before that, newest first; `↓` past the newest: what you were typing |
+| | typing, then `↑` / `↓` | only the names that have every word typed; those that start with it first |
+| | `Tab` | completes what is typed to the first name that starts with it; nothing to complete: the next option of the popup |
+| | `Ctrl+X` | forgets the name that is shown |
+| | `Esc` | first your own text back, then closes |
+| | `Ctrl+↑` / `Ctrl+↓`, `Tab` | the popup's options (create and switch / create only / …): the plain arrows walk the names now |
+| a message editor (commit, edit, squash) | `Alt+p` / `Alt+n` | the older / newer message, whole; with text typed, only messages that have the words of the cursor's line; the title says `history 2 / 14` |
+| | `↑` / `↓` | the same, starting from an empty message and for as long as they are the only keys pressed (like a shell's history). Any other key — a letter, `→`, `End` — keeps the message that is shown; from then on the arrows move the cursor in it, as in every message you are writing |
+| | `Tab` in edit mode, cursor at the end of the first line | completes to an earlier message whose subject starts with what is typed: the whole message, subject and body (the suggestions row says `(+3 lines)` for one that brings a body). A body you already wrote stays — then only the subject is completed. `Tab` again: the next one, around. Nothing starts with it: `Tab` switches Save / Cancel, as always |
+
+- A suggestion longer than 40 characters is shown cut, with `...`
+  (`suggestion_width`, 10–200); completing it brings the whole text.
+- The row under an input says what there is, as the search popup does:
+  `Suggestions: fix/rounding   feature/coupons   ...`, the letters you
+  typed picked out.
+- An entry is kept when the commit, the branch or the tag was made — not
+  when the popup was cancelled or refused the name.
+- Kept in `.git/ghh/inputs.json`: at most 1000 entries per repository,
+  messages and names together (`input_history_keep`); over that, the one
+  used longest ago goes. `input_history: false` switches it off.
+- `complete_from_repo: true` (off by default; "Also offer what the
+  repository has" in the Options view) adds, after your own entries, the
+  subjects of the repository's commits, its branch names and its tag
+  names. A name that exists is refused by the popup as before: it is
+  there to build on (`release/1.1` → `release/1.2`).
+
 ## Browse stashes (`S`)
 
 Press `S` in the commit list. Same shape as the main screen: stash list on the left,

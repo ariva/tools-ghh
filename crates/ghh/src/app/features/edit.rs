@@ -345,10 +345,23 @@ impl App {
     /// Message editor inside the commit-edit popup. Shared vim bindings live
     /// in [`editor_keys`]; only the exit decisions are handled here.
     pub(crate) fn handle_commit_field_editor(&mut self, key: KeyEvent) -> bool {
+        // History of messages: Alt+p / Alt+n, and the arrows at the ends
+        // of an empty message.
+        let existing = self.existing_inputs(crate::app::editor::history::InputKind::Message);
         let Some(editor) = self.commit_msg_editor.as_mut() else {
             self.nav.pop();
             return false;
         };
+        if crate::app::features::input_history::message_history_key(
+            editor,
+            &mut self.input_walk,
+            &mut self.subject_tab,
+            &self.input_history,
+            &existing,
+            key,
+        ) {
+            return false;
+        }
         match handle_editor_key(editor, key) {
             EditorKeyOutcome::Handled => {}
             EditorKeyOutcome::Quit => return true,
@@ -402,6 +415,7 @@ impl App {
     pub(crate) fn save_commit_field_editor_confirmed(&mut self) {
         if let Some(editor) = self.commit_msg_editor.take() {
             let text = editor.text();
+            self.remember_message(&text);
             if let Some(e) = self.edit.as_mut() {
                 e.message = text;
                 e.set_cursor_end();

@@ -1290,7 +1290,9 @@ pub fn choice_popup_rect_in(
     area: Rect,
 ) -> Rect {
     let question = choice.lines.len() + usize::from(!choice.lines.is_empty());
-    let input = if choice.input.is_some() { 2 } else { 0 };
+    // The input; under it, between two empty rows, the suggestions (or
+    // why the name was refused).
+    let input = if choice.input.is_some() { 4 } else { 0 };
     // Borders, the blank row on top, and blank + hint at the bottom.
     let height = (question + input + choice.options.len() + 5) as u16;
     let width = 70.min(area.width.saturating_sub(2));
@@ -1334,7 +1336,9 @@ pub fn confirm_popup_rect_in(dangerous: bool, lines: &[String], area: Rect) -> R
 /// Multiline editor popup rect (commit/squash message editors) — ONE source
 /// for renderer and hit-testing.
 pub fn multiline_editor_popup_rect_in(lines: usize, area: Rect) -> Rect {
-    let height = (lines as u16 + 8).min(area.height.saturating_sub(2)).max(8);
+    // Borders, the text, then six rows: an empty one, the suggestions, an
+    // empty one, the keys, an empty one, the buttons.
+    let height = (lines as u16 + 11).min(area.height.saturating_sub(2)).max(11);
     crate::ui::helpers::centered_rect(80, height, area)
 }
 

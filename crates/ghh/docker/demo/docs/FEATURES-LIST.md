@@ -36,6 +36,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` or `0` | yes |
 | [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `O` or `7`, `Space`, `+` `-`, `d`, `/` | yes |
 | [A changed image is shown as a picture](../../../../../docs/FEATURES.md#a-changed-image-is-shown-as-a-picture) | `v`, `s` | yes |
+| [Earlier messages and names come back](../../../../../docs/FEATURES.md#earlier-messages-and-names-come-back) | `↑` `↓`, `Tab`, `Alt+p` `Alt+n` |  |
 | [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?` |  |
 | [ghh starts where you left it](../../../../../docs/FEATURES.md#ghh-starts-where-you-left-it) |  |  |
 | [The features and the FAQ at the command line](../../../../../docs/FEATURES.md#the-features-and-the-faq-at-the-command-line) | `ghh features`, `ghh faq` |  |

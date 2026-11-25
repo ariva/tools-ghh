@@ -116,6 +116,7 @@ force-push afterwards. Each asks before doing anything.
 | 4.16 | Where are the keys of the message editor listed? | in the editor: `?` in view mode (`Esc` first when you are typing), or `F1` in either mode. The line above the buttons shows the most used ones | [README](../README.md#message-editor) |
 | 4.17 | I forgot a change in my last commit. Do I need a second commit and a rebase? | no: stage it and press `m` in staging. It goes into the last commit, which keeps its message (`git commit --amend --no-edit`). Asks first; DANGER when the commit is already pushed. `U` undoes it | [README](../README.md#uncommitted-changes-row-0) |
 | 4.18 | Can `Enter` in staging always do that? | `commit_mode: "fixup"` in the settings (`O`: Enter in staging). `c` then makes a normal commit with a message | [settings](SETTINGS.md) |
+| 4.19 | Can I reuse a commit message or a branch name I typed before? | yes: in a name popup `↑` / `↓` walk the earlier names (type first to narrow them, `Tab` completes); in a message editor `Alt+p` / `Alt+n` walk the earlier messages (`↑` / `↓` too while the message is empty). Kept per repository; `complete_from_repo: true` also offers existing commit subjects, branches and tags | [README](../README.md#earlier-messages-and-names----altp--altn) |
 
 ## 5. Options and files
 

@@ -1,0 +1,633 @@
+//! History and completion of what is typed: the name popups (branch, tag)
+//! and the message editors. The list, the matching and the walk are in
+//! `app/editor/history.rs`; here they meet the popups and the settings.
+
+use crate::app::App;
+use crate::app::editor::MultilineEditor;
+use crate::app::editor::history::{InputHistory, InputKind, Walk, candidates};
+use crate::app::features::ref_actions::RefChoice;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// What is offered under an input: either where a walk is, or the
+/// candidates for what is typed (as the search popup shows suggestions).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Offer {
+    pub walking: Option<String>,
+    pub candidates: Vec<String>,
+    pub typed: String,
+    /// The most characters of one candidate that are shown
+    /// (`suggestion_width`); 0: the default.
+    pub limit: usize,
+}
+
+/// `suggestion_width` when the settings say nothing.
+pub const SUGGESTION_WIDTH: usize = 40;
+
+/// The earlier messages, then the subjects of the repository's commits,
+/// whose first line starts with `typed` (case ignored): each once, whole
+/// (a message of the history has its body), not `typed` itself.
+fn messages_starting_with(history: &InputHistory, existing: &[String], typed: &str) -> Vec<String> {
+    let lower = typed.to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    (history.entries(InputKind::Message).iter().chain(existing))
+        .map(|message| message.trim().to_string())
+        .filter(|message| {
+            let subject = message.lines().next().unwrap_or("");
+            subject.to_lowercase().starts_with(&lower) && message != typed
+        })
+        .filter(|message| seen.insert(message.clone()))
+        .collect()
+}
+
+/// The first line of a message.
+fn subject_of(message: &str) -> &str {
+    message.lines().next().unwrap_or("")
+}
+
+/// The history a popup's input belongs to; `None`: an input without one
+/// (an upstream to track), or a popup without an input.
+pub(crate) fn kind_of(choice: &RefChoice) -> Option<InputKind> {
+    let (label, _) = choice.input.as_ref()?;
+    let title = choice.title.as_str();
+    if label == "Message" {
+        Some(InputKind::Message)
+    } else if title == "New tag" || title.starts_with("Rename tag") {
+        Some(InputKind::Tag)
+    } else if title == "New branch" || title.starts_with("Rename branch") || label == "Local branch" {
+        Some(InputKind::Branch)
+    } else {
+        None
+    }
+}
+
+impl App {
+    /// Read the history of this repository (`input_history` of the
+    /// settings; never in a replayed run, which starts the same each time).
+    pub(crate) fn load_input_history(&mut self) {
+        let resolved = &self.settings.resolved;
+        let on = self.interactive && resolved.input_history != Some(false);
+        self.input_history = InputHistory::load(&self.repo_path, on, resolved.input_history_keep);
+    }
+
+    /// What the repository itself offers for `kind`, when the settings
+    /// say to complete from it (`complete_from_repo`): commit subjects of
+    /// the loaded list, branch names, tag names.
+    pub(crate) fn existing_inputs(&self, kind: InputKind) -> Vec<String> {
+        if self.settings.resolved.complete_from_repo != Some(true) {
+            return Vec::new();
+        }
+        // Bounded: typing must never wait for a long history.
+        const MOST: usize = 500;
+        let mut seen = std::collections::HashSet::new();
+        match kind {
+            InputKind::Message => (self.commits.iter())
+                .map(|commit| commit.message.lines().next().unwrap_or("").trim().to_string())
+                .filter(|subject| !subject.is_empty() && seen.insert(subject.clone()))
+                .take(MOST)
+                .collect(),
+            InputKind::Branch | InputKind::Tag => {
+                use crate::git::RefGroup;
+                let refs = crate::git::list_refs(&self.repo_path).unwrap_or_default();
+                (refs.iter())
+                    .filter_map(|entry| match (kind, entry.group) {
+                        (InputKind::Branch, RefGroup::Local) => Some(entry.name.clone()),
+                        // `origin/feature/x` is the branch `feature/x`.
+                        (InputKind::Branch, RefGroup::Remote) => {
+                            entry.name.split_once('/').map(|(_, name)| name.to_string())
+                        }
+                        (InputKind::Tag, RefGroup::Tag) => Some(entry.name.clone()),
+                        _ => None,
+                    })
+                    .filter(|name| name != "HEAD" && seen.insert(name.clone()))
+                    .take(MOST)
+                    .collect()
+            }
+        }
+    }
+
+    fn candidates_for(&self, kind: InputKind, typed: &str) -> Vec<String> {
+        candidates(&self.input_history.entries(kind), &self.existing_inputs(kind), typed)
+    }
+
+    /// `↑` / `↓` in a name popup: the next older / newer candidate into
+    /// the input; back past the newest, what was typed.
+    pub(crate) fn walk_choice(&mut self, older: bool) {
+        let Some((kind, typed)) = (self.ref_choice.as_ref())
+            .and_then(|choice| Some((kind_of(choice)?, choice.input.as_ref()?.1.clone())))
+        else {
+            return;
+        };
+        if self.input_walk.is_none() {
+            self.input_walk = Some(Walk::new(typed.clone(), self.candidates_for(kind, &typed)));
+        }
+        let Some(walk) = self.input_walk.as_mut() else {
+            return;
+        };
+        let text = match walk.step(older) {
+            Some(text) => text.to_string(),
+            None => walk.draft.clone(),
+        };
+        if walk.at.is_none() {
+            self.input_walk = None;
+        }
+        if let Some(choice) = self.ref_choice.as_mut()
+            && let Some((_, input)) = choice.input.as_mut()
+        {
+            *input = text;
+            choice.cursor = input.chars().count();
+            choice.error = None;
+        }
+    }
+
+    /// `Tab` in a name popup: complete what is typed to the first
+    /// candidate that starts with it. `false`: nothing to complete (the
+    /// key is the popup's then).
+    pub(crate) fn complete_choice(&mut self) -> bool {
+        let Some((kind, typed)) = (self.ref_choice.as_ref())
+            .and_then(|choice| Some((kind_of(choice)?, choice.input.as_ref()?.1.clone())))
+        else {
+            return false;
+        };
+        if typed.trim().is_empty() || self.input_walk.is_some() {
+            return false;
+        }
+        let lower = typed.to_lowercase();
+        let Some(found) = (self.candidates_for(kind, &typed).into_iter())
+            .find(|candidate| candidate.to_lowercase().starts_with(&lower))
+        else {
+            return false;
+        };
+        if let Some(choice) = self.ref_choice.as_mut()
+            && let Some((_, input)) = choice.input.as_mut()
+        {
+            *input = found;
+            choice.cursor = input.chars().count();
+            choice.error = None;
+        }
+        true
+    }
+
+    /// `Ctrl+X` while a history entry is in the input: forget it.
+    pub(crate) fn forget_walked_choice(&mut self) {
+        let Some(kind) = self.ref_choice.as_ref().and_then(kind_of) else {
+            return;
+        };
+        let Some(walk) = self.input_walk.take() else {
+            return;
+        };
+        let Some(text) = walk.at.and_then(|at| walk.list.get(at)) else {
+            return;
+        };
+        self.input_history.remove(kind, text);
+        if let Some(choice) = self.ref_choice.as_mut()
+            && let Some((_, input)) = choice.input.as_mut()
+        {
+            *input = walk.draft.clone();
+            choice.cursor = input.chars().count();
+        }
+    }
+
+    /// How many characters of a suggestion are shown (`suggestion_width`).
+    fn suggestion_width(&self) -> usize {
+        (self.settings.resolved.suggestion_width).unwrap_or(SUGGESTION_WIDTH).clamp(10, 200)
+    }
+
+    /// What the history offers for a popup's input, for the row under it.
+    pub fn choice_offer(&self) -> Offer {
+        let Some(choice) = self.ref_choice.as_ref() else {
+            return Offer::default();
+        };
+        let Some(kind) = kind_of(choice) else {
+            return Offer::default();
+        };
+        if let Some(label) = self.input_walk.as_ref().and_then(Walk::label) {
+            return Offer {
+                walking: Some(format!("{label}   \u{2191}\u{2193} walk   Ctrl+X forget   Esc back")),
+                ..Default::default()
+            };
+        }
+        let typed = choice.input.as_ref().map_or("", |(_, text)| text.as_str()).to_string();
+        Offer {
+            walking: None,
+            candidates: self.candidates_for(kind, &typed),
+            typed,
+            limit: self.suggestion_width(),
+        }
+    }
+
+    /// What the history offers in a message editor, for the row over its
+    /// buttons: where the walk is, or the subjects `Tab` would complete to.
+    pub fn editor_offer(&self, editor: &MultilineEditor) -> Offer {
+        if let Some(label) = self.input_walk.as_ref().and_then(Walk::label) {
+            return Offer {
+                walking: Some(format!("{label}   \u{2191}\u{2193} or Alt+p / Alt+n walk   any other key keeps it")),
+                ..Default::default()
+            };
+        }
+        let first = editor.lines.first().cloned().unwrap_or_default();
+        let at_end = editor.cursor_line == 0 && editor.cursor_col >= first.chars().count();
+        if !editor.insert_mode || !at_end || first.trim().is_empty() {
+            return Offer::default();
+        }
+        // A round of Tab is on: the subjects of what was typed, not of
+        // the candidate that is in the line now.
+        let typed = match &self.subject_tab {
+            Some((typed, _)) => typed.clone(),
+            None => first,
+        };
+        let existing = self.existing_inputs(InputKind::Message);
+        // The subject of each; a message that brings a body says so, and
+        // says it whole: a long subject gives way, not the note.
+        let limit = self.suggestion_width();
+        let candidates = (messages_starting_with(&self.input_history, &existing, &typed).iter())
+            .map(|message| match message.lines().count() {
+                0 | 1 => message.clone(),
+                lines => {
+                    let note = format!(" (+{} lines)", lines - 1);
+                    let room = limit.saturating_sub(note.chars().count()).max(4);
+                    format!("{}{note}", crate::ui::helpers::truncate(subject_of(message), room))
+                }
+            })
+            .collect();
+        Offer {
+            walking: None,
+            candidates,
+            typed,
+            limit: self.suggestion_width(),
+        }
+    }
+
+    /// A message was used for a commit (or a squash, or an edit).
+    pub(crate) fn remember_message(&mut self, message: &str) {
+        self.input_history.add(InputKind::Message, message);
+        self.input_walk = None;
+    }
+
+    /// "Edit Commit Message", with where the walk is: the title of a
+    /// message editor.
+    pub fn editor_title(&self, title: &str) -> String {
+        match self.input_walk.as_ref().and_then(Walk::label) {
+            Some(label) => format!("{title}  ({label})"),
+            None => title.to_string(),
+        }
+    }
+}
+
+/// History keys of a message editor, before its own keys. `true`: the
+/// key was one of them.
+///
+/// - `Alt+p` / `Alt+n`: the older / newer message; with text typed, only
+///   the messages that contain the words of the cursor's line.
+/// - `↑` / `↓` while the message is empty, and for as long as they are
+///   the only keys pressed: the same. Any other key (a letter, `→`,
+///   `End`) keeps the entry that is shown and ends the walk; from then on
+///   the arrows are cursor keys, as in every message being written.
+///
+/// - `Tab` in edit mode, the cursor at the end of the first line: the
+///   message is completed to an earlier one whose subject starts with
+///   what is typed — subject and body, unless a body was written already,
+///   which stays; `Tab` again: the next one, around. Nothing starts with
+///   it: not a key of the history (it switches Save / Cancel, as always).
+pub(crate) fn message_history_key(
+    editor: &mut MultilineEditor,
+    walk: &mut Option<Walk>,
+    subject_tab: &mut Option<(String, usize)>,
+    history: &InputHistory,
+    existing: &[String],
+    key: KeyEvent,
+) -> bool {
+    if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE {
+        return complete_subject(editor, subject_tab, history, existing);
+    }
+    // Any other key ends a round of completions.
+    *subject_tab = None;
+    let text = editor.text();
+    let untouched = (walk.as_ref())
+        .and_then(|walk| walk.at.map(|at| walk.list[at] == text))
+        .unwrap_or(false);
+    // Edited since the walk put it there: it is a draft of its own now.
+    if walk.is_some() && !untouched {
+        *walk = None;
+    }
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let plain = key.modifiers == KeyModifiers::NONE;
+    // The arrows walk while the message is empty, and for as long as the
+    // walk goes on: an entry of several lines must not stop it. Any other
+    // key ends the walk and keeps the entry — from then on the arrows
+    // move the cursor in it, as in every message that is being written.
+    let walking = walk.is_some();
+    let empty = text.trim().is_empty();
+    let older = match key.code {
+        KeyCode::Char('p') if alt => true,
+        KeyCode::Char('n') if alt => false,
+        KeyCode::Up if plain && (walking || empty) => true,
+        KeyCode::Down if plain && (walking || empty) => false,
+        _ => {
+            *walk = None;
+            return false;
+        }
+    };
+    if walk.is_none() {
+        // Filtered by the line the cursor is on, when something is typed.
+        let typed = match text.trim().is_empty() {
+            true => String::new(),
+            false => editor.lines.get(editor.cursor_line).cloned().unwrap_or_default(),
+        };
+        *walk = Some(Walk::new(text.clone(), candidates(&history.entries(InputKind::Message), existing, &typed)));
+    }
+    let Some(state) = walk.as_mut() else {
+        return true;
+    };
+    let next = match state.step(older) {
+        Some(found) => found.to_string(),
+        None => state.draft.clone(),
+    };
+    if state.at.is_none() {
+        *walk = None;
+    }
+    let insert = editor.insert_mode;
+    *editor = MultilineEditor::new(&next);
+    editor.insert_mode = insert;
+    // At the end of the first line: the next ↑ goes on walking.
+    editor.cursor_line = 0;
+    editor.cursor_col = editor.line_len();
+    true
+}
+
+/// `Tab` on the subject line (see `message_history_key`). `subject_tab`
+/// holds what was typed and which candidate is shown, between two Tabs.
+fn complete_subject(
+    editor: &mut MultilineEditor,
+    subject_tab: &mut Option<(String, usize)>,
+    history: &InputHistory,
+    existing: &[String],
+) -> bool {
+    let first = editor.lines.first().cloned().unwrap_or_default();
+    let at_end = editor.cursor_line == 0 && editor.cursor_col >= first.chars().count();
+    if !editor.insert_mode || !at_end || first.trim().is_empty() {
+        *subject_tab = None;
+        return false;
+    }
+    let messages = |typed: &str| messages_starting_with(history, existing, typed);
+    // Going on with a round: the first line is the subject of the
+    // candidate the last Tab put there.
+    let going_on = (subject_tab.as_ref())
+        .filter(|(typed, shown)| messages(typed).get(*shown).map(|m| subject_of(m)) == Some(first.as_str()))
+        .cloned();
+    let (typed, next) = match &going_on {
+        Some((typed, shown)) => (typed.clone(), shown + 1),
+        None => (first.clone(), 0),
+    };
+    let found = messages(&typed);
+    if found.is_empty() {
+        *subject_tab = None;
+        return false;
+    }
+    let next = next % found.len();
+    // The whole message comes — subject and body — while there is nothing
+    // of the user's own under the first line: only that line was typed,
+    // or what is there is the candidate of the last Tab, untouched. A
+    // body the user wrote stays: then only the subject is completed.
+    let text = editor.text();
+    let own_body = match &going_on {
+        Some((typed, shown)) => messages(typed).get(*shown).is_none_or(|shown| *shown != text.trim()),
+        None => editor.lines.iter().skip(1).any(|line| !line.trim().is_empty()),
+    };
+    if own_body {
+        editor.lines[0] = subject_of(&found[next]).to_string();
+    } else {
+        let insert = editor.insert_mode;
+        *editor = MultilineEditor::new(&found[next]);
+        editor.insert_mode = insert;
+    }
+    // At the end of the first line: the next Tab goes on with the round.
+    editor.cursor_line = 0;
+    editor.cursor_col = editor.line_len();
+    *subject_tab = Some((typed, next));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::models::Mode;
+    use crate::git::refs::testing::repo;
+    use crate::git::RefGroup;
+
+    fn app(name: &str) -> (App, std::path::PathBuf) {
+        let dir = repo(name);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.interactive = true;
+        app.load_input_history();
+        app.enter_refs(RefGroup::Local);
+        (app, dir)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn chord(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+        app.process_key(KeyEvent::new(code, modifiers));
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    fn input(app: &App) -> String {
+        app.ref_choice.as_ref().unwrap().input.as_ref().unwrap().1.clone()
+    }
+
+    /// A branch name that was accepted comes back with Up in the next
+    /// "New branch"; typing filters; Down ends on what was typed; Tab
+    /// completes; a cancelled popup adds nothing; Ctrl+X forgets.
+    #[test]
+    fn branch_names_are_walked_and_completed() {
+        let (mut app, dir) = app("inputs-branch");
+        for name in ["feature/coupons", "fix/rounding"] {
+            press(&mut app, KeyCode::Char('n'));
+            type_text(&mut app, name);
+            // "Create only": the second option, reached with Ctrl+Down
+            // now that the arrows walk the history.
+            chord(&mut app, KeyCode::Down, KeyModifiers::CONTROL);
+            press(&mut app, KeyCode::Enter);
+            assert!(matches!(app.mode(), Mode::Refs), "{:?}", app.ref_choice.as_ref().map(|c| c.error.clone()));
+        }
+        press(&mut app, KeyCode::Char('n'));
+        type_text(&mut app, "never-made");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            app.input_history.entries(InputKind::Branch),
+            ["fix/rounding", "feature/coupons"],
+            "newest first, the cancelled one is not there"
+        );
+
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.choice_offer().candidates, ["fix/rounding", "feature/coupons"]);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "fix/rounding");
+        assert!(app.choice_offer().walking.is_some_and(|label| label.starts_with("history 1 / 2")));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "feature/coupons");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(input(&app), "", "back on what was typed: nothing");
+
+        // Typed: only what matches; Esc gives the draft back, then closes.
+        type_text(&mut app, "coup");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "feature/coupons");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "feature/coupons", "the only match");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(input(&app), "coup");
+        assert!(matches!(app.mode(), Mode::RefChoice));
+
+        // Tab completes what starts with the text; else it is the popup's.
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, "fix");
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(input(&app), "fix/rounding");
+        let selected = app.ref_choice.as_ref().unwrap().selected;
+        press(&mut app, KeyCode::Tab);
+        assert_ne!(app.ref_choice.as_ref().unwrap().selected, selected, "nothing to complete: the options");
+
+        // Ctrl+X on a walked entry forgets it.
+        chord(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "fix/rounding");
+        chord(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(app.input_history.entries(InputKind::Branch), ["feature/coupons"]);
+        // On disk, for the next run.
+        let again = InputHistory::load(&dir, true, None);
+        assert_eq!(again.entries(InputKind::Branch), ["feature/coupons"]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `complete_from_repo`: off, only what was typed is offered; on,
+    /// the repository's branches and tags come after it.
+    #[test]
+    fn existing_names_are_offered_only_when_asked_for() {
+        let (mut app, dir) = app("inputs-existing");
+        assert!(app.existing_inputs(InputKind::Branch).is_empty());
+        app.settings.resolved.complete_from_repo = Some(true);
+        let branches = app.existing_inputs(InputKind::Branch);
+        assert!(branches.contains(&"main".to_string()) && branches.contains(&"topic".to_string()), "{branches:?}");
+        assert_eq!(branches.iter().filter(|name| *name == "topic").count(), 1, "local and remote: once");
+        assert_eq!(app.existing_inputs(InputKind::Tag), ["v1", "v2"]);
+        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "v1");
+        // An existing name is refused as it is: it is something to build on.
+        press(&mut app, KeyCode::Enter);
+        assert!(app.ref_choice.as_ref().is_some_and(|choice| choice.error.is_some()));
+        assert!(app.input_history.entries(InputKind::Tag).is_empty(), "refused: not remembered");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// In a message editor: Alt+p / Alt+n walk whole messages; Up does it
+    /// only while the message is empty or an untouched entry — inside a
+    /// message being written it moves the cursor; the draft comes back.
+    #[test]
+    fn messages_are_walked_without_taking_the_arrows() {
+        let dir = std::env::temp_dir().join(format!("ghh-inputs-msg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git2::Repository::init(&dir).unwrap();
+        let mut history = InputHistory::load(&dir, true, None);
+        history.add(InputKind::Message, "Fix rounding\n\nTotals use Decimal.");
+        history.add(InputKind::Message, "Add coupons");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        let mut walk = None;
+        let mut editor = MultilineEditor::new("");
+        let step = |editor: &mut MultilineEditor, walk: &mut Option<Walk>, key| {
+            message_history_key(editor, walk, &mut None, &history, &["Bump version".to_string()], key)
+        };
+        // Empty: Up walks, newest first; existing subjects come last.
+        assert!(step(&mut editor, &mut walk, key(KeyCode::Up)));
+        assert_eq!(editor.text(), "Add coupons");
+        assert!(step(&mut editor, &mut walk, key(KeyCode::Up)));
+        assert_eq!(editor.text(), "Fix rounding\n\nTotals use Decimal.");
+        assert!(step(&mut editor, &mut walk, alt('p')));
+        assert_eq!(editor.text(), "Bump version");
+        assert!(step(&mut editor, &mut walk, alt('n')));
+        assert!(step(&mut editor, &mut walk, alt('n')));
+        assert!(step(&mut editor, &mut walk, alt('n')));
+        assert_eq!(editor.text(), "", "back on the empty draft");
+        assert!(walk.is_none());
+
+        // A message being written: the arrows are the editor's.
+        let mut editor = MultilineEditor::new("My subject\n\nround");
+        assert!(!step(&mut editor, &mut walk, key(KeyCode::Up)));
+        assert!(!step(&mut editor, &mut walk, key(KeyCode::Down)));
+        // Alt+p filters by the line the cursor is on, and Alt+n gives
+        // the draft back.
+        editor.cursor_line = 2;
+        assert!(step(&mut editor, &mut walk, alt('p')));
+        assert_eq!(editor.text(), "Fix rounding\n\nTotals use Decimal.");
+        assert!(step(&mut editor, &mut walk, alt('n')));
+        assert_eq!(editor.text(), "My subject\n\nround");
+        // While walking, the arrows go on walking, whatever line the
+        // cursor is on in an entry of several lines.
+        editor.cursor_line = 2;
+        assert!(step(&mut editor, &mut walk, alt('p')));
+        assert_eq!(editor.lines.len(), 3);
+        assert!(step(&mut editor, &mut walk, key(KeyCode::Down)), "back to the draft");
+        assert_eq!(editor.text(), "My subject\n\nround");
+        // Another key keeps the entry and ends the walk: the arrows are
+        // the cursor's again.
+        editor.cursor_line = 2;
+        assert!(step(&mut editor, &mut walk, alt('p')));
+        assert!(!step(&mut editor, &mut walk, key(KeyCode::Right)));
+        assert!(walk.is_none());
+        assert!(!step(&mut editor, &mut walk, key(KeyCode::Up)));
+        assert_eq!(editor.text(), "Fix rounding\n\nTotals use Decimal.");
+        // Tab at the end of the subject line, in edit mode: the subject is
+        // completed from earlier subjects; again: the next one, around.
+        let mut round = None;
+        let mut editor = MultilineEditor::new("");
+        editor.insert_mode = true;
+        let tab = |editor: &mut MultilineEditor, round: &mut Option<(String, usize)>| {
+            let existing = ["Fix the build".to_string(), "Bump version".to_string()];
+            message_history_key(editor, &mut None, round, &history, &existing, key(KeyCode::Tab))
+        };
+        assert!(!tab(&mut editor, &mut round), "nothing typed: Tab is the buttons'");
+        editor.lines[0] = "fix".into();
+        editor.cursor_col = 3;
+        assert!(tab(&mut editor, &mut round));
+        assert_eq!(editor.text(), "Fix rounding\n\nTotals use Decimal.", "the whole message, body too");
+        assert_eq!((editor.cursor_line, editor.cursor_col), (0, 12), "ready for the next Tab");
+        assert!(tab(&mut editor, &mut round));
+        assert_eq!(editor.text(), "Fix the build", "the next one replaces it whole");
+        assert!(tab(&mut editor, &mut round));
+        assert_eq!(editor.text(), "Fix rounding\n\nTotals use Decimal.", "around");
+        // A body of one's own stays: only the subject is completed.
+        let mut editor = MultilineEditor::new("fix\n\nmy own words");
+        editor.insert_mode = true;
+        editor.cursor_col = 3;
+        let mut round = None;
+        assert!(tab(&mut editor, &mut round));
+        assert_eq!(editor.text(), "Fix rounding\n\nmy own words");
+        assert!(tab(&mut editor, &mut round));
+        assert_eq!(editor.text(), "Fix the build\n\nmy own words");
+        // Nothing starts with it, the cursor elsewhere, view mode: not ours.
+        editor.lines[0] = "zzz".into();
+        editor.cursor_col = 3;
+        assert!(!tab(&mut editor, &mut round));
+        editor.lines[0] = "fix".into();
+        editor.cursor_col = 1;
+        assert!(!tab(&mut editor, &mut round));
+        editor.cursor_col = 3;
+        editor.insert_mode = false;
+        assert!(!tab(&mut editor, &mut round));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -103,6 +103,13 @@ pub struct App {
     pub interactive: bool,
     /// The open Options view (`Mode::Options`).
     pub options: Option<crate::app::features::options::OptionsState>,
+    /// What was typed before as messages, branch names and tag names.
+    pub input_history: crate::app::editor::history::InputHistory,
+    /// A walk through it (`↑` / `↓`) in the input that is open.
+    pub input_walk: Option<crate::app::editor::history::Walk>,
+    /// `Tab` on the subject line of a message: what was typed and which
+    /// earlier subject is shown, between two Tabs.
+    pub subject_tab: Option<(String, usize)>,
     /// The size of the diff pane the pictures in the kept diffs were
     /// made for (`git::binary::PANE`).
     pub picture_pane: u32,
@@ -268,6 +275,9 @@ impl App {
             options: None,
             settings_checked: std::time::Instant::now(),
             picture_pane: 0,
+            input_history: Default::default(),
+            input_walk: None,
+            subject_tab: None,
             session_guard: None,
             result_after_reload: None,
             quit_now: false,
@@ -386,6 +396,7 @@ impl App {
         self.undo.set_keep(resolved.undo_keep);
         self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
         self.apply_image_preview();
+        self.load_input_history();
         // The views that are open follow their pane switch.
         let panes = self.side_panes;
         if let Some(view) = self.undo_view.as_mut() {

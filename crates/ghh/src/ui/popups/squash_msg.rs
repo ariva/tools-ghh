@@ -18,6 +18,9 @@ pub fn render_multiline_editor_popup(
     area: Rect,
     save_selected: bool,
     changed: bool,
+    // What the history offers: the subjects Tab completes to, or where a
+    // walk through earlier messages is (`App::editor_offer`).
+    offer: &crate::app::features::input_history::Offer,
 ) {
     let popup = crate::app::layout::multiline_editor_popup_rect_in(editor.lines.len(), area);
     frame.render_widget(Clear, popup);
@@ -95,14 +98,27 @@ pub fn render_multiline_editor_popup(
         },
     );
 
-    let content_height = inner.height.saturating_sub(3) as usize;
+    // Under the text, set apart by an empty row above and under it: the
+    // suggestions, as under the fields of the search popup.
+    frame.render_widget(
+        Paragraph::new(crate::ui::helpers::offer_line(offer, usize::from(inner.width))),
+        Rect {
+            x: inner.x,
+            y: hint_y.saturating_sub(2),
+            width: inner.width,
+            height: 1,
+        },
+    );
+
+    let content_height = inner.height.saturating_sub(6) as usize;
     let content_width = inner.width as usize;
     let visible_start = editor.cursor_line.saturating_sub(content_height / 2);
     let visible_end = (visible_start + content_height).min(editor.lines.len());
 
     for (screen_row, line_idx) in (visible_start..visible_end).enumerate() {
         let y = inner.y + screen_row as u16;
-        if y >= hint_y {
+        // Not into the rows of the suggestions.
+        if y + 3 >= hint_y {
             break;
         }
 
@@ -227,7 +243,15 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         terminal
             .draw(|frame| {
-                render_multiline_editor_popup(frame, editor, "Edit", area, save_selected, false)
+                render_multiline_editor_popup(
+                    frame,
+                    editor,
+                    "Edit",
+                    area,
+                    save_selected,
+                    false,
+                    &Default::default(),
+                )
             })
             .unwrap();
         let buffer = terminal.backend().buffer().clone();

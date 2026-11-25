@@ -644,6 +644,7 @@ impl App {
         }
         match git::commit_staged(&self.repo_path, &msg) {
             Ok(()) => {
+                self.remember_message(&msg);
                 if let Ok(commits) = git::load_commits(&self.repo_path, self.commit_sort) {
                     self.replace_commits(commits);
                 }
@@ -699,10 +700,23 @@ impl App {
     }
 
     pub(crate) fn handle_commit_message_editor(&mut self, key: KeyEvent) -> bool {
+        // History of messages: Alt+p / Alt+n, and the arrows at the ends
+        // of an empty message.
+        let existing = self.existing_inputs(crate::app::editor::history::InputKind::Message);
         let Some(editor) = self.commit_msg_editor.as_mut() else {
             self.nav.pop();
             return false;
         };
+        if crate::app::features::input_history::message_history_key(
+            editor,
+            &mut self.input_walk,
+            &mut self.subject_tab,
+            &self.input_history,
+            &existing,
+            key,
+        ) {
+            return false;
+        }
         match handle_editor_key(editor, key) {
             EditorKeyOutcome::Handled => {}
             EditorKeyOutcome::Quit => return true,
@@ -903,6 +917,31 @@ mod tests {
         let said = app.staging.as_ref().unwrap().status_msg.clone().unwrap();
         assert!(said.contains("is a merge"), "{said}");
         assert_eq!(git::head_commit_hash(&dir).unwrap(), merge);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// In the commit message editor of staging, opened empty: `↑` brings
+    /// the message of the last commit made here, `↓` the empty draft back.
+    #[test]
+    fn arrows_walk_earlier_messages_in_the_empty_commit_editor() {
+        use crate::app::editor::history::InputKind;
+        let (mut app, dir) = staged_app("editor-history", "a.txt");
+        app.interactive = true;
+        app.load_input_history();
+        app.input_history.add(InputKind::Message, "first one\nwith a body");
+        app.input_history.add(InputKind::Message, "second one");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitMessage));
+        let text = |app: &App| app.commit_msg_editor.as_ref().unwrap().text();
+        assert_eq!(text(&app), "");
+        key(&mut app, KeyCode::Up);
+        assert_eq!(text(&app), "second one");
+        key(&mut app, KeyCode::Up);
+        assert_eq!(text(&app), "first one\nwith a body");
+        key(&mut app, KeyCode::Down);
+        assert_eq!(text(&app), "second one");
+        key(&mut app, KeyCode::Down);
+        assert_eq!(text(&app), "");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

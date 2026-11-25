@@ -6,7 +6,7 @@ Screenshot options.png
 Sleep 700ms
 Space
 Sleep 900ms
-Type "jjjjjjjjjjjjjjjjjj"
+Type "jjjjjjjjjjjjjjjjjjjjjj"
 Sleep 900ms
 Space
 Sleep 1200ms

@@ -1,0 +1,296 @@
+//! What was typed before, where text is typed: commit messages, branch
+//! names, tag names (ticket G-0021). Kept per repository in
+//! `.git/ghh/inputs.json`; `↑` / `↓` walk it, filtered by what is typed.
+//! With `complete_from_repo` the repository's own messages and names are
+//! offered after it.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The inputs that have a history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Message,
+    Branch,
+    Tag,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    text: String,
+    /// When it was last used: a counter, larger = later.
+    used: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Lists {
+    messages: Vec<Entry>,
+    branches: Vec<Entry>,
+    tags: Vec<Entry>,
+}
+
+impl Lists {
+    fn of(&mut self, kind: InputKind) -> &mut Vec<Entry> {
+        match kind {
+            InputKind::Message => &mut self.messages,
+            InputKind::Branch => &mut self.branches,
+            InputKind::Tag => &mut self.tags,
+        }
+    }
+
+    fn all(&mut self) -> [&mut Vec<Entry>; 3] {
+        [&mut self.messages, &mut self.branches, &mut self.tags]
+    }
+}
+
+/// How many entries a repository keeps when the settings say nothing:
+/// the three lists together.
+pub const DEFAULT_KEEP: usize = 1000;
+pub const MOST_KEPT: usize = 10_000;
+
+#[derive(Default)]
+pub struct InputHistory {
+    lists: Lists,
+    /// `None`: nothing is read and nothing is written (history off, or
+    /// not a repository).
+    file: Option<PathBuf>,
+    keep: usize,
+}
+
+impl InputHistory {
+    /// `on`: read what earlier runs left and save every addition.
+    pub fn load(repo: &Path, on: bool, keep: Option<usize>) -> Self {
+        let file = (on.then(|| git2::Repository::discover(repo).ok()).flatten())
+            .map(|repository| repository.path().join("ghh").join("inputs.json"));
+        let mut history = Self {
+            lists: Lists::default(),
+            file,
+            keep: keep.unwrap_or(DEFAULT_KEEP).min(MOST_KEPT),
+        };
+        history.reload();
+        history
+    }
+
+    /// Take the file as it is now: another ghh on this repository may
+    /// have added to it. A file that cannot be read leaves what is here.
+    fn reload(&mut self) {
+        let read = (self.file.as_deref())
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<Lists>(&text).ok());
+        if let Some(lists) = read {
+            self.lists = lists;
+        }
+    }
+
+    fn save(&self) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.lists) {
+            let _ = std::fs::write(file, json);
+        }
+    }
+
+    /// What was typed for `kind`, newest first.
+    pub fn entries(&self, kind: InputKind) -> Vec<String> {
+        let list = match kind {
+            InputKind::Message => &self.lists.messages,
+            InputKind::Branch => &self.lists.branches,
+            InputKind::Tag => &self.lists.tags,
+        };
+        let mut sorted: Vec<&Entry> = list.iter().collect();
+        sorted.sort_by_key(|entry| std::cmp::Reverse(entry.used));
+        sorted.into_iter().map(|entry| entry.text.clone()).collect()
+    }
+
+    /// `text` was accepted for `kind`: it is the newest entry now (an
+    /// entry that was there already moves to the front). Over the limit,
+    /// the entry used longest ago goes, whichever list it is in.
+    pub fn add(&mut self, kind: InputKind, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || self.file.is_none() || self.keep == 0 {
+            return;
+        }
+        self.reload();
+        let newest = (self.lists.all().iter())
+            .flat_map(|list| list.iter().map(|entry| entry.used))
+            .max()
+            .unwrap_or(0);
+        let list = self.lists.of(kind);
+        list.retain(|entry| entry.text != text);
+        list.push(Entry {
+            text: text.to_string(),
+            used: newest + 1,
+        });
+        loop {
+            let total: usize = self.lists.all().iter().map(|list| list.len()).sum();
+            if total <= self.keep {
+                break;
+            }
+            let oldest = (self.lists.all().iter())
+                .flat_map(|list| list.iter().map(|entry| entry.used))
+                .min()
+                .unwrap_or(0);
+            for list in self.lists.all() {
+                list.retain(|entry| entry.used != oldest);
+            }
+        }
+        self.save();
+    }
+
+    /// Forget one entry (`Ctrl+X` while it is in the input).
+    pub fn remove(&mut self, kind: InputKind, text: &str) -> bool {
+        self.reload();
+        let list = self.lists.of(kind);
+        let before = list.len();
+        list.retain(|entry| entry.text != text);
+        let removed = list.len() != before;
+        if removed {
+            self.save();
+        }
+        removed
+    }
+}
+
+/// The candidates for what is typed: `history` (newest first), then
+/// `existing`, each once. Every word typed must be in a candidate (case
+/// ignored); those that start with the text come first. Nothing typed:
+/// all of them, in that order. What is typed itself is no candidate.
+pub fn candidates(history: &[String], existing: &[String], typed: &str) -> Vec<String> {
+    let typed_lower = typed.trim().to_lowercase();
+    let words: Vec<&str> = typed_lower.split_whitespace().collect();
+    let mut seen = std::collections::HashSet::new();
+    let (mut starting, mut containing) = (Vec::new(), Vec::new());
+    for candidate in history.iter().chain(existing) {
+        let lower = candidate.to_lowercase();
+        if candidate.trim() == typed.trim()
+            || !words.iter().all(|word| lower.contains(word))
+            || !seen.insert(candidate.as_str())
+        {
+            continue;
+        }
+        match !typed_lower.is_empty() && lower.starts_with(&typed_lower) {
+            true => starting.push(candidate.clone()),
+            false => containing.push(candidate.clone()),
+        }
+    }
+    starting.extend(containing);
+    starting
+}
+
+/// A walk through candidates with `↑` / `↓`: what was typed before it
+/// started is kept and comes back at its end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Walk {
+    pub draft: String,
+    pub list: Vec<String>,
+    /// The candidate in the input; `None` before the first step.
+    pub at: Option<usize>,
+}
+
+impl Walk {
+    pub fn new(draft: String, list: Vec<String>) -> Self {
+        Self { draft, list, at: None }
+    }
+
+    /// `older`: the next candidate (stays on the last one). Not `older`:
+    /// the one before, and from the first one back to the draft. Returns
+    /// the text for the input; `None` when the walk is over (the draft is
+    /// then the text to put back).
+    pub fn step(&mut self, older: bool) -> Option<&str> {
+        self.at = match (self.at, older) {
+            (None, true) if !self.list.is_empty() => Some(0),
+            (None, _) => None,
+            (Some(at), true) => Some((at + 1).min(self.list.len() - 1)),
+            (Some(0), false) => None,
+            (Some(at), false) => Some(at - 1),
+        };
+        self.at.map(|at| self.list[at].as_str())
+    }
+
+    /// "history 3 / 12", for the popup that shows the walk.
+    pub fn label(&self) -> Option<String> {
+        self.at.map(|at| format!("history {} / {}", at + 1, self.list.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// History first, then what exists; filtered by every word typed,
+    /// what starts with the text first, nothing twice, never the text itself.
+    #[test]
+    fn candidates_match_what_is_typed() {
+        let history = strings(&["feature/coupons", "fix/rounding", "feature/search"]);
+        let existing = strings(&["main", "feature/coupons", "release/1.1", "hotfix/feature-flag"]);
+        assert_eq!(
+            candidates(&history, &existing, ""),
+            ["feature/coupons", "fix/rounding", "feature/search", "main", "release/1.1", "hotfix/feature-flag"]
+        );
+        assert_eq!(
+            candidates(&history, &existing, "feat"),
+            ["feature/coupons", "feature/search", "hotfix/feature-flag"]
+        );
+        assert_eq!(candidates(&history, &existing, "FEATURE sea"), ["feature/search"]);
+        assert_eq!(candidates(&history, &existing, "fix/rounding"), Vec::<String>::new());
+        assert!(candidates(&history, &[], "zzz").is_empty());
+    }
+
+    /// Up walks to older entries and stops at the last; down comes back
+    /// and ends on the draft.
+    #[test]
+    fn a_walk_keeps_the_draft() {
+        let mut walk = Walk::new("my dra".into(), strings(&["one", "two"]));
+        assert_eq!(walk.step(false), None, "nothing newer than the draft");
+        assert_eq!(walk.step(true), Some("one"));
+        assert_eq!(walk.label().as_deref(), Some("history 1 / 2"));
+        assert_eq!(walk.step(true), Some("two"));
+        assert_eq!(walk.step(true), Some("two"), "the last one stays");
+        assert_eq!(walk.step(false), Some("one"));
+        assert_eq!(walk.step(false), None);
+        assert_eq!(walk.draft, "my dra");
+        assert_eq!(Walk::new(String::new(), Vec::new()).step(true), None);
+    }
+
+    /// Kept on disk per repository, newest first, an entry once; over
+    /// the limit the one used longest ago goes, whichever list it is in;
+    /// switched off, nothing is written.
+    #[test]
+    fn history_is_kept_bounded_and_shared() {
+        let dir = std::env::temp_dir().join(format!("ghh-inputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git2::Repository::init(&dir).unwrap();
+        let mut history = InputHistory::load(&dir, true, Some(3));
+        history.add(InputKind::Branch, "one");
+        history.add(InputKind::Tag, "v1");
+        history.add(InputKind::Branch, "two");
+        history.add(InputKind::Branch, "one");
+        assert_eq!(history.entries(InputKind::Branch), ["one", "two"]);
+        // A fourth entry: the tag is the one used longest ago.
+        history.add(InputKind::Message, "Fix rounding\n\nTotals use Decimal.");
+        assert!(history.entries(InputKind::Tag).is_empty());
+        assert_eq!(history.entries(InputKind::Branch), ["one", "two"]);
+        // Another ghh on the repository sees it, and adds without losing.
+        let mut other = InputHistory::load(&dir, true, Some(3));
+        assert_eq!(other.entries(InputKind::Message), ["Fix rounding\n\nTotals use Decimal."]);
+        assert!(other.remove(InputKind::Branch, "two"));
+        history.add(InputKind::Tag, "v2");
+        assert_eq!(history.entries(InputKind::Branch), ["one"], "the other's removal is kept");
+        // Off: nothing read, nothing written.
+        let mut off = InputHistory::load(&dir, false, None);
+        off.add(InputKind::Branch, "never");
+        assert!(off.entries(InputKind::Branch).is_empty());
+        assert!(!InputHistory::load(&dir, true, None).entries(InputKind::Branch).contains(&"never".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

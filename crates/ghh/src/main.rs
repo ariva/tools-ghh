@@ -419,6 +419,7 @@ fn run_tui(
     }
     app.interactive = interactive;
     app.apply_image_preview();
+    app.load_input_history();
     app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_app_init(app_init_started.elapsed());

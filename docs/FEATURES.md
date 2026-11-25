@@ -308,6 +308,12 @@ A binary file in a diff says how large it was and is, and from when. When it is 
 
 <p><img src="assets/features/image-diff.png" alt="A changed image in staging: size and date before and after, the two pictures side by side" width="860"></p>
 
+### Earlier messages and names come back
+
+Keys: `↑` `↓`, `Tab`, `Alt+p` `Alt+n`
+
+What you typed as commit messages, branch names and tag names is remembered per repository. In a popup that asks for a name, `↑` and `↓` walk the earlier ones, typing narrows them and `Tab` completes. In a message editor `Alt+p` and `Alt+n` bring back earlier messages. A setting also offers what the repository already has: commit subjects, branches and tags.
+
 ### Every screen lists its own keys
 
 Keys: `h` or `?`

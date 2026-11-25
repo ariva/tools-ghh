@@ -559,6 +559,65 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
 /// character under the cursor is shown black on yellow (a yellow cell
 /// after the last one), and a text longer than the field scrolls so the
 /// cursor stays in sight.
+/// The row of suggestions under an input, as the search popup draws
+/// them: the candidates in gray with the typed words picked out, `...`
+/// when not all of them fit in `width`. A walk through the history shows
+/// where it is instead. Nothing offered: an empty line.
+pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usize) -> Line<'static> {
+    let gray = Style::default().fg(Color::Gray);
+    if let Some(walking) = &offer.walking {
+        return Line::styled(format!("  {}", truncate(walking, width.saturating_sub(2))), gray);
+    }
+    if offer.candidates.is_empty() {
+        return Line::raw("");
+    }
+    const LABEL: &str = "  Suggestions: ";
+    let hit = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let words: Vec<String> = offer.typed.to_lowercase().split_whitespace().map(String::from).collect();
+    let mut spans = vec![Span::styled(LABEL, gray)];
+    let mut used = LABEL.len();
+    for (index, candidate) in offer.candidates.iter().enumerate() {
+        let most = match offer.limit {
+            0 => crate::app::features::input_history::SUGGESTION_WIDTH,
+            limit => limit,
+        };
+        let length = candidate.chars().count().min(most);
+        // Whole candidates only, and room for the "..." after them.
+        if used + length + 5 > width && index > 0 {
+            spans.push(Span::styled("...", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
+            break;
+        }
+        // Not longer than the settings allow (`suggestion_width`), nor
+        // than the row: cut with "...".
+        let most = match offer.limit {
+            0 => crate::app::features::input_history::SUGGESTION_WIDTH,
+            limit => limit,
+        };
+        let shown = truncate(candidate, most.min(width.saturating_sub(used + 1)).max(4));
+        // The characters of the candidate that a typed word covers.
+        let lower: Vec<char> = shown.to_lowercase().chars().collect();
+        let mut covered = vec![false; lower.len()];
+        for word in &words {
+            let word: Vec<char> = word.chars().collect();
+            if word.is_empty() || word.len() > lower.len() {
+                continue;
+            }
+            for start in 0..=lower.len() - word.len() {
+                if lower[start..start + word.len()] == word[..] {
+                    covered[start..start + word.len()].fill(true);
+                }
+            }
+        }
+        for (at, ch) in shown.chars().enumerate() {
+            let style = if covered.get(at) == Some(&true) { hit } else { gray };
+            spans.push(Span::styled(ch.to_string(), style));
+        }
+        spans.push(Span::raw("   "));
+        used += shown.chars().count() + 3;
+    }
+    Line::from(spans)
+}
+
 pub fn cursor_spans(text: &str, cursor: usize, width: usize, style: Style) -> Vec<Span<'static>> {
     let (shown, at) = crate::app::editor::line::window(text, cursor, width);
     let chars: Vec<char> = shown.chars().collect();

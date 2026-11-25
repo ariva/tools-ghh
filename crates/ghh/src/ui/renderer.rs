@@ -233,10 +233,11 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         popups::render_multiline_editor_popup(
             frame,
             &sm.editor,
-            "Edit Squash Message",
+            &app.editor_title("Edit Squash Message"),
             area,
             app.editor_save_selected,
             app.multiline_editor_changed(),
+            &app.editor_offer(&sm.editor),
         );
     }
 
@@ -247,10 +248,11 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         popups::render_multiline_editor_popup(
             frame,
             editor,
-            "Edit Commit Message",
+            &app.editor_title("Edit Commit Message"),
             area,
             app.editor_save_selected,
             app.multiline_editor_changed(),
+            &app.editor_offer(editor),
         );
     }
 
@@ -273,10 +275,11 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         popups::render_multiline_editor_popup(
             frame,
             editor,
-            "Edit Message",
+            &app.editor_title("Edit Message"),
             area,
             app.editor_save_selected,
             app.multiline_editor_changed(),
+            &app.editor_offer(editor),
         );
     }
 
@@ -284,7 +287,13 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         && matches!(app.mode(), Mode::RefChoice)
         && let Some(choice) = &app.ref_choice
     {
-        popups::render_choice_popup(frame, choice, area, &super::helpers::ref_kinds(app));
+        popups::render_choice_popup(
+            frame,
+            choice,
+            area,
+            &super::helpers::ref_kinds(app),
+            &app.choice_offer(),
+        );
     }
 
     if app.show_about {

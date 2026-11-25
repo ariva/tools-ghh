@@ -1,4 +1,5 @@
 pub mod keys;
+pub mod history;
 pub mod line;
 pub mod widget;
 

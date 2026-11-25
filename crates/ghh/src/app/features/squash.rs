@@ -199,10 +199,23 @@ impl App {
     }
 
     pub(crate) fn handle_squash_message(&mut self, key: KeyEvent) -> bool {
+        // History of messages: Alt+p / Alt+n, and the arrows at the ends
+        // of an empty message.
+        let existing = self.existing_inputs(crate::app::editor::history::InputKind::Message);
         let Some(state) = self.squash_msg.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
         };
+        if crate::app::features::input_history::message_history_key(
+            &mut state.editor,
+            &mut self.input_walk,
+            &mut self.subject_tab,
+            &self.input_history,
+            &existing,
+            key,
+        ) {
+            return false;
+        }
         match handle_editor_key(&mut state.editor, key) {
             EditorKeyOutcome::Handled => {}
             EditorKeyOutcome::Quit => return true,
@@ -274,6 +287,7 @@ impl App {
         squash_hashes: Vec<String>,
         message: String,
     ) {
+        self.remember_message(&message);
         let n = squash_hashes.len();
         match git::squash_commits(&self.repo_path, &base_hash, &squash_hashes, &message) {
             Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {

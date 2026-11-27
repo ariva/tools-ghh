@@ -1,3 +1,6 @@
+//! Logging setup: one `tracing` subscriber that feeds the debugger screen
+//! (through a channel to the event bus) and, when asked, a log file.
+
 use std::sync::mpsc;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
@@ -10,7 +13,7 @@ use tracing_subscriber::layer::Context;
 /// A tracing event forwarded to the EventBus for display in the debugger screen.
 pub struct ForwardedTrace {
     pub level: String,  // "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR"
-    pub target: String, // module path, e.g. "git_helper::app::edit"
+    pub target: String, // module path, e.g. "ghh::app::features::edit"
     pub message: String,
 }
 
@@ -22,11 +25,15 @@ pub struct EventBusLayer {
 }
 
 impl EventBusLayer {
+    /// `tx` is the sending end of the channel `setup_tracing` returns the
+    /// receiver of.
     pub fn new(tx: mpsc::SyncSender<ForwardedTrace>) -> Self {
         Self { tx }
     }
 }
 
+/// Picks the `message` field out of a tracing event; other fields are
+/// dropped.
 struct MsgVisitor {
     message: String,
 }
@@ -57,6 +64,8 @@ impl<S: Subscriber> Layer<S> for EventBusLayer {
             message: String::new(),
         };
         event.record(&mut v);
+        // try_send: when the channel is full the line is dropped. Logging
+        // must never block the thread that logs.
         let _ = self.tx.try_send(ForwardedTrace {
             level: meta.level().to_string(),
             target: meta.target().to_string(),
@@ -67,22 +76,13 @@ impl<S: Subscriber> Layer<S> for EventBusLayer {
 
 // ── Subscriber setup ──────────────────────────────────────────────────────────
 
-/// Initialise the global tracing subscriber.
-///
-/// - If `log_path` is `Some(path)`, events are written to that file (non-blocking)
-///   and can be tailed with `tail -f <path>` in a second terminal.
-/// - If `log_path` is `None`, file logging is skipped.
-///
-/// Returns:
-/// - `Option<WorkerGuard>` — present only when a log file is active; keep it
-///   alive for the duration of the program so the file writer isn't dropped.
-/// - `Receiver<ForwardedTrace>` — drain each event-loop iteration to push
-///   tracing events into the `EventBus` (visible in the debugger screen).
-///
 /// What the log file gets: a minimum level for app traces plus an
 /// independent switch for app events (target "events::bus").
 pub struct FileLogConfig {
+    /// App traces at this level or more severe are written.
     pub level: tracing_subscriber::filter::LevelFilter,
+    /// Whether app events (key presses, screen changes, actions) are
+    /// written, whatever `level` is.
     pub log_events: bool,
 }
 
@@ -101,8 +101,15 @@ pub(crate) fn file_log_allows(
     config_level >= *level
 }
 
-/// Global capture: RUST_LOG when set, otherwise everything — the debugger
-/// and file layers apply their own configured gates downstream.
+/// Starts tracing for the whole program. With a `log_path`, events also
+/// go to that file (`tail -f` it from a second terminal).
+///
+/// Keep the returned guard alive until exit, or the file writer stops; it
+/// is `None` without a log file. The receiver carries the events for the
+/// debugger screen: drain it every turn of the event loop.
+///
+/// What is captured: what `RUST_LOG` allows when it is set, else
+/// everything. The debugger and the file apply their own levels after.
 pub fn setup_tracing(
     log_path: Option<&str>,
     file_config: FileLogConfig,
@@ -114,6 +121,8 @@ pub fn setup_tracing(
         EnvFilter, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
     };
 
+    // Bounded: lines logged faster than the event loop drains them are
+    // dropped by the layer, not queued without end.
     let (tx, rx) = std::sync::mpsc::sync_channel::<ForwardedTrace>(1000);
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("trace"));
@@ -123,6 +132,7 @@ pub fn setup_tracing(
         .with(EventBusLayer::new(tx));
 
     if let Some(path) = log_path {
+        // A bare file name has an empty parent: it goes to the current folder.
         let path = std::path::Path::new(path);
         let dir = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -136,6 +146,7 @@ pub fn setup_tracing(
             .file_name()
             .map(|name| name.to_owned())
             .unwrap_or_else(|| "logs.txt".into());
+        // `never`: one file for the whole run, no rotation by the appender.
         let file_appender = tracing_appender::rolling::never(dir, file_name);
         let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
         let FileLogConfig { level, log_events } = file_config;
@@ -194,8 +205,9 @@ mod tests {
         );
     }
 
-    /// The default filter ("info") drops debug/trace at the capture gate —
-    /// this is why RUST_LOG=debug/trace is needed to see DBG/TRC.
+    /// A capture filter of "info" (as RUST_LOG=info sets it) drops debug and
+    /// trace before any layer sees them: the debugger cannot show them then.
+    /// Without RUST_LOG everything is captured.
     #[test]
     fn default_info_filter_drops_debug_and_trace() {
         let (tx, rx) = std::sync::mpsc::sync_channel::<ForwardedTrace>(100);

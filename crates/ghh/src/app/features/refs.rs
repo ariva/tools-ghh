@@ -1,7 +1,10 @@
 //! Refs screen (`Mode::Refs`): local branches, remote branches and tags as
 //! lists with their details, a filter, three sort orders and a preview of
-//! the selected ref's last commits. Read-only so far (ticket G-0013,
-//! phase 1); "merged" and the preview are read on background threads.
+//! the selected ref's last commits (ticket G-0013). The actions on the
+//! selected ref are in `ref_actions.rs` (switch, create, rename, delete,
+//! upstream) and `remote_actions.rs` (fetch, push, delete on the remote);
+//! this file is the list itself. "merged", the preview and the changes of
+//! a previewed commit are read on background threads.
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
@@ -17,16 +20,20 @@ use std::thread;
 /// Commits shown in the preview pane.
 pub(crate) const PREVIEW_COMMITS: usize = 30;
 
+/// The order of a list (`o` goes to the next one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefSort {
     /// Last update, newest first.
     Updated,
+    /// By name, as git lists them.
     Name,
     /// Last checked out first (from the reflog), the rest by update.
     Recent,
 }
 
 impl RefSort {
+    /// The name of the order: said in the status line, and what the
+    /// session file stores.
     pub fn label(self) -> &'static str {
         match self {
             Self::Updated => "updated",
@@ -35,6 +42,7 @@ impl RefSort {
         }
     }
 
+    /// The order `o` goes to, around.
     fn next(self) -> Self {
         match self {
             Self::Updated => Self::Name,
@@ -47,9 +55,12 @@ impl RefSort {
 /// The pane of the Refs screen that takes `j`/`k`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RefsFocus {
+    /// The list of branches or tags.
     #[default]
     List,
+    /// The last commits of the selected ref.
     Commits,
+    /// The changes of the commit under the cursor.
     Changes,
 }
 
@@ -57,22 +68,28 @@ pub enum RefsFocus {
 /// changes of the commit under it.
 #[derive(Default)]
 pub struct RefsSide {
+    /// The pane the movement keys drive.
     pub focus: RefsFocus,
     /// `v` hides the commits and their changes; shown by default.
     pub hidden: bool,
     /// Row of `RefsState::preview` under the cursor.
     pub selected: usize,
+    /// The changes of that commit, as lines; empty until they are read.
     pub changes: Vec<String>,
     /// Short hash of the commit `changes` belongs to.
     pub changes_for: Option<String>,
+    /// First line of `changes` shown.
     pub changes_scroll: usize,
     /// The changes being read, with the commit they are for.
     pub(crate) changes_rx: Option<(String, Receiver<Vec<String>>)>,
 }
 
+/// The Refs screen. One state serves the three lists (views 2, 3, 4):
+/// `group` says which of them is shown.
 pub struct RefsState {
     /// Every ref of the repository; `rows` picks from it.
     pub entries: Vec<RefEntry>,
+    /// The list on screen: local branches, remote branches or tags.
     pub group: RefGroup,
     pub sort: RefSort,
     /// Words that must all appear in name, author or subject.
@@ -90,6 +107,7 @@ pub struct RefsState {
     pub merge: HashMap<String, MergeInfo>,
     /// Branch names, last checked out first.
     pub history: Vec<String>,
+    /// The last commits of a ref, newest first: the commits pane.
     pub preview: Vec<RefLogLine>,
     /// Full name of the ref `preview` belongs to.
     pub preview_for: Option<String>,
@@ -98,6 +116,7 @@ pub struct RefsState {
     pub side: RefsSide,
     /// When the remotes were last fetched here, if ever.
     pub last_fetch: Option<std::time::SystemTime>,
+    /// "merged" being counted; `None` when all of it is in.
     merge_rx: Option<Receiver<HashMap<String, MergeInfo>>>,
     /// The preview being read, with the ref it is for.
     preview_rx: Option<(String, Receiver<Vec<RefLogLine>>)>,
@@ -190,6 +209,7 @@ impl RefsState {
         self.merge_rx.is_some()
     }
 
+    /// The ref under the cursor; `None` when the list is empty.
     pub fn selected(&self) -> Option<&RefEntry> {
         let row = self.list_state.selected()?;
         self.entries.get(*self.rows.get(row)?)
@@ -216,6 +236,7 @@ impl RefsState {
             .find(|name| Some(*name) != current && self.local(name).is_some())
     }
 
+    /// The local branch with this short name, if it exists.
     fn local(&self, name: &str) -> Option<&RefEntry> {
         self.entries
             .iter()
@@ -276,6 +297,8 @@ impl RefsState {
         self.select_row(at);
     }
 
+    /// Put the cursor on `row` (clamped; nothing selected in an empty list).
+    /// Another row is another ref: the commits pane starts at its top.
     fn select_row(&mut self, row: usize) {
         let was = self.list_state.selected();
         let to = (!self.rows.is_empty()).then(|| row.min(self.rows.len() - 1));
@@ -307,11 +330,13 @@ impl RefsState {
         self.select_row(head.unwrap_or(0));
     }
 
+    /// Move the cursor by `delta` rows, stopping at the first and the last.
     pub fn select_by(&mut self, delta: isize) {
         let row = self.list_state.selected().unwrap_or(0);
         self.select_row(row.saturating_add_signed(delta));
     }
 
+    /// Show another of the three lists, the cursor at its start.
     pub fn set_group(&mut self, group: RefGroup) {
         if self.group != group {
             self.group = group;
@@ -329,6 +354,7 @@ impl RefsState {
             .min(self.preview.len().saturating_sub(1));
     }
 
+    /// Scroll the changes by `delta` lines, stopping at both ends.
     pub fn scroll_changes(&mut self, delta: isize) {
         let max = self.side.changes.len().saturating_sub(1);
         self.side.changes_scroll = self.side.changes_scroll.saturating_add_signed(delta).min(max);
@@ -354,6 +380,7 @@ impl RefsState {
                     self.side.changes_scroll = 0;
                 }
                 Err(TryRecvError::Empty) => self.side.changes_rx = Some((hash, rx)),
+                // The thread died without an answer: asked again below.
                 Err(TryRecvError::Disconnected) => {}
             }
         }
@@ -365,6 +392,8 @@ impl RefsState {
             .get(self.side.selected)
             .filter(|_| current)
             .map(|commit| commit.short_hash.clone());
+        // Nothing to read: the pane is hidden, a read is under way (the next
+        // poll looks again), or these changes are the ones shown.
         if self.side.hidden || self.side.changes_rx.is_some() || wanted == self.side.changes_for {
             return;
         }
@@ -390,6 +419,8 @@ impl RefsState {
     /// at a time, so holding `j` reads the row the cursor stops on, not
     /// every row it passes.
     pub fn poll(&mut self, repo_path: &Path) {
+        // "merged": everything that has arrived. The thread sends twice,
+        // branches then tags, and hangs up when it is done.
         if let Some(rx) = self.merge_rx.take() {
             loop {
                 match rx.try_recv() {
@@ -407,6 +438,7 @@ impl RefsState {
                 Ok(lines) => {
                     self.preview = lines;
                     self.preview_for = Some(name);
+                    // Another ref may have fewer commits: the cursor stays inside.
                     self.select_commit_by(0);
                 }
                 Err(TryRecvError::Empty) => self.preview_rx = Some((name, rx)),
@@ -426,6 +458,8 @@ impl RefsState {
         self.poll_changes(repo_path);
     }
 
+    /// Read the last commits of `full_name` on a thread; `poll` takes them.
+    /// A ref that cannot be read gives an empty preview.
     fn spawn_preview(&mut self, repo_path: &Path, full_name: String) {
         let (repo_path, base, name) = (
             repo_path.to_path_buf(),
@@ -446,6 +480,9 @@ impl RefsState {
 // ── App impl: refs screen ─────────────────────────────────────────────────────
 
 impl App {
+    /// Open the Refs screen on one of its three lists, with the sort, filter
+    /// and selection it had the last time. The status line says where the
+    /// repository stands.
     pub(crate) fn enter_refs(&mut self, group: RefGroup) {
         let main_setting = self.settings.resolved.main_branch.clone();
         match RefsState::load(&self.repo_path, main_setting.as_deref(), group) {
@@ -476,6 +513,8 @@ impl App {
         let Some(hash) = self.selected_commit().map(|commit| commit.hash.clone()) else {
             return;
         };
+        // The first ref at the commit: a local branch before a remote one,
+        // a remote one before a tag.
         let at_commit = |group| {
             git::list_refs(&self.repo_path)
                 .unwrap_or_default()
@@ -514,12 +553,14 @@ impl App {
         }
     }
 
+    /// Keys of the Refs screen. `true`: quit ghh.
     pub(crate) fn handle_refs(&mut self, key: KeyEvent) -> bool {
         let regions = self.refs_regions();
         let Some(refs) = self.refs.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
         };
+        // The filter is being typed: every key is text or ends the typing.
         if refs.filter_input {
             match key.code {
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
@@ -542,6 +583,7 @@ impl App {
             }
             return false;
         }
+        // The keys every view shares (digits, arrows, U, f, F, -).
         if self.handle_view_key(key) {
             return false;
         }
@@ -571,6 +613,8 @@ impl App {
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
+            // Esc goes back one step at a time: focus to the list, then the
+            // filter off, then out of the screen.
             KeyCode::Esc | KeyCode::Backspace => {
                 if refs.side.focus != RefsFocus::List {
                     refs.side.focus = RefsFocus::List;
@@ -592,6 +636,7 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab if side.is_some() => {
                 let order = [RefsFocus::List, RefsFocus::Commits, RefsFocus::Changes];
                 let at = order.iter().position(|f| *f == refs.side.focus).unwrap_or(0);
+                // Among three panes, two forward is one back (BackTab).
                 let to = if key.code == KeyCode::Tab { at + 1 } else { at + 2 };
                 refs.side.focus = order[to % 3];
             }
@@ -625,6 +670,7 @@ impl App {
                 self.reload_refs();
                 self.status_message = Some("Branches and tags reloaded.".into());
             }
+            // The actions on the selected ref: `ref_actions.rs`, `remote_actions.rs`.
             KeyCode::Enter => self.switch_to_selected_ref(),
             KeyCode::Char('n') => self.ask_new_branch(),
             KeyCode::Char('t') => self.ask_new_tag(),
@@ -684,6 +730,7 @@ fn refs_status(state: &RefsState) -> String {
 mod tests {
     use super::*;
 
+    /// A ref for the tests; the one called `main` is the checked-out branch.
     fn entry(group: RefGroup, name: &str, updated: i64, author: &str) -> RefEntry {
         let prefix = match group {
             RefGroup::Local => "refs/heads/",
@@ -708,6 +755,8 @@ mod tests {
         }
     }
 
+    /// A screen with four local branches, one remote branch and one tag, on
+    /// the local list, sorted by update.
     pub(crate) fn state() -> RefsState {
         let mut state = RefsState {
             entries: vec![
@@ -741,6 +790,7 @@ mod tests {
         state
     }
 
+    /// Short names of the rows, in the order shown.
     fn names(state: &RefsState) -> Vec<&str> {
         state
             .rows
@@ -884,6 +934,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.refs = Some(state());
         app.nav.push(Mode::Refs);
         let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
@@ -942,5 +995,367 @@ mod tests {
         app.handle_refs(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.refs.is_none() && matches!(app.mode(), Mode::Normal));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── The keys of the screen, on a real repository ────────────────────
+
+    use crate::git::refs::testing::{commit, repo, run};
+    use ratatui::layout::Rect;
+    use std::path::PathBuf;
+
+    /// The test repository (main checked out, topic, done; origin/main,
+    /// origin/topic; v1, v2), the commit list on screen.
+    fn app(name: &str) -> (App, PathBuf) {
+        let dir = repo(name);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        (app, dir)
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> bool {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn status(app: &App) -> &str {
+        app.status_message.as_deref().unwrap_or("")
+    }
+
+    fn refs(app: &App) -> &RefsState {
+        app.refs.as_ref().expect("the Refs screen is open")
+    }
+
+    /// Short name of the ref under the cursor.
+    fn cursor(app: &App) -> String {
+        refs(app).selected().map(|entry| entry.name.clone()).unwrap_or_default()
+    }
+
+    /// Put the cursor on `name` with the keys.
+    fn go_to(app: &mut App, name: &str) {
+        press(app, KeyCode::Char('g'));
+        for _ in 0..refs(app).rows.len() {
+            if cursor(app) == name {
+                return;
+            }
+            press(app, KeyCode::Char('j'));
+        }
+        panic!("{name} is not in the list");
+    }
+
+    /// `B` opens the local branches with the cursor on the checked-out
+    /// one, `T` the tags; the status line says where the repository
+    /// stands; Esc goes back to the commit list.
+    #[test]
+    fn b_and_t_open_the_screen_and_the_status_says_where_one_is() {
+        let (mut app, dir) = app("refs-open");
+        press(&mut app, KeyCode::Char('B'));
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!((refs(&app).group, cursor(&app).as_str()), (RefGroup::Local, "main"));
+        assert_eq!(status(&app), "On main. Previous: topic.");
+        assert_eq!(names(refs(&app)).len(), 3);
+        assert_eq!(refs(&app).main.as_deref(), Some("refs/heads/main"));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.refs.is_none() && matches!(app.mode(), Mode::Normal));
+        assert_eq!(app.status_message, None);
+
+        press(&mut app, KeyCode::Char('T'));
+        assert_eq!(refs(&app).group, RefGroup::Tag);
+        assert_eq!(names(refs(&app)).len(), 2);
+        assert!(["v1", "v2"].contains(&cursor(&app).as_str()), "the first row");
+        assert_eq!(refs(&app).list_state.selected(), Some(0));
+        // Backspace leaves as Esc does.
+        press(&mut app, KeyCode::Backspace);
+        assert!(app.refs.is_none() && matches!(app.mode(), Mode::Normal));
+
+        // On no branch: said, and no row is the checked-out one.
+        run(&dir, &["checkout", "-q", "--detach"]);
+        press(&mut app, KeyCode::Char('B'));
+        assert!(status(&app).starts_with("Detached HEAD."), "{}", status(&app));
+        assert!(refs(&app).entries.iter().all(|entry| !entry.is_head));
+        assert!(refs(&app).selected().is_some());
+        assert!(press(&mut app, KeyCode::Char('q')), "q quits");
+        cleanup(&dir);
+    }
+
+    /// `2`, `3`, `4` change the list inside the one screen. A list seen
+    /// for the first time starts on the checked-out branch where it has
+    /// it, else on the first row; one seen before has the cursor where it
+    /// was left.
+    #[test]
+    fn digits_change_the_list_shown_and_each_list_keeps_its_cursor() {
+        let (mut app, dir) = app("refs-groups");
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(cursor(&app), "main", "the checked-out branch");
+        go_to(&mut app, "topic");
+        press(&mut app, KeyCode::Char('3'));
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!(refs(&app).group, RefGroup::Remote);
+        let mut remote = names(refs(&app));
+        remote.sort_unstable();
+        assert_eq!(remote, ["origin/main", "origin/topic"]);
+        assert_eq!(refs(&app).list_state.selected(), Some(0), "starts at the top");
+        assert_eq!(refs(&app).group_total(), 2);
+        press(&mut app, KeyCode::Char('j'));
+        let remote_cursor = cursor(&app);
+        press(&mut app, KeyCode::Char('4'));
+        assert_eq!(refs(&app).group, RefGroup::Tag);
+        assert_eq!(refs(&app).list_state.selected(), Some(0));
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!((refs(&app).group, cursor(&app).as_str()), (RefGroup::Local, "topic"));
+        press(&mut app, KeyCode::Char('3'));
+        assert_eq!(cursor(&app), remote_cursor, "as it was left");
+        cleanup(&dir);
+    }
+
+    /// `o` goes through the three orders, says which one it is, and the
+    /// cursor stays on its ref.
+    #[test]
+    fn o_changes_the_order_and_keeps_the_cursor_on_its_ref() {
+        let (mut app, dir) = app("refs-sort");
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(refs(&app).sort, RefSort::Updated);
+        go_to(&mut app, "topic");
+
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(status(&app), "Sorted by: name.");
+        assert_eq!(names(refs(&app)), ["done", "main", "topic"]);
+        assert_eq!(cursor(&app), "topic");
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(status(&app), "Sorted by: recently checked out.");
+        // repo(): main -> topic -> main; done was never checked out.
+        assert_eq!(names(refs(&app)), ["main", "topic", "done"]);
+        assert_eq!(cursor(&app), "topic");
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(status(&app), "Sorted by: updated.");
+        assert_eq!((refs(&app).sort, cursor(&app).as_str()), (RefSort::Updated, "topic"));
+        cleanup(&dir);
+    }
+
+    /// The moving keys of the list: one row, to the ends, a page; the
+    /// cursor stops at the first and the last ref.
+    #[test]
+    fn the_moving_keys_stop_at_both_ends_of_the_list() {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("refs-move");
+        for n in 0..30 {
+            run(&dir, &["branch", &format!("many/{n:02}"), "main"]);
+        }
+        press(&mut app, KeyCode::Char('B'));
+        let row = |app: &App| refs(app).list_state.selected().unwrap();
+        let last = refs(&app).rows.len() - 1;
+        assert_eq!(last, 32);
+
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(row(&app), 0);
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(row(&app), 0, "stops at the first ref");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(row(&app), 2);
+        press(&mut app, KeyCode::PageDown);
+        let page = row(&app) - 2;
+        assert!(page > 2 && page < last, "a page, not a row and not the list: {page}");
+        press(&mut app, KeyCode::Char('P'));
+        assert_eq!(row(&app), 2, "P is PgUp");
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(row(&app), 2 + page, "p is PgDn");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(row(&app), last);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(row(&app), last, "stops at the last ref");
+        press(&mut app, KeyCode::Home);
+        assert_eq!(row(&app), 0);
+        press(&mut app, KeyCode::End);
+        assert_eq!(row(&app), last);
+        cleanup(&dir);
+    }
+
+    /// The filter through the keys: it narrows with each letter; the
+    /// arrows still move in the narrowed list; Enter keeps it and gives
+    /// the keys back; a reload keeps it; Esc clears it, and only the
+    /// next Esc leaves the screen.
+    #[test]
+    fn a_kept_filter_stays_until_esc_clears_it() {
+        let (mut app, dir) = app("refs-filter-keys");
+        run(&dir, &["branch", "topic-two", "topic"]);
+        press(&mut app, KeyCode::Char('B'));
+        assert_eq!(refs(&app).rows.len(), 4);
+
+        press(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "TOP");
+        assert_eq!(refs(&app).rows.len(), 2, "case does not matter");
+        assert_eq!(refs(&app).group_total(), 4, "of 4");
+        press(&mut app, KeyCode::Up);
+        let first = cursor(&app);
+        assert_eq!(refs(&app).list_state.selected(), Some(0));
+        press(&mut app, KeyCode::Down);
+        assert_ne!(cursor(&app), first, "the arrows move while typing");
+        assert_eq!(refs(&app).list_state.selected(), Some(1));
+        assert_eq!(refs(&app).filter, "TOP", "and are not text");
+        type_text(&mut app, " -two");
+        assert_eq!(names(refs(&app)), ["topic-two"], "every word must be there");
+        for _ in 0.." -two".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        assert_eq!(refs(&app).rows.len(), 2, "wider again with each letter taken");
+
+        press(&mut app, KeyCode::Enter);
+        assert!(!refs(&app).filter_input && !app.refs_filter_input());
+        assert_eq!(refs(&app).filter.trim(), "TOP");
+        // Letters are keys again: j moves, o sorts, the filter stays.
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(refs(&app).list_state.selected(), Some(1));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(refs(&app).rows.len(), 2);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(status(&app), "Branches and tags reloaded.");
+        assert_eq!((refs(&app).filter.trim(), refs(&app).rows.len()), ("TOP", 2));
+        assert_eq!(refs(&app).sort, RefSort::Name, "the order is kept too");
+
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Refs), "the first Esc clears the filter");
+        assert!(refs(&app).filter.is_empty());
+        assert_eq!(refs(&app).rows.len(), 4);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.refs.is_none() && matches!(app.mode(), Mode::Normal));
+        cleanup(&dir);
+    }
+
+    /// `r` shows what changed outside at once and keeps the cursor on its
+    /// ref; a ref that is gone leaves the cursor on a row that exists.
+    #[test]
+    fn r_reads_the_lists_again_and_keeps_the_cursor_on_its_ref() {
+        let (mut app, dir) = app("refs-reload");
+        press(&mut app, KeyCode::Char('B'));
+        go_to(&mut app, "topic");
+        run(&dir, &["branch", "aaa-outside", "main"]);
+        run(&dir, &["tag", "v9"]);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(status(&app), "Branches and tags reloaded.");
+        assert!(names(refs(&app)).contains(&"aaa-outside"));
+        assert!(refs(&app).entries.iter().any(|entry| entry.name == "v9"));
+        assert_eq!(cursor(&app), "topic");
+
+        run(&dir, &["branch", "-q", "-D", "topic"]);
+        press(&mut app, KeyCode::Char('r'));
+        assert!(!names(refs(&app)).contains(&"topic"));
+        assert!(refs(&app).selected().is_some(), "on a row that is there");
+        cleanup(&dir);
+    }
+
+    /// Tab walks list, commits and changes where the terminal is wide
+    /// enough for them, and the moving keys go to the pane that has the
+    /// focus; on a narrow terminal there is only the list.
+    #[test]
+    fn tab_moves_the_focus_and_the_keys_follow_it() {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("refs-focus");
+        press(&mut app, KeyCode::Char('B'));
+        go_to(&mut app, "topic");
+        // The commits of topic are read in the background.
+        for _ in 0..500 {
+            app.maybe_poll_refs();
+            if refs(&app).preview_for.as_deref() == Some("refs/heads/topic") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(refs(&app).preview.len(), 3, "topic two, topic one, root");
+        let state = |app: &App| {
+            let refs = refs(app);
+            (refs.side.focus, refs.list_state.selected().unwrap(), refs.side.selected, refs.side.changes_scroll)
+        };
+        let row = state(&app).1;
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(state(&app), (RefsFocus::Commits, row, 1, 0), "the commit cursor moved");
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(state(&app).2, 2, "stops at the last commit");
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(state(&app).2, 0);
+
+        app.refs.as_mut().unwrap().side.changes = (0..50).map(|n| format!("line {n}")).collect();
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(state(&app), (RefsFocus::Changes, row, 0, 2), "the changes scrolled");
+        press(&mut app, KeyCode::End);
+        assert_eq!(state(&app).3, 49, "stops at the last line");
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(state(&app).0, RefsFocus::List, "around");
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(state(&app).0, RefsFocus::Changes);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(state(&app).0, RefsFocus::Commits);
+        // The filter is typed for the list.
+        press(&mut app, KeyCode::Char('/'));
+        assert_eq!(state(&app).0, RefsFocus::List);
+        press(&mut app, KeyCode::Esc);
+
+        // Narrow: no side panes, so nothing to focus.
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 90, 40))));
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(state(&app).0, RefsFocus::List);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(state(&app).2, 0, "j moved in the list");
+        cleanup(&dir);
+    }
+
+    /// "Branches / tags at this commit" from the commit list: a commit
+    /// only a remote branch points at opens the remote list on it; a
+    /// commit no ref points at says so and opens nothing.
+    #[test]
+    fn refs_at_a_commit_open_the_list_that_has_one() {
+        let (mut app, dir) = app("refs-at-commit");
+        commit(&dir, "m.txt", "no ref here");
+        commit(&dir, "m.txt", "the tip");
+        // Every branch: "topic one" is not in the history of main.
+        let commits = git::load_commits(&dir, git::CommitSort::default()).unwrap();
+        let all = git::load_commits(&dir, app.commit_sort).unwrap();
+        assert_eq!(commits.len(), all.len());
+        app.replace_commits(all);
+        let at = |app: &App, message: &str| {
+            let found = app.commits.iter().position(|commit| commit.message == message);
+            found.unwrap_or_else(|| panic!("{message} is not in the list"))
+        };
+
+        let none = at(&app, "no ref here");
+        app.select_commit_idx(none);
+        app.show_refs_at_selected_commit();
+        assert!(matches!(app.mode(), Mode::Normal) && app.refs.is_none());
+        assert_eq!(status(&app), "No branch or tag points at this commit.");
+
+        let tip = at(&app, "the tip");
+        app.select_commit_idx(tip);
+        app.show_refs_at_selected_commit();
+        assert_eq!((refs(&app).group, cursor(&app).as_str()), (RefGroup::Local, "main"));
+        press(&mut app, KeyCode::Esc);
+
+        // "main two": origin/main and the tag v2 point at it, no local branch.
+        let pushed = at(&app, "main two");
+        app.select_commit_idx(pushed);
+        app.show_refs_at_selected_commit();
+        assert_eq!(
+            (refs(&app).group, cursor(&app).as_str()),
+            (RefGroup::Remote, "origin/main"),
+            "branches before tags"
+        );
+        cleanup(&dir);
     }
 }

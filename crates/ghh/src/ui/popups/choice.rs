@@ -10,6 +10,10 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
+/// Draws the choice popup, top to bottom: the question lines, the input
+/// with its row under it (when the choice asks for a name), the answers,
+/// the keys. The rectangle comes from `choice_popup_rect_in`, the same one
+/// the mouse is tested against.
 pub fn render_choice_popup(
     frame: &mut Frame,
     choice: &RefChoice,
@@ -29,6 +33,7 @@ pub fn render_choice_popup(
                 .add_modifier(Modifier::BOLD),
         );
 
+    // ── The question, with the names in it coloured ──
     let mut lines: Vec<Line<'static>> = vec![Line::raw("")];
     for text in &choice.lines {
         let mut spans = vec![Span::raw("  ")];
@@ -42,6 +47,7 @@ pub fn render_choice_popup(
     if !choice.lines.is_empty() {
         lines.push(Line::raw(""));
     }
+    // ── The input and the row under it ──
     if let Some((label, text)) = &choice.input {
         let label = format!("  {label}: ");
         // Inside the borders, after the label; a long name scrolls there.
@@ -66,6 +72,7 @@ pub fn render_choice_popup(
         });
         lines.push(Line::raw(""));
     }
+    // ── The answers: the selected one filled, a DANGER one red ──
     for (index, option) in choice.options.iter().enumerate() {
         let selected = index == choice.selected;
         let color = if option.danger {
@@ -92,7 +99,9 @@ pub fn render_choice_popup(
     }
     lines.push(Line::raw(""));
     lines.push(Line::styled(
-        // An input with a history: the arrows walk it, Tab the options.
+        // An input with a history: the arrows walk it, Tab completes from
+        // it (and moves between the options when there is nothing to
+        // complete; Ctrl with the arrows moves between them always).
         if crate::app::features::input_history::kind_of(choice).is_some() {
             "  \u{2191}\u{2193} earlier names   Tab complete   Enter accept   Esc cancel"
         } else if choice.input.is_some() {
@@ -164,6 +173,9 @@ mod tests {
         assert_eq!(crate::ui::helpers::offer_line(&Offer::default(), 66).to_string(), "");
     }
 
+    /// Everything the popup has is on screen: title, question, input with
+    /// its cursor, the reason a name was refused, the answers with the
+    /// selected one marked; names in the question get their colour.
     #[test]
     fn popup_shows_question_input_error_and_options() {
         let option = |label: &str, danger: bool| ChoiceOption {
@@ -241,5 +253,80 @@ mod tests {
         ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");
         }
+    }
+
+    /// The selected answer is the filled one: green, or red when it is
+    /// the DANGER answer, which is written in red also when it is not
+    /// selected. The last line names the keys the popup has.
+    #[test]
+    fn the_selected_answer_is_filled_and_the_danger_one_is_red() {
+        use ratatui::style::Color;
+        let option = |label: &str, danger: bool| ChoiceOption {
+            label: label.into(),
+            danger,
+            action: ChoiceAction::Cancel,
+        };
+        let choice = |selected: usize| RefChoice {
+            title: "Switch to topic".into(),
+            lines: vec!["You have uncommitted changes: 2 unstaged.".into()],
+            input: None,
+            cursor: 0,
+            error: None,
+            options: vec![
+                option("Stash them, switch", false),
+                option("Discard them and switch", true),
+                option("Cancel", false),
+            ],
+            selected,
+        };
+        let area = Rect::new(0, 0, 100, 30);
+        // (foreground, background) of the first letter of each answer.
+        let draw = |choice: &RefChoice| -> (String, Vec<(Color, Color)>) {
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal
+                .draw(|frame| render_choice_popup(frame, choice, area, &Default::default(), &Default::default()))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let rows: Vec<String> = (0..30)
+                .map(|y| (0..100).map(|x| buffer[(x, y)].symbol().to_string()).collect())
+                .collect();
+            let colours = (choice.options.iter())
+                .map(|option| {
+                    let y = rows.iter().position(|row| row.contains(&option.label)).unwrap();
+                    let x = rows[y][..rows[y].find(&option.label).unwrap()].chars().count();
+                    let cell = &buffer[(x as u16, y as u16)];
+                    (cell.fg, cell.bg)
+                })
+                .collect();
+            (rows.join("\n"), colours)
+        };
+
+        let (text, colours) = draw(&choice(0));
+        assert!(text.contains("  > Stash them, switch"), "{text}");
+        assert_eq!(colours[0], (Color::Black, Color::Green), "selected: filled green");
+        assert_eq!(colours[1], (Color::Red, Color::Reset), "DANGER is red where it stands");
+        assert_eq!(colours[2], (Color::White, Color::Reset));
+        assert!(text.contains("choose   Enter accept   Esc cancel"), "{text}");
+        assert!(!text.contains("type the name"), "no input, no such key: {text}");
+
+        let (text, colours) = draw(&choice(1));
+        assert!(text.contains("  > Discard them and switch"), "{text}");
+        assert_eq!(colours[1], (Color::Black, Color::Red), "selected DANGER: filled red");
+        assert_eq!(colours[0], (Color::White, Color::Reset));
+
+        // A name to type, without and with a history of names.
+        let upstream = RefChoice {
+            title: "Upstream of topic".into(),
+            input: Some(("Track".into(), "origin/topic".into())),
+            ..choice(0)
+        };
+        assert!(draw(&upstream).0.contains("choose   type the name   Enter accept"));
+        let branch = RefChoice {
+            title: "New branch".into(),
+            input: Some(("Name".into(), String::new())),
+            ..choice(0)
+        };
+        let text = draw(&branch).0;
+        assert!(text.contains("earlier names   Tab complete   Enter accept"), "{text}");
     }
 }

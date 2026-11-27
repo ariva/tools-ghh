@@ -1,3 +1,6 @@
+//! The full-screen views, one file per view. Each draws from `App` and
+//! takes its geometry from `app::layout`, so the mouse tests the same rects.
+
 pub(crate) mod commit_list;
 mod debugger;
 pub mod details;

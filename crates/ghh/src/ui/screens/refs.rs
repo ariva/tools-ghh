@@ -14,6 +14,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
+/// `YYYY-MM-DD HH:MM`.
 const DATE_WIDTH: usize = 16;
 const AUTHOR_WIDTH: usize = 14;
 /// The "Merged" column is as wide as its longest cell, within these.
@@ -24,7 +25,9 @@ const MERGED_WIDEST: usize = 10;
 /// flexible ones are. Columns drop from the right as the pane narrows;
 /// name, date and "merged" always stay.
 struct Columns {
+    /// Width of the name column.
     name: usize,
+    /// Whether the author column is shown.
     author: bool,
     /// Upstream state / tracking local branch / tag kind; 0 = hidden.
     extra: usize,
@@ -36,6 +39,8 @@ struct Columns {
 }
 
 impl Columns {
+    /// The columns for a list pane `width` wide (borders included), sized
+    /// for the rows the list shows now.
     fn for_pane(state: &RefsState, width: u16) -> Self {
         // Borders, the "> " cursor column and the "* " marker.
         let room = usize::from(width).saturating_sub(2 + 2 + 2);
@@ -78,6 +83,10 @@ impl Columns {
     }
 }
 
+/// The screen of views 2-4: the list, beside it the last commits of the
+/// selected ref with the changes of one of them (unless hidden or the
+/// terminal is too narrow), the Details pane, and the status row — which
+/// is the filter line while a filter is typed.
 pub fn render_refs(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     // Geometry comes from app::layout so mouse hit-testing always agrees.
@@ -122,6 +131,7 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     }
 }
 
+/// Border of a pane: yellow with the focus, muted without.
 fn border(focused: bool) -> Style {
     Style::default().fg(if focused {
         Color::Yellow
@@ -130,6 +140,7 @@ fn border(focused: bool) -> Style {
     })
 }
 
+/// Name of the group in the title of the list.
 fn group_label(group: RefGroup) -> &'static str {
     match group {
         RefGroup::Local => "Local branches",
@@ -187,10 +198,15 @@ fn extra_cell(state: &RefsState, entry: &RefEntry) -> String {
     }
 }
 
+/// `text` in a column exactly `width` wide: cut when longer, padded when
+/// shorter.
 fn pad(text: &str, width: usize) -> String {
     format!("{:<width$}", truncate(text, width))
 }
 
+/// The list pane: title (count, filter, sort, age of the last fetch for
+/// remote branches), a header row, then a ref a row. An empty list says
+/// why it is empty.
 fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     let columns = Columns::for_pane(state, rect.width);
     let (shown, total) = (state.rows.len(), state.group_total());
@@ -225,6 +241,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         return;
     }
 
+    // ── Header row ──
     let extra_title = match state.group {
         RefGroup::Local => "Upstream",
         RefGroup::Remote => "Local",
@@ -260,6 +277,9 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
+    // ── Rows ──
+    // Marker: `*` the checked-out branch, `w` checked out in another
+    // worktree, `-` the branch `git switch -` would go to.
     let previous = state.previous_branch().map(String::from);
     let items: Vec<ListItem<'static>> = state
         .rows
@@ -323,6 +343,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
             ListItem::new(Line::from(spans))
         })
         .collect();
+    // The rows start under the header row.
     let list_rect = Rect::new(
         inner.x,
         inner.y + 1,
@@ -348,10 +369,15 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     let list = List::new(items)
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD))
         .highlight_symbol("> ")
+        // The cursor column is always there, so the rows stay under the
+        // header also when nothing is selected.
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always);
     frame.render_stateful_widget(list, list_rect, &mut state.list_state);
 }
 
+/// Beside the list: the last commits of the selected ref, with a cursor.
+/// `+` marks a commit that is not in the main branch. Keeps
+/// `state.preview_scroll` where the cursor is on screen.
 fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     let rows = usize::from(rect.height.saturating_sub(2)).max(1);
     // The window follows the cursor.
@@ -359,6 +385,8 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     state.preview_scroll = state
         .preview_scroll
         .clamp(selected.saturating_sub(rows - 1), selected);
+    // The title names the ref the commits were read for, which can still
+    // be the previous one while the new selection loads.
     let shown_for = state
         .preview_for
         .as_deref()
@@ -380,6 +408,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         .skip(state.preview_scroll)
         .take(rows)
         .map(|(row, commit)| {
+            // Mark, hash, date and author columns come off the width.
             let subject_room = width.saturating_sub(2 + 8 + DATE_WIDTH + 1 + 11);
             let cursor = if row == selected {
                 Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
@@ -424,6 +453,8 @@ fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
     let side = &state.side;
     let wanted = state.preview.get(side.selected).map(|commit| &commit.short_hash);
     let reading = [String::from("Reading…")];
+    // The text read is shown only while it belongs to the commit under the
+    // cursor; until then "Reading…", never the changes of another commit.
     let (text, scroll) = match wanted {
         Some(hash) if Some(hash) == side.changes_for.as_ref() => {
             (side.changes.as_slice(), side.changes_scroll)
@@ -444,6 +475,9 @@ fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
     super::diff::overlay_pictures(frame, text, scroll, rect);
 }
 
+/// Bottom pane for the selected ref: full name and hash with what it is
+/// tied to (upstream, tracking local branch, kind of tag), a worktree
+/// notice, the "Merged" cell in a sentence, and its last commit.
 fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -583,6 +617,8 @@ mod tests {
     use crate::git::{MergeInfo, RefEntry, RefGroup, RefLogLine};
     use ratatui::{Terminal, backend::TestBackend};
 
+    /// A ref of `group`. By name: "feature/search" has an upstream (2 to
+    /// push, 1 to pull), "main" is checked out, "v2" is an annotated tag.
     fn entry(group: RefGroup, name: &str, updated: i64) -> RefEntry {
         let prefix = match group {
             RefGroup::Local => "refs/heads/",
@@ -607,10 +643,16 @@ mod tests {
         }
     }
 
+    /// An app on the local branches view: three branches (main is the main
+    /// branch, feature/search not merged, release/0.4 merged), one remote
+    /// branch, two tags, and one preview commit of feature/search.
     fn app_with_refs(name: &str) -> crate::app::App {
         let dir = std::env::temp_dir().join(format!("ghh-refs-ui-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         let mut state = RefsState::load(&dir, None, RefGroup::Local)
             .unwrap_or_else(|_| RefsState::empty(RefGroup::Local));
         state.entries = vec![
@@ -654,6 +696,7 @@ mod tests {
         app
     }
 
+    /// The refs screen drawn `width` x 20, a row a line.
     fn draw(app: &mut crate::app::App, width: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal
@@ -801,6 +844,8 @@ mod tests {
         assert!(!hidden.contains(" Changes [") && !hidden.contains("+ 7c1d2aa"));
     }
 
+    /// Tags and remote branches have their own title, columns and details;
+    /// a filter narrows the list and says so, also when nothing matches.
     #[test]
     fn tags_remote_and_filter_views() {
         let mut app = app_with_refs("groups");

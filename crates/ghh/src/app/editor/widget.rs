@@ -1,8 +1,17 @@
+//! The text and cursor of the multi-line message editors, and the edits
+//! on them. No keys here (`keys.rs` maps keys to these methods) and no
+//! drawing.
+
 /// Generic vim-like multi-line text editor state, shared by squash message
 /// and commit message editors.
 pub struct MultilineEditor {
+    /// The text, one entry per line; never empty (an empty text is one
+    /// empty line).
     pub lines: Vec<String>,
+    /// Index into `lines` of the line the cursor is on.
     pub cursor_line: usize,
+    /// Cursor position in the line, in characters (not bytes). In insert
+    /// mode it may stand after the last character.
     pub cursor_col: usize,
     /// True = insert mode; false = view-only command mode.
     pub insert_mode: bool,
@@ -25,6 +34,8 @@ impl MultilineEditor {
     }
 
     /// Create from an already-split list of lines.
+    /// Starts in command mode with the cursor after the first line's
+    /// text; callers that open in insert mode set `insert_mode` themselves.
     pub fn from_lines(lines: Vec<String>) -> Self {
         let lines = if lines.is_empty() {
             vec![String::new()]
@@ -47,6 +58,7 @@ impl MultilineEditor {
         self.lines.join("\n").trim().to_string()
     }
 
+    /// Length of the cursor's line in characters.
     pub fn line_len(&self) -> usize {
         self.lines
             .get(self.cursor_line)
@@ -54,6 +66,9 @@ impl MultilineEditor {
             .unwrap_or(0)
     }
 
+    /// Bring the cursor back inside its line after the line or the mode
+    /// changed: in insert mode up to after the last character, in command
+    /// mode onto the last character.
     pub fn clamp_col(&mut self) {
         let len = self.line_len();
         let max = if self.insert_mode || len == 0 {
@@ -81,6 +96,8 @@ impl MultilineEditor {
         }
     }
 
+    /// One character right, up to after the last one (the insert-mode
+    /// limit; command mode has its own `l` in `keys.rs`).
     pub fn move_right(&mut self) {
         if self.cursor_col < self.line_len() {
             self.cursor_col += 1;
@@ -137,11 +154,13 @@ impl MultilineEditor {
         self.clamp_col();
     }
 
+    /// Put `c` in at the cursor; the cursor moves after it.
     pub fn insert_char(&mut self, c: char) {
         if self.cursor_line >= self.lines.len() {
             return;
         }
         let line = &mut self.lines[self.cursor_line];
+        // The cursor counts characters; `String::insert` wants a byte offset.
         let byte_pos = line
             .char_indices()
             .nth(self.cursor_col)
@@ -151,6 +170,8 @@ impl MultilineEditor {
         self.cursor_col += 1;
     }
 
+    /// Pasted text goes in at the cursor; its line breaks (`\n`, `\r\n`
+    /// or `\r`) split the line.
     pub fn insert_text(&mut self, text: &str) {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         for ch in normalized.chars() {
@@ -161,6 +182,8 @@ impl MultilineEditor {
         }
     }
 
+    /// Remove the character before the cursor. At the start of a line the
+    /// line is joined to the one above, the cursor at the joint.
     pub fn backspace(&mut self) {
         if self.cursor_col > 0 {
             let cursor = self.cursor_col;
@@ -181,6 +204,8 @@ impl MultilineEditor {
         }
     }
 
+    /// Remove the character under the cursor. After the last character
+    /// the next line is joined to this one. The cursor stays where it is.
     pub fn delete_at(&mut self) {
         let len = self.line_len();
         if self.cursor_col < len {
@@ -198,6 +223,8 @@ impl MultilineEditor {
         }
     }
 
+    /// Enter: what is right of the cursor becomes a new line below; the
+    /// cursor goes to its start.
     pub fn split_line(&mut self) {
         if self.cursor_line >= self.lines.len() {
             self.lines.push(String::new());
@@ -259,6 +286,8 @@ impl MultilineEditor {
         self.clamp_col();
     }
 
+    /// Remove the cursor's line without keeping it. The only line is
+    /// emptied instead: the editor always has one.
     pub fn delete_line(&mut self) {
         if self.lines.len() > 1 {
             self.lines.remove(self.cursor_line);

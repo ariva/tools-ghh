@@ -1,5 +1,8 @@
 //! Staging screen: stage/unstage files, review the diff, then Enter opens
 //! the message editor and its Save creates the commit (`Mode::Staging` + `Mode::EditCommitMessage`).
+//! `m` puts what is staged into the last commit instead, without a
+//! message; `c` always makes a new commit; which of the two Enter does
+//! is the `commit_mode` setting.
 
 use crate::app::App;
 use crate::app::editor::MultilineEditor;
@@ -11,6 +14,7 @@ use crate::git;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
+/// The pane of the staging screen the movement keys drive (Tab changes it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StagingFocus {
     FileList,
@@ -20,14 +24,21 @@ pub enum StagingFocus {
 /// Shown when Enter asks for a commit and no file is staged.
 const NOTHING_STAGED: &str = "Nothing staged: Space stages the file, a stages all.";
 
+/// The staging screen: the files with uncommitted changes and the diff
+/// of the selected one.
 pub struct StagingState {
+    /// The uncommitted files, in the order of the list (`git::status_rank`).
+    /// A path with staged and with unstaged changes is listed twice.
     pub files: Vec<git::FileStatus>,
     pub list_state: ListState,
+    /// The diff of the selected file, or one line with the error.
     pub diff_lines: Vec<String>,
+    /// First diff line shown. May point past the end: drawing stops it.
     pub diff_scroll: usize,
     /// Message of a commit that was not confirmed; the editor starts with it.
     pub commit_msg: String,
     pub focus: StagingFocus,
+    /// What the screen says under its panes: a refusal, an error of git.
     pub status_msg: Option<String>,
     /// Files by kind and lines of what is staged / of what is not.
     pub staged_stats: git::CommitStats,
@@ -103,6 +114,8 @@ impl StagingState {
         done
     }
 
+    /// Load the diff of the selected file, from its top; empty when no
+    /// file is selected.
     pub fn refresh_diff(&mut self, repo_path: &std::path::Path) {
         self.diff_scroll = 0;
         if let Some(file) = self.selected_file() {
@@ -121,6 +134,7 @@ impl StagingState {
     fn set_files(&mut self, files: Vec<git::FileStatus>) {
         let prev = self.list_state.selected();
         let was = self.selected_file().cloned();
+        // The file in the group it was in; else in the other one.
         let same_file = was.and_then(|was| {
             let at = |same_state: bool| {
                 files.iter().position(|file| {
@@ -164,10 +178,13 @@ impl StagingState {
         }
     }
 
+    /// The file under the cursor; `None` when the list is empty.
     pub fn selected_file(&self) -> Option<&git::FileStatus> {
         self.list_state.selected().and_then(|i| self.files.get(i))
     }
 
+    /// Something is staged, by the list on screen. The list may be a
+    /// reading old: `execute_commit` asks the index itself.
     pub fn has_staged(&self) -> bool {
         self.files
             .iter()
@@ -215,6 +232,8 @@ impl StagingState {
 fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<git::FileStatus> {
     use git::StageState::{Staged, Unstaged, Untracked};
     let same_path = |other: &&git::FileStatus| other.path == file.path;
+    // Everything but the toggled entry; the arms below add what it
+    // becomes in the other group.
     let mut out: Vec<git::FileStatus> = files.iter().filter(|f| *f != file).cloned().collect();
     let entry = |stage_state, status_char| git::FileStatus {
         path: file.path.clone(),
@@ -232,6 +251,8 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
                 out.push(entry(Untracked, '?'));
             }
         }
+        // Unstaged: back among the unstaged, unless the path is listed
+        // there already (changed again since it was staged).
         (Staged, status) => {
             if !out.iter().any(|f| f.path == file.path) {
                 out.push(entry(Unstaged, status));
@@ -256,6 +277,8 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
             None => out.push(entry(Staged, status)),
         },
     }
+    // The order `git::load_status` gives, so the reading that follows
+    // moves nothing.
     out.sort_by(|a, b| (git::status_rank(a), &a.path).cmp(&(git::status_rank(b), &b.path)));
     out
 }
@@ -263,6 +286,8 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
 // ── App impl: staging mode ────────────────────────────────────────────────────
 
 impl App {
+    /// Open the staging view (`5`, `s`). Opens at once with the last known
+    /// list of files; a fresh reading follows in the background.
     pub(crate) fn enter_staging(&mut self) {
         // The last reading of the repository watch is shown at once; a
         // new one corrects it in the background (`Refreshing…`).
@@ -306,6 +331,7 @@ impl App {
         self.refresh_working_tree();
     }
 
+    /// Keys of the staging screen. `true`: quit ghh.
     pub(crate) fn handle_staging(&mut self, key: KeyEvent) -> bool {
         let repo_path = self.repo_path.clone();
         // One page = the rows a pane shows; 10 when the size is unknown.
@@ -327,6 +353,7 @@ impl App {
         }
         // m: into the last commit. c: a new commit. Enter: the one the
         // settings name (`commit_mode`).
+        // Not with Ctrl: Ctrl+C quits, below.
         let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
         let fixup_mode = self.settings.resolved.commit_mode.as_deref() == Some("fixup");
         match key.code {
@@ -451,7 +478,8 @@ impl App {
     }
 
     /// Validate the message/staged state, then either commit directly (`-y`)
-    /// or push a confirmation popup.
+    /// or push a confirmation popup. Refuses while a merge or rebase is in
+    /// progress. Always `false`: never quits ghh.
     pub(crate) fn request_commit(&mut self, msg: String, has_staged: bool) -> bool {
         // A commit made now would end a merge as an ordinary commit and
         // break a rebase: the operation is finished where it was started.
@@ -506,6 +534,7 @@ impl App {
         if !git::has_staged_changes(&repo) {
             return refuse(self, NOTHING_STAGED.into());
         }
+        // A repository without a commit yet.
         let Some(last) = git::last_commit(&repo) else {
             return refuse(
                 self,
@@ -545,6 +574,9 @@ impl App {
             format!("{staged} file{} staged.", if staged == 1 { "" } else { "s" }),
             "The commit keeps its message, gets a new hash.".into(),
         ];
+        // What the user should know before saying Yes: no undo on a
+        // detached HEAD, the commit is on the remote already, or nobody
+        // can tell whether it is.
         match (&branch, &upstream, &pushed) {
             (None, ..) => {
                 lines.push(String::new());
@@ -632,6 +664,9 @@ impl App {
         });
     }
 
+    /// Create the commit (the confirm was answered Yes, or `-y`). On
+    /// success staging closes and the commit list is read again; on failure
+    /// staging stays and says why. Always `false`: never quits ghh.
     pub(crate) fn execute_commit(&mut self, msg: String) -> bool {
         // The list may be a reading old: ask the index itself, so nothing
         // is committed that is not staged and no empty commit is made.
@@ -671,6 +706,9 @@ impl App {
 // ── App impl: commit message editor (Mode::EditCommitMessage) ─────────────────
 
 impl App {
+    /// Open the message editor for a new commit, in edit mode. It starts
+    /// with the message of a commit that was not confirmed, when there is
+    /// one.
     pub(crate) fn enter_commit_message_editor(&mut self) {
         let current = self
             .staging
@@ -685,6 +723,8 @@ impl App {
         self.nav.push(Mode::EditCommitMessage);
     }
 
+    /// The text in the editor differs from the message kept in staging:
+    /// Esc asks before throwing it away.
     pub(crate) fn commit_message_editor_has_changes(&self) -> bool {
         let editor_text = self
             .commit_msg_editor
@@ -699,9 +739,11 @@ impl App {
         editor_text.trim() != current.trim()
     }
 
+    /// Keys of the commit message editor. `true`: quit ghh.
     pub(crate) fn handle_commit_message_editor(&mut self, key: KeyEvent) -> bool {
-        // History of messages: Alt+p / Alt+n, and the arrows at the ends
-        // of an empty message.
+        // History of messages, before the editor's own keys: Alt+p /
+        // Alt+n, the arrows while the message is empty, Tab on the subject
+        // line (`message_history_key`).
         let existing = self.existing_inputs(crate::app::editor::history::InputKind::Message);
         let Some(editor) = self.commit_msg_editor.as_mut() else {
             self.nav.pop();
@@ -738,6 +780,7 @@ impl App {
         false
     }
 
+    /// Keep the text of the editor as the message of staging.
     fn apply_commit_editor_text(&mut self, text: &str) {
         if let Some(s) = self.staging.as_mut() {
             // Kept for the next Enter, should the commit not be confirmed.
@@ -745,6 +788,8 @@ impl App {
         }
     }
 
+    /// Save in the editor: close it and ask to commit with its text. An
+    /// empty message is refused. Always `false`: never quits ghh.
     pub(crate) fn commit_editor_confirm(&mut self) -> bool {
         let text = match self.commit_msg_editor.take() {
             Some(e) => e.text(),
@@ -768,11 +813,15 @@ impl App {
         self.request_commit(text, has_staged)
     }
 
+    /// Close the editor and drop its text; the message kept in staging
+    /// stays as it was before the editor opened.
     pub(crate) fn discard_commit_message_editor(&mut self) {
         self.commit_msg_editor = None;
         self.nav.pop();
     }
 
+    /// Pasted text goes in at the cursor; the editor is in edit mode
+    /// afterwards.
     pub(crate) fn paste_commit_message_editor(&mut self, text: &str) {
         if let Some(editor) = self.commit_msg_editor.as_mut() {
             editor.insert_mode = true;
@@ -803,6 +852,8 @@ mod tests {
         app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
+    /// The open question: its text, whether it is DANGER, whether Yes is
+    /// selected.
     fn question(app: &App) -> (String, bool, bool) {
         match app.mode() {
             Mode::Confirm(action @ ConfirmAction::RefOp { danger, .. }, yes) => {
@@ -942,6 +993,70 @@ mod tests {
         assert_eq!(text(&app), "second one");
         key(&mut app, KeyCode::Down);
         assert_eq!(text(&app), "");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A click on a file in the files pane selects it and shows its diff;
+    /// a click under the last file or on the border changes nothing; a
+    /// right click selects nothing; in a list scrolled down the file under
+    /// the pointer is the one selected. Nothing is staged by a click.
+    #[test]
+    fn a_click_on_a_file_selects_it() {
+        use crate::git::refs::testing::repo;
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::layout::Rect;
+        let dir = repo("staging-click");
+        for n in 0..30 {
+            std::fs::write(dir.join(format!("file{n:02}.txt")), format!("content {n}\n")).unwrap();
+        }
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 120, 20))));
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        let (files, diff, _) = app.staging_regions().unwrap();
+        let mouse = |app: &mut App, kind, column, row| {
+            app.handle_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+        };
+        let left = MouseEventKind::Down(MouseButton::Left);
+        let selected = |app: &App| {
+            let staging = app.staging.as_ref().unwrap();
+            staging.files[staging.list_state.selected().unwrap()].path.clone()
+        };
+        let diff_of = |app: &App| app.staging.as_ref().unwrap().diff_lines.join("\n");
+        assert_eq!(selected(&app), "file00.txt");
+
+        // The fourth row of the pane (the first one is under the border).
+        mouse(&mut app, left, files.x + 5, files.y + 1 + 3);
+        assert_eq!(selected(&app), "file03.txt");
+        assert!(diff_of(&app).contains("content 3"), "{}", diff_of(&app));
+        assert_eq!(app.staging.as_ref().unwrap().focus, StagingFocus::FileList);
+        assert!(!app.staging.as_ref().unwrap().has_staged(), "a click stages nothing");
+
+        // The border, and a right click: the selection stays.
+        mouse(&mut app, left, files.x + 5, files.y);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Right), files.x + 5, files.y + 1);
+        assert_eq!(selected(&app), "file03.txt");
+        // A click in the diff pane moves the focus, not the selection.
+        mouse(&mut app, left, diff.x + 5, diff.y + 2);
+        assert_eq!(app.staging.as_ref().unwrap().focus, StagingFocus::Diff);
+        assert_eq!(selected(&app), "file03.txt");
+
+        // Scrolled down: the row under the pointer counts from the first
+        // one that is drawn.
+        *app.staging.as_mut().unwrap().list_state.offset_mut() = 10;
+        mouse(&mut app, left, files.x + 5, files.y + 1 + 2);
+        assert_eq!(selected(&app), "file12.txt");
+
+        // Fewer files than rows: a click under the last one changes nothing.
+        let staging = app.staging.as_mut().unwrap();
+        staging.files.truncate(2);
+        *staging.list_state.offset_mut() = 0;
+        staging.list_state.select(Some(1));
+        mouse(&mut app, left, files.x + 5, files.y + 1 + 6);
+        assert_eq!(app.staging.as_ref().unwrap().list_state.selected(), Some(1));
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -1309,5 +1424,379 @@ mod tests {
         staging.apply_outside_change(&dir, Vec::new(), true);
         assert!(staging.selected_file().is_none() && staging.diff_lines.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── Keys and guards, on the test repository with its remote ─────────
+
+    use crate::git::refs::testing::{commit, repo, run};
+    use std::path::{Path, PathBuf};
+
+    /// Staging opened with the key on a repository the test prepared,
+    /// its background reading landed.
+    fn open(dir: &Path) -> App {
+        let mut app = App::new(dir.to_path_buf(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        key(&mut app, KeyCode::Char('5'));
+        assert!(matches!(app.mode(), Mode::Staging), "{:?}", app.status_message);
+        app.finish_staging_reading();
+        app
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Ctrl + a letter.
+    fn ctrl(app: &mut App, c: char) {
+        app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            key(app, KeyCode::Char(c));
+        }
+    }
+
+    /// What the staging screen says under its panes.
+    fn said(app: &App) -> String {
+        let staging = app.staging.as_ref().expect("staging is open");
+        staging.status_msg.clone().unwrap_or_default()
+    }
+
+    /// Path and group of every row of the file list.
+    fn states(app: &App) -> Vec<(String, git::StageState)> {
+        let files = &app.staging.as_ref().unwrap().files;
+        files.iter().map(|f| (f.path.clone(), f.stage_state.clone())).collect()
+    }
+
+    /// Hash of the last commit.
+    fn head(dir: &Path) -> String {
+        git::head_commit_hash(dir).unwrap()
+    }
+
+    /// A repository with one changed file, one deleted and one new.
+    fn dirty(name: &str) -> PathBuf {
+        let dir = repo(name);
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+        dir
+    }
+
+    /// `a` stages every file, `A` unstages every one; the list on screen
+    /// follows once the reading is in, and no file is touched.
+    #[test]
+    fn a_stages_every_file_and_capital_a_unstages_them() {
+        use git::StageState::{Staged, Unstaged, Untracked};
+        let dir = dirty("staging-all");
+        let mut app = open(&dir);
+        let before = [
+            ("a.txt".to_string(), Unstaged),
+            ("b.txt".to_string(), Unstaged),
+            ("n.txt".to_string(), Untracked),
+        ];
+        assert_eq!(states(&app), before);
+        assert!(!app.staging.as_ref().unwrap().has_staged());
+
+        key(&mut app, KeyCode::Char('a'));
+        assert!(app.staging.as_ref().unwrap().refreshing, "read again in the background");
+        app.finish_staging_reading();
+        assert!(states(&app).iter().all(|(_, state)| *state == Staged), "{:?}", states(&app));
+        assert_eq!(states(&app).len(), 3);
+        assert!(git::has_staged_changes(&dir) && app.staging.as_ref().unwrap().has_staged());
+        assert_eq!(said(&app), "");
+        let staging = app.staging.as_ref().unwrap();
+        assert!(staging.stats_known);
+        assert_eq!(staging.staged_stats.files_added, 1, "n.txt");
+        assert_eq!(staging.staged_stats.files_deleted, 1, "b.txt");
+
+        key(&mut app, KeyCode::Char('A'));
+        app.finish_staging_reading();
+        assert_eq!(states(&app), before);
+        assert!(!git::has_staged_changes(&dir));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n");
+        assert!(dir.join("n.txt").exists() && !dir.join("b.txt").exists());
+        // With nothing staged, Enter and c ask for no message.
+        for code in [KeyCode::Enter, KeyCode::Char('c')] {
+            app.staging.as_mut().unwrap().status_msg = None;
+            key(&mut app, code);
+            assert!(matches!(app.mode(), Mode::Staging), "{code:?}");
+            assert_eq!(said(&app), NOTHING_STAGED);
+        }
+        cleanup(&dir);
+    }
+
+    /// The whole way of a commit with the keys: Space stages, Enter opens
+    /// the editor, Ctrl+S asks (Yes preselected, the message shown), No
+    /// commits nothing and keeps the message for the next try, Yes makes
+    /// the commit of the staged file only and goes back to the list.
+    #[test]
+    fn a_commit_is_asked_about_and_holds_only_what_is_staged() {
+        let dir = dirty("staging-commit");
+        let mut app = open(&dir);
+        let before = head(&dir);
+        key(&mut app, KeyCode::Char(' ')); // a.txt
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitMessage));
+        type_text(&mut app, "change a");
+        ctrl(&mut app, 's');
+        let Mode::Confirm(action @ ConfirmAction::Commit { .. }, yes) = app.mode().clone() else {
+            panic!("no question: {:?} {}", app.mode(), said(&app));
+        };
+        assert!(yes && !action.is_dangerous(), "plain question, Yes preselected");
+        assert_eq!(action.prompt_lines(), ["Create a new commit?", "Message: \"change a\""]);
+
+        key(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(head(&dir), before, "No commits nothing");
+        assert!(git::has_staged_changes(&dir), "and unstages nothing");
+        assert_eq!(app.staging.as_ref().unwrap().commit_msg, "change a");
+
+        // The message is there again; a second line is typed under it.
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.commit_msg_editor.as_ref().unwrap().text(), "change a");
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Enter);
+        type_text(&mut app, "and why");
+        ctrl(&mut app, 's');
+        key(&mut app, KeyCode::Enter); // Yes
+        assert!(app.staging.is_none() && matches!(app.mode(), Mode::Normal));
+        assert_eq!(app.status_message.as_deref(), Some("Committed successfully."));
+        assert_eq!(git::ref_hash(&dir, "HEAD~1"), Some(before));
+        assert_eq!(git::last_commit(&dir).unwrap().subject, "change a");
+        let files = git::files_between(&dir, "HEAD~1", "HEAD");
+        assert_eq!(files, ["a.txt"], "only what was staged");
+        assert_eq!(app.commits.first().map(|c| c.message.as_str()), Some("change a"), "the list has it");
+        // The rest is still uncommitted, and no message is left over.
+        key(&mut app, KeyCode::Char('5'));
+        app.finish_staging_reading();
+        assert_eq!(states(&app).len(), 2);
+        assert_eq!(app.staging.as_ref().unwrap().commit_msg, "");
+        cleanup(&dir);
+    }
+
+    /// What stops a commit before any question: no message, nothing
+    /// staged, a merge in progress. With `-y` the question is skipped,
+    /// the checks are not.
+    #[test]
+    fn a_commit_is_refused_without_a_message_or_during_a_merge() {
+        let dir = dirty("staging-guards");
+        run(&dir, &["add", "a.txt"]);
+        let mut app = open(&dir);
+        let before = head(&dir);
+
+        // An empty message, through the editor.
+        key(&mut app, KeyCode::Enter);
+        ctrl(&mut app, 's');
+        assert!(matches!(app.mode(), Mode::Staging), "the editor is closed, nothing asked");
+        assert_eq!(said(&app), "Commit message is empty.");
+        assert!(!app.request_commit(String::new(), true));
+        assert!(!app.request_commit("message".into(), false));
+        assert_eq!(said(&app), "Nothing staged to commit.");
+        assert!(matches!(app.mode(), Mode::Staging));
+
+        // `-y`: no question, but still no commit of nothing.
+        app.yes = true;
+        assert!(!app.request_commit(String::new(), true));
+        assert_eq!(said(&app), "Commit message is empty.");
+        assert_eq!(head(&dir), before);
+        key(&mut app, KeyCode::Enter);
+        type_text(&mut app, "without asking");
+        ctrl(&mut app, 's');
+        assert!(matches!(app.mode(), Mode::Normal), "{:?}", app.mode());
+        assert_eq!(git::last_commit(&dir).unwrap().subject, "without asking");
+        app.yes = false;
+
+        // A merge stopped on a conflict: no commit and no fixup from here.
+        run(&dir, &["checkout", "-q", "--", "b.txt"]);
+        std::fs::remove_file(dir.join("n.txt")).unwrap();
+        commit(&dir, "t.txt", "main writes t");
+        let merge = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["merge", "topic"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "conflict expected");
+        std::fs::write(dir.join("a.txt"), "during the merge\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        let during = head(&dir);
+        key(&mut app, KeyCode::Char('5'));
+        app.finish_staging_reading();
+        assert!(!app.request_commit("message".into(), true));
+        assert_eq!(said(&app), "A merge is in progress: no commit from here. Finish or abort it first.");
+        assert!(matches!(app.mode(), Mode::Staging), "nothing asked");
+        app.staging.as_mut().unwrap().status_msg = None;
+        key(&mut app, KeyCode::Char('m'));
+        assert!(matches!(app.mode(), Mode::Staging), "nothing asked");
+        assert_eq!(said(&app), "A merge is in progress: no commit from here. Finish or abort it first.");
+        assert_eq!(head(&dir), during);
+        assert_eq!(git::operation_in_progress(&dir), Some("merge"), "the merge is still open");
+        cleanup(&dir);
+    }
+
+    /// Esc in the message editor: a typed message is not thrown away
+    /// without a question (No preselected); an untouched one closes at
+    /// once. Leaving staging keeps a message that was not committed.
+    #[test]
+    fn a_typed_message_is_not_lost_without_a_question() {
+        let dir = dirty("staging-draft");
+        run(&dir, &["add", "a.txt"]);
+        let mut app = open(&dir);
+        let text = |app: &App| app.commit_msg_editor.as_ref().map(|editor| editor.text());
+
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Esc); // out of typing
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Staging), "nothing typed: closed");
+        assert_eq!(text(&app), None);
+
+        key(&mut app, KeyCode::Enter);
+        type_text(&mut app, "half a thought");
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Esc);
+        let Mode::Confirm(action @ ConfirmAction::DiscardStagingMessageEditor, yes) = app.mode().clone()
+        else {
+            panic!("no question: {:?}", app.mode());
+        };
+        assert!(!yes, "No preselected");
+        assert_eq!(action.prompt_lines()[0], "Discard commit message changes?");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitMessage), "Enter is No");
+        assert_eq!(text(&app).as_deref(), Some("half a thought"));
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Char('y'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(text(&app), None);
+        assert_eq!(app.staging.as_ref().unwrap().commit_msg, "", "discarded");
+
+        // Submitted but not confirmed, then staging is left: it is kept.
+        key(&mut app, KeyCode::Enter);
+        type_text(&mut app, "kept for later");
+        ctrl(&mut app, 's');
+        key(&mut app, KeyCode::Char('n'));
+        key(&mut app, KeyCode::Esc);
+        assert!(app.staging.is_none() && matches!(app.mode(), Mode::Normal));
+        assert_eq!(app.commit_draft_memo, "kept for later");
+        key(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.staging.as_ref().unwrap().commit_msg, "kept for later");
+        assert_eq!(app.commit_draft_memo, "", "handed to the screen");
+        app.finish_staging_reading();
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(text(&app).as_deref(), Some("kept for later"));
+        assert!(git::has_staged_changes(&dir), "nothing was committed on the way");
+        cleanup(&dir);
+    }
+
+    /// `m` where there is nothing to do it with: nothing staged, or no
+    /// commit yet. Said under the panes, nothing asked.
+    #[test]
+    fn a_fixup_needs_something_staged_and_a_commit_to_put_it_into() {
+        let dir = dirty("fixup-nothing");
+        let mut app = open(&dir);
+        let before = head(&dir);
+        key(&mut app, KeyCode::Char('m'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), NOTHING_STAGED);
+        assert_eq!(head(&dir), before);
+        cleanup(&dir);
+
+        let empty = std::env::temp_dir().join(format!("ghh-fixup-unborn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        run(&empty, &["init", "-q", "-b", "main"]);
+        std::fs::write(empty.join("a.txt"), "first\n").unwrap();
+        run(&empty, &["add", "a.txt"]);
+        let mut app = App::new(empty.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&empty).unwrap());
+        app.nav.push(Mode::Staging);
+        key(&mut app, KeyCode::Char('m'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), "There is no commit to put the changes into: c makes the first one.");
+        assert!(git::has_staged_changes(&empty));
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// The fixup question says what is known about the commit: on a
+    /// branch that tracks nothing it cannot tell whether it is pushed;
+    /// somebody else's commit is said so; on a detached HEAD there is no
+    /// undo, and none is recorded.
+    #[test]
+    fn the_fixup_question_says_what_is_known_about_the_commit() {
+        let dir = repo("fixup-question");
+        run(&dir, &["checkout", "-q", "done"]);
+        run(&dir, &["commit", "-q", "--allow-empty", "--author=Other <o@o>", "-m", "theirs"]);
+        std::fs::write(dir.join("a.txt"), "for the fixup\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('m'));
+        let (text, danger, yes) = question(&app);
+        assert!(!danger && yes, "not known to be pushed: a plain question");
+        assert!(text.contains("\"theirs\" (Other)"), "{text}");
+        assert!(text.contains(", not your commit"), "{text}");
+        assert!(text.contains("Not known whether it is pushed: no upstream."), "{text}");
+        assert!(text.contains("The commit keeps its message, gets a new hash."), "{text}");
+        assert!(text.contains("U can undo this."), "{text}");
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Staging));
+
+        run(&dir, &["checkout", "-q", "--detach"]);
+        let before = head(&dir);
+        key(&mut app, KeyCode::Char('m'));
+        let (text, danger, _) = question(&app);
+        assert!(!danger);
+        assert!(text.contains("HEAD is detached: no undo for this."), "{text}");
+        assert!(!text.contains("U can undo this."), "{text}");
+        key(&mut app, KeyCode::Char('y'));
+        assert_ne!(head(&dir), before);
+        assert_eq!(app.undo.len(), 0, "nothing to go back to by name");
+        let status = app.status_message.clone().unwrap();
+        assert!(status.starts_with("Staged changes put into the last commit:"), "{status}");
+        assert!(!status.contains("U: undo"), "{status}");
+        cleanup(&dir);
+    }
+
+    /// The last commit changed while the fixup question was open: Yes
+    /// does nothing and says so; the changes stay staged. With `-y` a
+    /// plain fixup is not asked about.
+    #[test]
+    fn a_fixup_is_not_put_into_another_commit_than_the_one_asked_about() {
+        let dir = repo("fixup-moved");
+        commit(&dir, "n.txt", "local work");
+        std::fs::write(dir.join("n.txt"), "more\n").unwrap();
+        run(&dir, &["add", "n.txt"]);
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('m'));
+        assert!(question(&app).0.contains("\"local work\""));
+        // The branch is moved in a shell meanwhile (the index is left alone).
+        let tip = head(&dir);
+        run(&dir, &["update-ref", "refs/heads/main", "HEAD~1"]);
+        let moved = head(&dir);
+        assert_ne!(moved, tip);
+        key(&mut app, KeyCode::Char('y'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), "The last commit changed since the question. Nothing done.");
+        assert_eq!(head(&dir), moved);
+        assert!(git::has_staged_changes(&dir));
+        assert_eq!(app.undo.len(), 0);
+
+        // -y: a plain fixup runs at once, and is recorded for undo.
+        run(&dir, &["update-ref", "refs/heads/main", &tip]);
+        app.yes = true;
+        key(&mut app, KeyCode::Char('m'));
+        assert!(matches!(app.mode(), Mode::Normal), "{:?} {:?}", app.mode(), app.status_message);
+        assert_ne!(head(&dir), tip);
+        assert_eq!(git::last_commit(&dir).unwrap().subject, "local work");
+        let entry = app.undo.last().unwrap().clone();
+        assert!(
+            matches!(&entry.action, crate::app::features::undo::UndoAction::Amended { branch, before, after }
+                if branch == "main" && *before == tip && *after == head(&dir)),
+            "{:?}",
+            entry.action
+        );
+        cleanup(&dir);
     }
 }

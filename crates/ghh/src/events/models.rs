@@ -1,3 +1,6 @@
+//! What goes over the event bus: the events themselves, the screen and
+//! action names in them, their time stamp and the trace levels.
+
 use chrono::Local;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Instant;
@@ -6,6 +9,7 @@ use std::time::Instant;
 /// formatted local wall-clock string (for human-readable display).
 #[derive(Debug, Clone)]
 pub struct EventTime {
+    /// For time differences only (`EventBus::elapsed_ms`); never shown.
     #[allow(dead_code)]
     pub instant: Instant,
     /// Local wall-clock time formatted as `"YYYY-MM-DD HH:MM:SS"`.
@@ -13,6 +17,7 @@ pub struct EventTime {
 }
 
 impl EventTime {
+    /// The current moment, on both clocks.
     pub fn now() -> Self {
         Self {
             instant: Instant::now(),
@@ -41,6 +46,8 @@ pub enum ScreenId {
 }
 
 impl ScreenId {
+    /// The name in the log and the debugger, and the key of the per-screen
+    /// render times in the `--stats` report.
     pub fn as_str(&self) -> &'static str {
         match self {
             ScreenId::CommitList => "commit-list",
@@ -67,6 +74,9 @@ impl std::fmt::Display for ScreenId {
 }
 
 /// Convert a crossterm `KeyEvent` to a short human-readable string (e.g. `"Ctrl+S"`, `"j"`).
+///
+/// Modifiers come first, always in the order Ctrl, Alt, Shift. A key
+/// without a name here is `"?"`.
 pub fn format_key_event(key: KeyEvent) -> String {
     let mut mods = Vec::new();
     if key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -107,14 +117,21 @@ pub fn format_key_event(key: KeyEvent) -> String {
 /// High-level application actions (emitted after execution).
 #[derive(Debug, Clone)]
 pub enum ActionKind {
+    /// A commit was rewritten by the edit view.
     CommitModified,
+    /// `count` commits were squashed into one.
     CommitSquashed { count: usize },
+    /// A commit was made in the staging view, or the staged changes were
+    /// put into the last commit.
     CommitCreated,
+    /// The side branch of the merge commit `hash` was folded in the list.
     BranchCollapsed { hash: String },
+    /// The side branch of the merge commit `hash` was unfolded in the list.
     BranchExpanded { hash: String },
 }
 
 impl ActionKind {
+    /// The name in the log and the debugger; a hash is cut to 7 characters.
     pub fn as_str(&self) -> String {
         match self {
             ActionKind::CommitModified => "commit-modified".into(),
@@ -143,6 +160,7 @@ pub enum TraceLevel {
 }
 
 impl TraceLevel {
+    /// Three-letter tag for the debugger rows.
     pub fn as_str(self) -> &'static str {
         match self {
             TraceLevel::Trace => "TRC",
@@ -181,21 +199,26 @@ impl TraceLevel {
 /// All events emitted by the application.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    /// A key the user (or `--auto`) pressed, and the screen that got it.
     KeyPress {
         display: String, // "Ctrl+S", "j", "Enter", …
         screen: ScreenId,
         at: EventTime,
     },
+    /// A key press moved the app from one screen to another.
     ScreenChange {
         from: ScreenId,
         to: ScreenId,
         at: EventTime,
     },
+    /// Something was done to the repository or the list (see `ActionKind`).
     Action {
         kind: ActionKind,
         screen: ScreenId,
         at: EventTime,
     },
+    /// A log line: a `tracing` call forwarded from anywhere in the app, or
+    /// a message traced on the bus directly.
     #[allow(dead_code)]
     Trace {
         level: TraceLevel,
@@ -205,6 +228,7 @@ pub enum AppEvent {
 }
 
 impl AppEvent {
+    /// When the event was emitted.
     pub fn at(&self) -> &EventTime {
         match self {
             AppEvent::KeyPress { at, .. } => at,
@@ -214,7 +238,7 @@ impl AppEvent {
         }
     }
 
-    /// Short uppercase tag for display.
+    /// Short uppercase tag for display, always four characters wide.
     pub fn type_tag(&self) -> &'static str {
         match self {
             AppEvent::KeyPress { .. } => "KEY ",
@@ -273,5 +297,159 @@ mod trace_level_tests {
         ] {
             assert_eq!(TraceLevel::from_setting(level.setting_str()), Some(level));
         }
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    /// The name `format_key_event` gives a key with these modifiers.
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> String {
+        format_key_event(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn keys_are_named_as_the_user_knows_them() {
+        let none = KeyModifiers::NONE;
+        assert_eq!(key(KeyCode::Char('j'), none), "j");
+        assert_eq!(key(KeyCode::Char('D'), none), "D");
+        assert_eq!(key(KeyCode::Enter, none), "Enter");
+        assert_eq!(key(KeyCode::Esc, none), "Esc");
+        assert_eq!(key(KeyCode::Backspace, none), "Backspace");
+        assert_eq!(key(KeyCode::Delete, none), "Delete");
+        assert_eq!(key(KeyCode::Tab, none), "Tab");
+        assert_eq!(key(KeyCode::BackTab, none), "BackTab");
+        assert_eq!(key(KeyCode::Up, none), "↑");
+        assert_eq!(key(KeyCode::Down, none), "↓");
+        assert_eq!(key(KeyCode::Left, none), "←");
+        assert_eq!(key(KeyCode::Right, none), "→");
+        assert_eq!(key(KeyCode::Home, none), "Home");
+        assert_eq!(key(KeyCode::End, none), "End");
+        assert_eq!(key(KeyCode::PageUp, none), "PageUp");
+        assert_eq!(key(KeyCode::PageDown, none), "PageDown");
+        assert_eq!(key(KeyCode::F(5), none), "F5");
+        assert_eq!(key(KeyCode::Insert, none), "?", "a key without a name");
+    }
+
+    #[test]
+    fn modifiers_come_first_in_a_fixed_order() {
+        assert_eq!(key(KeyCode::Char('s'), KeyModifiers::CONTROL), "Ctrl+s");
+        assert_eq!(key(KeyCode::Enter, KeyModifiers::SHIFT), "Shift+Enter");
+        assert_eq!(
+            key(
+                KeyCode::Char('d'),
+                KeyModifiers::ALT | KeyModifiers::CONTROL
+            ),
+            "Ctrl+Alt+d"
+        );
+        assert_eq!(
+            key(
+                KeyCode::Enter,
+                KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT
+            ),
+            "Ctrl+Alt+Shift+Enter"
+        );
+    }
+
+    /// What the debugger prints for each kind of event: a four-letter tag
+    /// and a description.
+    #[test]
+    fn each_event_has_a_tag_and_a_description() {
+        let at = EventTime::now;
+        let key = AppEvent::KeyPress {
+            display: "j".into(),
+            screen: ScreenId::CommitList,
+            at: at(),
+        };
+        assert_eq!(key.type_tag(), "KEY ");
+        assert_eq!(key.description(), format!("{:<22} j", "commit-list"));
+
+        let change = AppEvent::ScreenChange {
+            from: ScreenId::CommitList,
+            to: ScreenId::Debugger,
+            at: at(),
+        };
+        assert_eq!(change.type_tag(), "SCRN");
+        assert_eq!(change.description(), "commit-list → debugger");
+
+        let action = AppEvent::Action {
+            kind: ActionKind::CommitSquashed { count: 3 },
+            screen: ScreenId::SquashPicker,
+            at: at(),
+        };
+        assert_eq!(action.type_tag(), "ACT ");
+        assert_eq!(
+            action.description(),
+            format!("{:<22} commit-squashed(3)", "squash-picker")
+        );
+
+        let trace = AppEvent::Trace {
+            level: TraceLevel::Warn,
+            msg: "slow".into(),
+            at: at(),
+        };
+        assert_eq!(trace.type_tag(), "TRC ");
+        assert_eq!(trace.description(), "[WRN] slow");
+        for event in [&key, &change, &action, &trace] {
+            assert_eq!(event.at().local.len(), "YYYY-MM-DD HH:MM:SS".len());
+        }
+    }
+
+    #[test]
+    fn actions_name_what_was_done() {
+        assert_eq!(ActionKind::CommitModified.as_str(), "commit-modified");
+        assert_eq!(ActionKind::CommitCreated.as_str(), "commit-created");
+        assert_eq!(
+            ActionKind::BranchCollapsed {
+                hash: "0123456789abcdef".into()
+            }
+            .as_str(),
+            "branch-collapsed(0123456)"
+        );
+        assert_eq!(
+            ActionKind::BranchExpanded { hash: "abc".into() }.as_str(),
+            "branch-expanded(abc)",
+            "a short hash is not cut"
+        );
+    }
+
+    #[test]
+    fn trace_levels_have_a_three_letter_tag() {
+        let tags: Vec<&str> = [
+            TraceLevel::Trace,
+            TraceLevel::Debug,
+            TraceLevel::Info,
+            TraceLevel::Warn,
+            TraceLevel::Error,
+        ]
+        .into_iter()
+        .map(TraceLevel::as_str)
+        .collect();
+        assert_eq!(tags, vec!["TRC", "DBG", "INF", "WRN", "ERR"]);
+    }
+
+    /// Every screen has its own name, and Display prints that name.
+    #[test]
+    fn screen_names_are_unique() {
+        let screens = [
+            ScreenId::CommitList,
+            ScreenId::CommitEdit,
+            ScreenId::CommitEditMessage,
+            ScreenId::Staging,
+            ScreenId::Stash,
+            ScreenId::Refs,
+            ScreenId::Undo,
+            ScreenId::Options,
+            ScreenId::StagingMessageEditor,
+            ScreenId::SquashPicker,
+            ScreenId::SquashMessageEditor,
+            ScreenId::Confirm,
+            ScreenId::Debugger,
+        ];
+        let names: std::collections::HashSet<&str> =
+            screens.iter().map(ScreenId::as_str).collect();
+        assert_eq!(names.len(), screens.len());
+        assert_eq!(ScreenId::Debugger.to_string(), "debugger");
     }
 }

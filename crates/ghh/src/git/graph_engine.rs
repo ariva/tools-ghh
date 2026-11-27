@@ -15,10 +15,15 @@ use crate::git::tree_layout::{TreeLaneEngine, TreeLayout, tree_prefixes_in_windo
 /// Which engine owns the shared per-commit prefix storage right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphEngineKind {
+    /// [`ClassicEngine`], the `Graph` view.
     Classic,
+    /// [`TreeEngine`], the `Focused` view.
     Tree,
 }
 
+/// What the commit list asks of a graph view: lanes for the whole list,
+/// computed forward as the user scrolls, and lanes for a list with hidden
+/// rows, computed per window.
 pub trait GraphEngine {
     /// Drop the incremental prefix cache; next `extend` recomputes from row 0.
     /// Cheap caches that only depend on commit topology may survive.
@@ -54,6 +59,8 @@ pub trait GraphEngine {
 /// Classic `git log --graph`-style lanes (first free column, color = lane).
 #[derive(Default)]
 pub struct ClassicEngine {
+    /// Lane state after row `computed_until - 1`: per lane, the list
+    /// position of the commit its line goes down to.
     columns: Vec<Option<usize>>,
     computed_until: usize,
 }
@@ -70,6 +77,7 @@ impl GraphEngine for ClassicEngine {
 
     fn extend(&mut self, commits: &mut [CommitInfo], end: usize) {
         let end = end.min(commits.len());
+        // Already there: the lane state only moves forward.
         if end <= self.computed_until {
             return;
         }
@@ -100,11 +108,13 @@ impl GraphEngine for ClassicEngine {
 /// `reset`; `reset_full` rebuilds it.
 #[derive(Default)]
 pub struct TreeEngine {
+    /// Built on first use, or handed in by [`TreeEngine::from_parts`].
     layout: Option<TreeLayout>,
     lanes: TreeLaneEngine,
 }
 
 impl TreeEngine {
+    /// The rank table, built now when there is none yet.
     fn layout(&mut self, commits: &[CommitInfo]) -> &TreeLayout {
         self.layout
             .get_or_insert_with(|| TreeLayout::build(commits))

@@ -1,6 +1,11 @@
+//! Reads an `--auto` value — a script file or a comma-separated list — into
+//! automation commands. A step that cannot be read is reported on stderr
+//! and skipped; the rest of the script still runs.
+
 use super::commands::AutomationCommand;
 use super::keys;
 
+/// The one failure that stops a script: its file cannot be read.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("Cannot read automation-keys file '{path}': {source}")]
@@ -27,6 +32,7 @@ pub fn load_automation_commands(spec: &str) -> Result<Vec<AutomationCommand>> {
 
 /// Parse a comma-separated string. Each token is either:
 ///   - `SLEEP <ms>` — explicit sleep
+///   - `KEY_PRESS_DELAY <ms>` — delay after each following key
 ///   - `<KEY_NAME>`  — key press
 fn parse_automation_csv(input: &str) -> Vec<AutomationCommand> {
     input
@@ -36,7 +42,9 @@ fn parse_automation_csv(input: &str) -> Vec<AutomationCommand> {
 }
 
 /// Parse a text file where each non-blank, non-comment line is one command:
-///   `KEY_PRESS <KEY_NAME>`, `SLEEP <ms>`, or `# comment`
+///   `KEY_PRESS <KEY_NAME>`, `SLEEP <ms>`, `KEY_PRESS_DELAY <ms>`, or `# comment`
+///
+/// A line that cannot be read is reported with its number and skipped.
 fn parse_automation_file(path: &str) -> Result<Vec<AutomationCommand>> {
     let content = std::fs::read_to_string(path).map_err(|source| Error::ReadFile {
         path: path.to_string(),
@@ -83,6 +91,8 @@ fn parse_automation_file(path: &str) -> Result<Vec<AutomationCommand>> {
 }
 
 /// Parse one token from the CSV format (no KEY_PRESS prefix needed).
+/// None for an empty token and for one that cannot be read (reported on
+/// stderr).
 fn parse_automation_token(token: &str) -> Option<AutomationCommand> {
     if token.is_empty() {
         return None;

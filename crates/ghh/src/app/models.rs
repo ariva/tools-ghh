@@ -1,5 +1,12 @@
+//! The small types the app state is made of: modes, confirm questions,
+//! the context menu, text selection, the rows of the commit list, and the
+//! state of squash and move modes. No behaviour beyond what the types can
+//! answer about themselves.
+
 use std::collections::HashSet;
 
+/// What a Yes/No question is about: the action a Yes carries out, with
+/// what is needed to do it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
     /// Rewrite commit history via git::modify_commit.
@@ -54,6 +61,8 @@ pub enum ConfirmAction {
 }
 
 impl ConfirmAction {
+    /// The question gets the DANGER row and the taller popup: a Yes
+    /// rewrites history or deletes something.
     pub fn is_dangerous(&self) -> bool {
         matches!(
             self,
@@ -78,15 +87,19 @@ impl ConfirmAction {
         }
     }
 
+    /// The text of the question, one entry per popup row. The popup takes
+    /// its height (and, for a long line, its width) from these.
     pub fn prompt_lines(&self) -> Vec<String> {
         match self {
             ConfirmAction::SaveEdit => vec![
                 "Rewrite commit history?".into(),
                 "This will amend the selected commit and rebase all descendants.".into(),
+                "U can undo it.".into(),
             ],
             ConfirmAction::SaveEditFromMessageEditor => vec![
                 "Save edited commit message?".into(),
                 "This will rewrite the selected commit and rebase all descendants.".into(),
+                "U can undo it.".into(),
             ],
             ConfirmAction::DiscardEditMessageEditor => vec![
                 "Discard edited commit message?".into(),
@@ -119,9 +132,10 @@ impl ConfirmAction {
                     if squash_hashes.len() == 1 { "" } else { "s" }
                 ),
                 format!("Message: \"{}\"", message.lines().next().unwrap_or("")),
-                "This will rewrite commit history and cannot be undone.".into(),
+                "This rewrites commit history. U can undo it.".into(),
             ],
-            // Popup inner width is 54 chars, 4 lines max — keep these short.
+            // Keep these short: a line longer than the usual popup width
+            // makes the popup wider, each line more makes it taller.
             ConfirmAction::Move { todo, summary, .. } => vec![
                 format!("Move {summary}?"),
                 format!("Rewrites history: {} commits get new hashes", todo.len()),
@@ -147,7 +161,7 @@ impl ConfirmAction {
                 format!("Drop {}?", entry.name),
                 entry.message.chars().take(52).collect(),
                 "Its changes are deleted without being applied.".into(),
-                "This cannot be undone from this tool.".into(),
+                "U puts the stash back, while ghh remembers it.".into(),
             ],
             ConfirmAction::RefOp { lines, .. } | ConfirmAction::RestoreOptions { lines } => {
                 lines.clone()
@@ -157,11 +171,17 @@ impl ConfirmAction {
     }
 }
 
+/// The screen or popup that has the keys. The modes are kept on a stack
+/// (`app/nav.rs`); the top one is the active one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
+    /// The commit list: the root screen.
     Normal,
+    /// The search popup over the commit list.
     Search,
+    /// The commit-edit popup: message, author, date of one commit.
     Edit,
+    /// The staging view: changed files, their diff, commit.
     Staging,
     /// Interactive squash: pick base + commits to squash into it.
     Squash,
@@ -191,6 +211,7 @@ pub enum Mode {
     Confirm(ConfirmAction, bool),
 }
 
+/// The fields of the commit-edit popup, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EditField {
     Message,
@@ -200,6 +221,7 @@ pub enum EditField {
 }
 
 impl EditField {
+    /// The field below; from the last one around to the first.
     pub fn next(&self) -> Self {
         match self {
             EditField::Message => EditField::AuthorName,
@@ -209,6 +231,7 @@ impl EditField {
         }
     }
 
+    /// The field above; from the first one around to the last.
     pub fn prev(&self) -> Self {
         match self {
             EditField::Message => EditField::Date,
@@ -218,6 +241,8 @@ impl EditField {
         }
     }
 
+    /// The name shown beside the field; for the date, also the format
+    /// it is typed in.
     pub fn label(&self) -> &'static str {
         match self {
             EditField::Message => "Message",
@@ -228,33 +253,46 @@ impl EditField {
     }
 }
 
+/// The pane of the commit list screen that has the keys.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CommitListFocus {
+    /// The commit list itself.
     List,
+    /// Commit-info pane on top of the diff column.
     DiffInfo,
     /// Changed files column left of the patch.
     Files,
+    /// The patch pane.
     Diff,
     /// Bottom Details pane; only for the "Uncommitted changes" row, whose
     /// file list can be longer than the pane.
     Details,
 }
 
+/// One file of a commit's patch, as the Files column lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitDiffFile {
+    /// The path after the change (the new name of a renamed file).
     pub path: String,
+    /// Index of the file's `diff --git` line in the patch lines: where
+    /// its section starts.
     pub diff_line: usize,
+    /// Lines added / removed, counted from the patch.
     pub additions: usize,
     pub deletions: usize,
     /// What happened to the file: A(dded) M(odified) D(eleted) R(enamed).
     pub status: char,
 }
 
+/// The files of a patch (`git show` / `git diff` output, one entry per
+/// line), in patch order, with their status and line counts. Lines before
+/// the first `diff --git` (a commit header) belong to no file.
 pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
     let mut files = Vec::new();
     let mut current: Option<CommitDiffFile> = None;
 
     for (line_index, line) in lines.iter().enumerate() {
+        // A `diff --git` line ends the file before it and starts the next.
         if let Some(path) = diff_header_path(line) {
             if let Some(file) = current.take() {
                 files.push(file);
@@ -272,6 +310,8 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
         let Some(file) = current.as_mut() else {
             continue;
         };
+        // `+++ b/<path>` is the exact new path; the header line is only
+        // split at " b/", which a path with " b/" in it gets wrong.
         if let Some(path) = line.strip_prefix("+++ b/") {
             file.path = path.to_string();
         } else if line.starts_with("new file mode") {
@@ -280,6 +320,7 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
             file.status = 'D';
         } else if line.starts_with("rename from ") {
             file.status = 'R';
+        // `+++` / `---` are the file name lines, not changed lines.
         } else if line.starts_with('+') && !line.starts_with("+++") {
             file.additions += 1;
         } else if line.starts_with('-') && !line.starts_with("---") {
@@ -293,6 +334,8 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
     files
 }
 
+/// The new path from a `diff --git a/<old> b/<new>` line; `None` for any
+/// other line.
 fn diff_header_path(line: &str) -> Option<String> {
     let header = line.strip_prefix("diff --git a/")?;
     header.split_once(" b/").map(|(_, path)| path.to_string())
@@ -312,15 +355,19 @@ pub enum ResizeTarget {
     DetailsTop,
 }
 
+/// How the commit list draws history (`l` / `L` switch, setting `view`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CommitListView {
+    /// Commits only, no graph drawn.
     Simple,
+    /// The classic lane graph.
     Graph,
     /// gitk-style layout: token-ordered lanes, arrow cuts, per-line colors.
     Focused,
 }
 
 impl CommitListView {
+    /// The order `l` walks: focused, graph, simple, and around.
     pub fn next(self) -> Self {
         match self {
             CommitListView::Focused => CommitListView::Graph,
@@ -329,6 +376,7 @@ impl CommitListView {
         }
     }
 
+    /// The same walk backwards (`L`).
     pub fn prev(self) -> Self {
         match self {
             CommitListView::Focused => CommitListView::Simple,
@@ -337,6 +385,7 @@ impl CommitListView {
         }
     }
 
+    /// The name of the view as the settings file spells it (`view`).
     pub fn label(self) -> &'static str {
         match self {
             CommitListView::Simple => "simple",
@@ -346,8 +395,12 @@ impl CommitListView {
     }
 }
 
+/// One entry of the right-click menu. Which ones a menu holds depends on
+/// where the click was (`features/context_menu.rs`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ContextMenuAction {
+    /// Copy the text selected with the mouse; first in the menu when
+    /// there is a selection.
     CopySelection,
     ViewDetails,
     HideDetails,
@@ -361,6 +414,7 @@ pub enum ContextMenuAction {
     GotoMergeCommit,
     /// Drill into that merge with this commit selected (`\` / Shift+Enter).
     DrillIntoMerge,
+    /// Paste the clipboard text; reads "No clipboard" when there is none.
     PasteClipboard,
     /// Open the branches / tags screen on a ref at this commit.
     ShowRefsHere,
@@ -377,6 +431,9 @@ pub enum ContextMenuAction {
 }
 
 impl ContextMenuAction {
+    /// An entry that is there only sometimes (selection, clipboard). It
+    /// gets a separator after it, and when it leads the menu its number is
+    /// 0, so the numbers of the fixed entries stay the same.
     pub fn is_dynamic(self) -> bool {
         matches!(self, Self::CopySelection | Self::PasteClipboard)
     }
@@ -390,6 +447,9 @@ impl ContextMenuAction {
         )
     }
 
+    /// The text of the entry, with the key that does the same from the
+    /// list where there is one. Only the paste entry reads differently
+    /// without a clipboard.
     pub fn label(self, clipboard_available: bool) -> &'static str {
         match self {
             Self::CopySelection => "Copy selection  Ctrl+C",
@@ -417,16 +477,24 @@ impl ContextMenuAction {
     }
 }
 
+/// The open right-click menu.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextMenuState {
+    /// Screen cell that was clicked: the menu's top-left corner, moved
+    /// back inside the screen when it would not fit (`context_menu_rect`).
     pub x: u16,
     pub y: u16,
     pub actions: Vec<ContextMenuAction>,
+    /// Index into `actions` of the highlighted entry.
     pub selected: usize,
+    /// The clipboard had text when the menu was opened.
     pub clipboard_available: bool,
 }
 
 impl ContextMenuState {
+    /// A separator row is drawn under entry `index`: after a dynamic
+    /// entry, before the details entry, and before the first entry that
+    /// rewrites history. Never under the last entry.
     pub fn has_separator_after(&self, index: usize) -> bool {
         index + 1 < self.actions.len()
             && (self.actions[index].is_dynamic()
@@ -439,6 +507,7 @@ impl ContextMenuState {
                     && self.actions[index + 1].is_destructive()))
     }
 
+    /// Rows inside the menu's border: the entries and the separators.
     pub fn content_line_count(&self) -> usize {
         self.actions.len()
             + (0..self.actions.len())
@@ -446,6 +515,8 @@ impl ContextMenuState {
                 .count()
     }
 
+    /// The entry on content row `row` (0 = first row inside the border);
+    /// `None` on a separator and below the last entry.
     pub fn action_index_at_content_row(&self, row: usize) -> Option<usize> {
         let mut content_row = 0;
         for index in 0..self.actions.len() {
@@ -463,6 +534,9 @@ impl ContextMenuState {
         None
     }
 
+    /// The number key of entry `index`. Entries count from 1; a dynamic
+    /// entry in front is 0, so the rest keep their numbers with or
+    /// without it.
     pub fn shortcut_for(&self, index: usize) -> usize {
         if self
             .actions
@@ -475,6 +549,7 @@ impl ContextMenuState {
         }
     }
 
+    /// The entry a number key picks; `None` when no entry has that number.
     pub fn action_index_for_shortcut(&self, shortcut: usize) -> Option<usize> {
         self.actions
             .iter()
@@ -483,23 +558,43 @@ impl ContextMenuState {
     }
 }
 
+/// Text selected with the mouse, in screen cells. The mouse code only
+/// knows cells; the words and the text under them are known when the
+/// frame is drawn. So a double-click sets one of the request flags below
+/// and the renderer (`ui/renderer.rs`) carries it out on the drawn buffer,
+/// clears the flag and fills in `text`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextSelection {
+    /// Where the selection starts and ends, both cells included. The end
+    /// may be before the start (a drag up or left).
     pub start_column: u16,
     pub start_row: u16,
     pub end_column: u16,
     pub end_row: u16,
+    /// The selected text as last drawn: what Ctrl+C copies.
     pub text: String,
+    /// Request: make the selection the word under the start cell.
     pub select_word: bool,
+    /// Request: grow the end to the end of the next word on the row.
     pub expand_next_word: bool,
+    /// Request: grow the end to the right edge of the pane, same row.
     pub extend_to_row_end: bool,
+    /// Request: grow the end to the last cell of the pane.
     pub extend_to_panel_end: bool,
+    /// Request: select the whole pane.
     pub select_all_panel: bool,
+    /// How far repeated double-clicks have grown the selection: 0 a drag,
+    /// 1 a word, 2 plus the next word, 3 to the row's end, 4 to the pane's
+    /// end, 5 the whole pane.
     pub word_selection_level: u8,
+    /// The pane the selection started in; it never leaves these cells.
     pub panel_start_column: u16,
     pub panel_start_row: u16,
     pub panel_end_column: u16,
     pub panel_end_row: u16,
+    /// Levels 4 and 5: the pane's own text (from the selection's start,
+    /// or all of it), with the lines that are scrolled out of sight. When
+    /// set, it is what gets copied, not what the cells show.
     pub all_panel_text: Option<String>,
 }
 
@@ -507,6 +602,7 @@ pub struct TextSelection {
 #[derive(Debug, Clone)]
 pub enum VisibleRow {
     Commit {
+        /// Index into `App::commits`.
         idx: usize,
         /// Masked views (collapse/drill/filter) compute their own window
         /// prefixes; `None` means "read the commit's own prefix" — the plain
@@ -517,8 +613,11 @@ pub enum VisibleRow {
         /// drill scope, future filters) renders correctly.
         depth: usize,
     },
+    /// Stands for the commits a collapsed merge brought in.
     CollapsedBranch {
+        /// How many commits the row hides.
         count: usize,
+        /// Full hash of the merge commit they belong to.
         merge_hash: String,
     },
     /// The drilled-into merge commit pinned at the top of a drill view.
@@ -547,6 +646,7 @@ pub struct MoveState {
     /// Indices into `App::commits` of the movable run, newest first.
     pub chain: Vec<usize>,
     /// Chain position the commit came from / currently previews at.
+    /// Equal when it has not been moved (yet, or back).
     pub from: usize,
     pub pos: usize,
 }
@@ -555,6 +655,9 @@ impl MoveState {
     /// Which commit a row shows while the move is previewed: the row that
     /// normally shows `idx` shows the returned commit instead.
     pub fn display_idx(&self, idx: usize) -> usize {
+        // Only the rows between the old and the new place change: the
+        // moved commit shows at `pos`, the others shift one row towards
+        // the place it left.
         let (lo, hi) = (self.from.min(self.pos), self.from.max(self.pos));
         let Some(k) = self.chain[lo..=hi]
             .iter()
@@ -575,6 +678,8 @@ impl MoveState {
 
 #[cfg(test)]
 mod tests {
+    /// While a move is previewed the moved commit shows at its new place
+    /// and the rows it passed shift by one; rows outside stay.
     #[test]
     fn move_state_previews_shifted_rows() {
         let chain = vec![10, 11, 12, 13];
@@ -591,6 +696,8 @@ mod tests {
         assert_eq!(shown(3, 1), [10, 13, 11, 12]); // moved up
     }
 
+    /// `new file mode`, `deleted file mode` and `rename from` lines make
+    /// a file A, D and R.
     #[test]
     fn diff_parser_detects_file_statuses() {
         let lines: Vec<String> = [
@@ -648,6 +755,8 @@ mod tests {
 
     use super::parse_diff_files;
 
+    /// Each `diff --git` starts a file at its line; `+` / `-` lines are
+    /// counted, the `+++` / `---` name lines are not.
     #[test]
     fn parses_file_sections_and_line_counts() {
         let lines = vec![
@@ -679,5 +788,146 @@ mod tests {
                 },
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod menu_and_view_tests {
+    use super::{CommitListView, ContextMenuAction, ContextMenuState};
+
+    fn menu(actions: Vec<ContextMenuAction>) -> ContextMenuState {
+        ContextMenuState {
+            x: 0,
+            y: 0,
+            actions,
+            selected: 0,
+            clipboard_available: true,
+        }
+    }
+
+    /// The items are numbered from 1. "Copy selection" (or "Paste"), when
+    /// it leads the menu, is 0: the numbers of the others do not change
+    /// with it.
+    #[test]
+    fn menu_items_are_numbered_from_one_and_a_leading_dynamic_item_is_zero() {
+        use ContextMenuAction::{CopyAuthor, CopyHash, CopySelection};
+        let plain = menu(vec![CopyHash, CopyAuthor]);
+        assert_eq!((plain.shortcut_for(0), plain.shortcut_for(1)), (1, 2));
+        assert_eq!(plain.action_index_for_shortcut(1), Some(0));
+        assert_eq!(plain.action_index_for_shortcut(2), Some(1));
+        assert_eq!(plain.action_index_for_shortcut(0), None);
+        assert_eq!(plain.action_index_for_shortcut(3), None);
+
+        let with_selection = menu(vec![CopySelection, CopyHash, CopyAuthor]);
+        assert_eq!(with_selection.action_index_for_shortcut(0), Some(0));
+        assert_eq!(with_selection.action_index_for_shortcut(1), Some(1), "Copy hash is still 1");
+        assert_eq!(with_selection.action_index_for_shortcut(2), Some(2));
+    }
+
+    /// Rows of the menu: an item a row, and a separator row after a
+    /// dynamic item, before the details item and before the first
+    /// rewriting one. A separator is no item.
+    #[test]
+    fn menu_rows_are_items_and_separators() {
+        use ContextMenuAction::{CopyHash, CopySelection, EditCommit, SquashFromHere, ViewDetails};
+        let state = menu(vec![
+            CopySelection,
+            CopyHash,
+            ViewDetails,
+            EditCommit,
+            SquashFromHere,
+        ]);
+        let separators: Vec<bool> = (0..5).map(|index| state.has_separator_after(index)).collect();
+        assert_eq!(separators, [true, true, true, false, false]);
+        assert_eq!(state.content_line_count(), 8);
+        let rows: Vec<Option<usize>> = (0..9)
+            .map(|row| state.action_index_at_content_row(row))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                Some(0),
+                None,
+                Some(1),
+                None,
+                Some(2),
+                None,
+                Some(3),
+                Some(4),
+                None
+            ]
+        );
+        assert_eq!(menu(Vec::new()).content_line_count(), 0);
+        assert_eq!(menu(Vec::new()).action_index_at_content_row(0), None);
+    }
+
+    /// The paste item says when there is nothing to paste; every other
+    /// label is the same either way. No two items read the same.
+    #[test]
+    fn menu_labels_are_distinct_and_only_paste_depends_on_the_clipboard() {
+        use ContextMenuAction::*;
+        let all = [
+            CopySelection,
+            ViewDetails,
+            HideDetails,
+            CopyHash,
+            CopyAuthor,
+            CopyCommitMessage,
+            CopyChangedFiles,
+            CopyAllInfo,
+            CopyDiffPatch,
+            GotoMergeCommit,
+            DrillIntoMerge,
+            PasteClipboard,
+            ShowRefsHere,
+            NewBranchHere,
+            NewTagHere,
+            PushUpToHere,
+            Pull,
+            EditCommit,
+            SquashFromHere,
+            ResetSoftHere,
+        ];
+        let mut labels = std::collections::HashSet::new();
+        for action in all {
+            let label = action.label(true);
+            assert!(!label.is_empty());
+            assert!(labels.insert(label), "{label:?} twice");
+            if action == PasteClipboard {
+                assert_eq!(label, "Paste from clipboard");
+                assert_eq!(action.label(false), "No clipboard");
+            } else {
+                assert_eq!(action.label(false), label);
+            }
+            assert_eq!(
+                action.is_dynamic(),
+                matches!(action, CopySelection | PasteClipboard)
+            );
+        }
+        // The labels name the key that does the same from the list.
+        assert!(GotoMergeCommit.label(true).ends_with(" m"));
+        assert!(DrillIntoMerge.label(true).ends_with("\\"));
+        assert!(NewBranchHere.label(true).ends_with("(b)"));
+        assert!(NewTagHere.label(true).ends_with("(t)"));
+        assert!(PushUpToHere.label(true).ends_with("(w)"));
+        assert!(Pull.label(true).ends_with(" F"));
+    }
+
+    /// `l` goes focused, graph, simple and around; `L` the other way; the
+    /// label is what the settings file takes.
+    #[test]
+    fn list_views_cycle_both_ways() {
+        let views = [
+            CommitListView::Focused,
+            CommitListView::Graph,
+            CommitListView::Simple,
+        ];
+        for (at, view) in views.iter().enumerate() {
+            assert_eq!(view.next(), views[(at + 1) % 3]);
+            assert_eq!(view.prev(), views[(at + 2) % 3]);
+            assert_eq!(view.next().prev(), *view);
+        }
+        let labels: Vec<&str> = views.iter().map(|view| view.label()).collect();
+        assert_eq!(labels, ["focused", "graph", "simple"]);
     }
 }

@@ -1,8 +1,16 @@
+//! Drawing of a diff, shared by every pane that shows one: the scroll
+//! label of the title, the coloured lines of the viewport, and pictures
+//! (as half blocks, or handed to the terminal).
+
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
 
+/// Where a pane is in its text, for the title: `55% - 46:55 / 100` — per
+/// cent reached by the last line shown, the lines shown, the lines there
+/// are. `viewport_height` is the pane with its borders. A pane with no row
+/// inside names the one line it is at; no text at all gives `0% - 0/0`.
 pub fn scroll_label(scroll: usize, total_lines: usize, viewport_height: u16) -> String {
     if total_lines == 0 {
         return "0% - 0/0".to_string();
@@ -76,6 +84,7 @@ pub fn overlay_pictures(frame: &mut ratatui::Frame, lines: &[String], scroll: us
                 width: columns,
                 height: rows,
             };
+            // Not wholly inside the pane: the half blocks stay.
             if place.right() > inner.right() || place.bottom() > inner.bottom() {
                 continue;
             }
@@ -141,6 +150,9 @@ fn true_colour() -> bool {
     })
 }
 
+/// One styled line per diff line, coloured by what it is: added, removed,
+/// hunk header, file header, binary file note, the loading placeholder.
+/// A picture row becomes half blocks.
 fn render_diff_lines(lines: &[String]) -> Vec<Line<'static>> {
     lines
         .iter()
@@ -150,6 +162,7 @@ fn render_diff_lines(lines: &[String]) -> Vec<Line<'static>> {
             }
             let style = if line == "Loading commit data..." {
                 Style::default().fg(crate::ui::helpers::MUTED)
+            // `+++` / `---` are file headers, not added or removed lines.
             } else if line.starts_with('+') && !line.starts_with("+++") {
                 Style::default().fg(Color::Green)
             } else if line.starts_with('-') && !line.starts_with("---") {
@@ -178,6 +191,9 @@ fn render_diff_lines(lines: &[String]) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// A diff line that is safe to draw: tabs become four spaces, and any other
+/// control character becomes the replacement character — a file's bytes must not reach the
+/// terminal as escape sequences.
 fn sanitize_diff_line(line: &str) -> String {
     let mut sanitized = String::with_capacity(line.len());
     for character in line.chars() {
@@ -262,6 +278,7 @@ mod tests {
         assert_eq!(drawn[1].spans[0].content, "\u{2580}");
     }
 
+    /// `count` lines: "line 0", "line 1", …
     fn sample(count: usize) -> Vec<String> {
         (0..count).map(|i| format!("line {i}")).collect()
     }
@@ -270,6 +287,8 @@ mod tests {
         lines.iter().map(|line| line.to_string()).collect()
     }
 
+    /// A tab is four spaces; an escape character is replaced, so the
+    /// sequence after it is plain text.
     #[test]
     fn sanitizes_terminal_control_characters() {
         assert_eq!(sanitize_diff_line("\tline\x1b[31m"), "    line\u{fffd}[31m");
@@ -294,11 +313,88 @@ mod tests {
         );
     }
 
+    /// A scroll beyond the text, a pane of borders only, no text: no lines.
     #[test]
     fn window_is_empty_past_the_end_or_without_room() {
         let lines = sample(12);
         assert!(render_diff_window(&lines, 99, 10).is_empty());
         assert!(render_diff_window(&lines, 0, 2).is_empty());
         assert!(render_diff_window(&[], 0, 10).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod label_and_colour_tests {
+    use super::{render_diff_window, scroll_label};
+    use ratatui::style::Color;
+
+    /// The title of a pane says where it is: how far (per cent of the last
+    /// line shown), the lines shown, the lines there are.
+    #[test]
+    fn scroll_label_says_which_lines_of_how_many_are_shown() {
+        // A pane of 12 rows shows 10 lines.
+        assert_eq!(scroll_label(0, 100, 12), "10% - 1:10 / 100");
+        assert_eq!(scroll_label(45, 100, 12), "55% - 46:55 / 100");
+        assert_eq!(scroll_label(90, 100, 12), "100% - 91:100 / 100");
+        assert_eq!(scroll_label(0, 4, 12), "100% - 1:4 / 4", "everything fits");
+        assert_eq!(scroll_label(0, 1, 12), "100% - 1:1 / 1");
+    }
+
+    /// No text; a pane without a row inside; a position beyond the text.
+    #[test]
+    fn scroll_label_copes_with_nothing_to_show_and_nowhere_to_show_it() {
+        assert_eq!(scroll_label(0, 0, 12), "0% - 0/0");
+        assert_eq!(scroll_label(7, 0, 12), "0% - 0/0");
+        // Only the border fits: the line the pane is at.
+        assert_eq!(scroll_label(4, 10, 2), "50% - 5:5 / 10");
+        assert_eq!(scroll_label(4, 10, 0), "50% - 5:5 / 10");
+        // A position beyond the text names the last line, not a line
+        // that is not there.
+        assert_eq!(scroll_label(500, 10, 2), "100% - 10:10 / 10");
+    }
+
+    /// Added green, removed red, hunk header cyan, file header yellow, the
+    /// rest plain; the placeholder muted.
+    #[test]
+    fn diff_lines_are_coloured_by_what_they_are() {
+        let lines: Vec<String> = [
+            "diff --git a/a.rs b/a.rs",
+            "index 1..2 100644",
+            "--- a/a.rs",
+            "+++ b/a.rs",
+            "@@ -1 +1 @@",
+            "-removed",
+            "+added",
+            " context",
+            "Loading commit data...",
+            "Binary file logo.png",
+            "  before  10 KB",
+            "  after   12 KB",
+        ]
+        .map(String::from)
+        .to_vec();
+        let drawn = render_diff_window(&lines, 0, 20);
+        let colours: Vec<Option<Color>> = drawn
+            .iter()
+            .map(|line| line.spans[0].style.fg)
+            .collect();
+        assert_eq!(
+            colours,
+            [
+                Some(Color::Yellow),
+                Some(Color::Yellow),
+                Some(Color::Yellow),
+                Some(Color::Yellow),
+                Some(Color::Cyan),
+                Some(Color::Red),
+                Some(Color::Green),
+                None,
+                Some(crate::ui::helpers::MUTED),
+                Some(Color::Yellow),
+                Some(Color::Red),
+                Some(Color::Green),
+            ]
+        );
+        assert_eq!(drawn[6].spans[0].content, "+added", "the text is as it was");
     }
 }

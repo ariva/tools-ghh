@@ -1,18 +1,16 @@
-//! Real pictures in the diff panes, through the terminal's own graphics
-//! (kitty's protocol, iTerm2's, sixel). `image_preview: "terminal"` uses
-//! whichever the terminal is known for; `"auto"`, the default, only
-//! kitty's — the one seen working (the owner, in kitty, 2026-11-27).
-//! The half blocks (`git/binary.rs`) are always drawn; where the terminal
-//! can do better and a picture is wholly in view, the picture itself is
-//! drawn over them (`ui::screens::diff::overlay_pictures`).
+//! Real pictures in the diff panes, drawn by the terminal's own graphics
+//! (kitty's protocol, iTerm2's, sixel). The half blocks of `git/binary.rs`
+//! are always drawn; a picture that is wholly in view is drawn over them
+//! (`ui::screens::diff::overlay_pictures`).
 //!
-//! Which protocol is not asked from the terminal (a terminal that does
-//! not answer costs a second at every start and shows the question on
-//! screen): it is taken from what the environment says the terminal is,
-//! or from `GHH_IMAGE_PROTOCOL` (`kitty`, `iterm2`, `sixel`).
+//! `image_preview: "terminal"` uses whichever protocol the terminal is
+//! known for. `"auto"`, the default, uses only kitty's: the other two
+//! are untested on real terminals (ticket G-0020).
 //!
-//! iTerm2's protocol and sixel were not seen on a real terminal when
-//! this was written (ticket G-0020).
+//! The terminal is not asked which protocol it speaks — one that does not
+//! answer costs a second at every start and shows the question on screen.
+//! The protocol is taken from the environment, or from
+//! `GHH_IMAGE_PROTOCOL` (`kitty`, `iterm2`, `sixel`).
 
 use ratatui::layout::Rect;
 use ratatui_image::picker::{Picker, ProtocolType};
@@ -38,6 +36,7 @@ pub(crate) fn protocol_of(get: impl Fn(&str) -> Option<String>) -> Option<Protoc
     if get("TMUX").is_some() || get("STY").is_some() {
         return None;
     }
+    // The terminals known to speak each protocol.
     let term = get("TERM").unwrap_or_default();
     let program = get("TERM_PROGRAM").unwrap_or_default();
     if get("KITTY_WINDOW_ID").is_some() || term.contains("kitty") || term.contains("ghostty") || program == "ghostty" {
@@ -51,13 +50,20 @@ pub(crate) fn protocol_of(get: impl Fn(&str) -> Option<String>) -> Option<Protoc
     }
 }
 
+/// What drawing real pictures needs while it is on. `None` in `STORE`
+/// means real pictures are off.
 struct Store {
+    /// The repository the picture files are read from.
     repo: PathBuf,
+    /// Knows the protocol and the size of a cell in pixels.
     picker: Picker,
     /// Pictures prepared for a place of a size, by source and size.
+    /// `None`: the picture could not be read, and is not tried again at
+    /// every draw.
     ready: HashMap<(String, u16, u16), Option<Protocol>>,
 }
 
+// One per thread: only the UI thread draws, and each test has its own.
 thread_local! {
     static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
 }
@@ -102,6 +108,7 @@ pub(crate) fn start_for_test(repo: &Path, protocol: ProtocolType) {
     });
 }
 
+/// Real pictures off: only the half blocks are drawn from here on.
 pub(crate) fn stop() {
     STORE.with(|store| *store.borrow_mut() = None);
 }
@@ -139,6 +146,7 @@ pub(crate) fn with_picture(source: &str, columns: u16, rows: u16, draw: impl FnO
 mod tests {
     use super::*;
 
+    /// An environment in which only `pairs` are set.
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let pairs: Vec<(String, String)> =
             pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

@@ -1,3 +1,8 @@
+//! Search popup: the fields a commit search can be narrowed by, the
+//! suggestions for the field being typed in, the options of a file search,
+//! the buttons, a hint and a status line. Every position comes from
+//! `app::layout`, which the mouse hit test uses too.
+
 use crate::app::{App, SearchField};
 use crate::ui::widgets::text_input::{TextInput, render_text_input};
 use ratatui::{
@@ -14,7 +19,7 @@ use ratatui::{
 pub(crate) fn hint_for(field: SearchField) -> &'static str {
     match field {
         SearchField::DateFrom | SearchField::DateTo => {
-            "Date format: YYYY-MM-DD. Empty From = START of history, empty To = END (now)."
+            "YYYY-MM-DD. Empty From = start of history, empty To = now."
         }
         SearchField::Quick => {
             "Ctrl+U: clear field. Hash/message/author/date. ' OR ' joins. * ? wildcards."
@@ -32,6 +37,8 @@ pub(crate) fn hint_for(field: SearchField) -> &'static str {
     }
 }
 
+/// Draws the search popup over `area`. On a terminal too small for it
+/// nothing is drawn at all.
 pub fn render_search_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     let popup = crate::app::layout::search_popup_rect_in(area);
     // Tiny/zero terminals (automation ptys report 0x0): every element below
@@ -79,6 +86,8 @@ fn label_style(app: &App, active_for: &[SearchField]) -> Style {
     }
 }
 
+/// The `[ clear ]` button of the date row (the other rows get theirs from
+/// the text input widget).
 fn clear_button_span() -> Span<'static> {
     Span::styled(
         "[ clear ]",
@@ -125,6 +134,8 @@ fn render_field_rows(frame: &mut Frame, app: &mut App, inner: Rect) {
                 cursor: app.search.cursor,
                 select_all: app.search.select_all,
                 color_or_separators: multi,
+                // [ OR ] only where alternatives can be joined, on the row
+                // being typed in, once there is something to join to.
                 show_or_button: multi && active && !app.search.active_prefix().trim().is_empty(),
                 show_clear_button: true,
                 label_width: 16,
@@ -247,6 +258,8 @@ fn render_suggestions_block(frame: &mut Frame, app: &mut App, inner: Rect) {
                 height: 1,
             },
         );
+        // Each candidate where the layout put it, the characters the
+        // typed text matched picked out in yellow.
         for p in &placed {
             let (candidate, positions) = &suggestions[p.index];
             let spans: Vec<Span> = candidate
@@ -274,6 +287,7 @@ fn render_suggestions_block(frame: &mut Frame, app: &mut App, inner: Rect) {
                 },
             );
         }
+        // "..." before the first candidate: there is an earlier page.
         if app.search.suggestion_page_start > 0 {
             frame.render_widget(
                 Paragraph::new(Span::styled(
@@ -290,6 +304,7 @@ fn render_suggestions_block(frame: &mut Frame, app: &mut App, inner: Rect) {
                 },
             );
         }
+        // "..." after the last one: there are more candidates.
         if let Some((line, x)) = more {
             frame.render_widget(
                 Paragraph::new(Span::styled(
@@ -341,6 +356,8 @@ fn render_file_options(frame: &mut Frame, app: &mut App, inner: Rect) {
                 height: 1,
             },
         );
+        // The selected option stands in brackets; it is filled while the
+        // selector has the focus.
         for (i, (x, width)) in file_action_zones().into_iter().enumerate() {
             if x + width > inner.width {
                 break;
@@ -499,7 +516,10 @@ mod tests {
     fn popup_survives_tiny_terminals() {
         let dir = std::env::temp_dir().join(format!("ghh-popup-tiny-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Search);
         *app.search.value_mut() = "hello".into();
         for (w, h) in [(1, 1), (10, 5), (39, 15), (40, 3)] {
@@ -519,7 +539,10 @@ mod tests {
     fn full_history_checkbox_renders_with_file_value() {
         let dir = std::env::temp_dir().join(format!("ghh-popup-fullhist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Search);
         let render_text = |app: &mut crate::app::App| {
             let backend = TestBackend::new(120, 30);
@@ -563,7 +586,10 @@ mod tests {
         use crate::app::layout::{SearchPopupHit, search_popup_hit_in, search_popup_rect_in};
         let dir = std::env::temp_dir().join(format!("ghh-popup-drift-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Search);
         app.search.set_field(crate::app::SearchField::DateFrom);
         *app.search.value_mut() = "2020-12-25".into();
@@ -690,8 +716,8 @@ mod tests {
             ),
             (crate::app::SearchField::Message, "Substring. ' OR ' joins"),
             (crate::app::SearchField::Author, "Author name substring"),
-            (crate::app::SearchField::DateFrom, "Date format: YYYY-MM-DD"),
-            (crate::app::SearchField::DateTo, "Date format: YYYY-MM-DD"),
+            (crate::app::SearchField::DateFrom, "YYYY-MM-DD. Empty From"),
+            (crate::app::SearchField::DateTo, "YYYY-MM-DD. Empty From"),
             (
                 crate::app::SearchField::File,
                 "Comma or ' OR ' = any pattern",
@@ -718,7 +744,10 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("ghh-popup-hints-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Search);
         app.search.set_field(crate::app::SearchField::Tag);
         let render_text = |app: &mut crate::app::App| {
@@ -753,7 +782,10 @@ mod tests {
     fn popup_renders_clear_mark_and_notice() {
         let dir = std::env::temp_dir().join(format!("ghh-popup-render-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Search);
         *app.search.value_mut() = "hello".into();
         app.search.notice = Some("No matches. Adjust the search.".into());

@@ -19,12 +19,15 @@ fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
         .stdin(std::process::Stdio::null())
         .output()?;
     let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    // What git said on stderr when it said something there, else stdout.
     Ok(match (said(&output.stderr), said(&output.stdout)) {
         (err, _) if !err.is_empty() => err,
         (_, out) => out,
     })
 }
 
+/// A command that has to work: what it printed, or git's stderr as the
+/// error when it failed.
 fn checked(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -41,6 +44,7 @@ fn checked(repo_path: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// A value of git's configuration, as the user set it anywhere.
+/// `None` when it is not set or empty.
 pub fn config_value(repo_path: &Path, key: &str) -> Option<String> {
     checked(repo_path, &["config", "--get", key])
         .ok()
@@ -49,7 +53,8 @@ pub fn config_value(repo_path: &Path, key: &str) -> Option<String> {
 }
 
 /// Replay the local commits on top of `upstream`. `keep_merges`: local
-/// merge commits stay merges (`pull.rebase = merges`).
+/// merge commits stay merges (`pull.rebase = merges`). `Ok` also when
+/// it stopped on a conflict: see `run`.
 pub fn rebase_onto(repo_path: &Path, upstream: &str, keep_merges: bool) -> Result<String> {
     let mut args = vec!["rebase"];
     if keep_merges {
@@ -79,11 +84,13 @@ pub fn abort_rebase(repo_path: &Path) -> Result<()> {
     checked(repo_path, &["rebase", "--abort"]).map(|_| ())
 }
 
+/// The same for a merge that stopped on a conflict.
 pub fn abort_merge(repo_path: &Path) -> Result<()> {
     checked(repo_path, &["merge", "--abort"]).map(|_| ())
 }
 
-/// Files that still have a conflict to resolve.
+/// Files that still have a conflict to resolve. Empty when there are
+/// none, and when git fails.
 pub fn conflict_files(repo_path: &Path) -> Vec<String> {
     checked(
         repo_path,

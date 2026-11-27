@@ -1,5 +1,7 @@
-//! Undo view (0): every change of a branch or tag ghh recorded, newest
-//! first, with whether it can be taken back right now.
+//! Undo view (0): every change ghh recorded, newest first, with whether
+//! it can be taken back right now. Among them: changes of branches and
+//! tags, pulls, rewrites of history (squash, edit, move), dropped stashes
+//! and forced pushes.
 
 use super::diff::{render_diff_window, scroll_label};
 use crate::app::App;
@@ -11,6 +13,9 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
+/// The whole Undo screen: the list, the changes of the selected entry
+/// beside it (unless hidden or too narrow), and under them what undoing it
+/// will do, step by step with the git command of each step.
 pub fn render_undo(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let chunks = crate::app::layout::main_chunks(area, app.splits.details_height);
@@ -23,6 +28,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         crate::app::layout::undo_regions_in(area, app.splits, show_changes);
     let title = Paragraph::new(crate::ui::helpers::view_title(
         &app.title_layout(chunks[0].width),
+        // View 7 in the strip; its key is 0.
         7,
     ));
     frame.render_widget(title, chunks[0]);
@@ -39,6 +45,8 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
             crate::ui::helpers::MUTED
         })
     };
+    // Columns of a row: age, what was done, then whether it can be undone
+    // in what is left.
     let width = usize::from(list_rect.width).saturating_sub(4);
     let what_width = (width * 2 / 5).clamp(20, 48);
     let state_width = width.saturating_sub(11 + what_width + 2);
@@ -90,6 +98,8 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         frame.render_stateful_widget(list, list_rect, &mut view.list_state);
     }
 
+    // ── Changes pane ──
+    // The text read is shown only while it belongs to the selected entry.
     if changes_rect.width > 0 {
         let reading = [String::from("Reading…")];
         let shown = view.selected().map(|row| &row.entry.id) == view.changes_for.as_ref();
@@ -111,6 +121,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         super::diff::overlay_pictures(frame, text, scroll, changes_rect);
     }
 
+    // ── Details pane ──
     let quiet = Style::default().fg(crate::ui::helpers::MUTED);
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(row) = view.selected() {
@@ -134,6 +145,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
             Style::default().add_modifier(Modifier::BOLD),
         ));
         let steps = action.steps();
+        // The commands line up in a column after the longest step.
         let does_width = steps
             .iter()
             .map(|(does, _)| does.chars().count())
@@ -179,11 +191,17 @@ mod tests {
     use crate::app::models::Mode;
     use ratatui::{Terminal, backend::TestBackend};
 
+    /// A row says what was done and whether it can be undone now; the
+    /// Details pane lists the steps of the undo and why it is blocked. The
+    /// Changes pane goes when hidden and on a narrow terminal.
     #[test]
     fn undo_view_lists_changes_with_their_state() {
         let dir = std::env::temp_dir().join(format!("ghh-undo-ui-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         let row = |action, blocked: Option<&str>| UndoRow {
             entry: UndoEntry {
                 id: "1".into(),
@@ -258,5 +276,66 @@ mod tests {
         ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");
         }
+    }
+
+    /// An empty journal says what will add a line; a line that can be
+    /// undone says so in green terms: Enter, and that it asks first, with
+    /// the command it runs and what does not come back.
+    #[test]
+    fn an_empty_journal_and_an_entry_that_can_be_undone_are_drawn() {
+        let dir = std::env::temp_dir().join(format!("ghh-undo-ui-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
+        app.undo_view = Some(UndoViewState::default());
+        app.nav.push(Mode::UndoList);
+        let draw = |app: &mut crate::app::App| -> String {
+            let mut terminal = Terminal::new(TestBackend::new(170, 20)).unwrap();
+            terminal.draw(|frame| super::render_undo(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..20)
+                .map(|y| (0..170).map(|x| buffer[(x, y)].symbol().to_string()).collect::<String>() + "\n")
+                .collect()
+        };
+        let empty = draw(&mut app);
+        assert!(empty.contains("Undo (0 of at most 20 kept)"), "{empty}");
+        assert!(empty.contains("Nothing recorded yet."), "{empty}");
+        assert!(!empty.contains("Undo will:"), "nothing selected, nothing to describe: {empty}");
+
+        let mut view = UndoViewState {
+            rows: vec![UndoRow {
+                entry: UndoEntry {
+                    id: "1".into(),
+                    at: 0,
+                    action: UndoAction::StashDropped {
+                        hash: "7c1d2aa0".repeat(5),
+                        message: "On main: idea".into(),
+                    },
+                },
+                blocked: None,
+                was: "Was 7c1d2aa \"On main: idea\" (Tester)".into(),
+            }],
+            hide_changes: true,
+            ..Default::default()
+        };
+        view.list_state.select(Some(0));
+        app.undo_view = Some(view);
+        let screen = draw(&mut app);
+        for part in [
+            "Undo (1 of at most 20 kept)",
+            "Dropped stash 7c1d2aa \"On main: idea\"",
+            "can undo: Puts it back into the stash list.",
+            "Was 7c1d2aa \"On main: idea\" (Tester).",
+            "1. put the stash back into the stash list",
+            "git stash store -m \"On main: idea\" 7c1d2aa",
+            "Not restored: its place in the list: it comes back as the newest stash.",
+            "Can be undone now: Enter (asks first).",
+        ] {
+            assert!(screen.contains(part), "{part:?} missing in\n{screen}");
+        }
+        assert!(!screen.contains("Cannot be undone now"), "{screen}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,19 +1,24 @@
 //! One line of text with a cursor: the filter of the branches views and
-//! the name inputs of their popups. The caller owns the text and the
+//! the name inputs of their popups; the Options view uses it too, for its
+//! filter and for the values typed there. The caller owns the text and the
 //! cursor (a position in characters) and keeps the keys that mean
 //! something else to it (Enter, Esc, Up, Down, Tab).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// What a key did to the line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LineEdit {
     /// Not a key of the line: the caller decides.
     Unhandled,
     /// The cursor moved (or the key did nothing); the text is the same.
     Moved,
+    /// The text is different now: a filter is applied again, a name
+    /// checked again.
     Changed,
 }
 
+/// Letters, digits and `_` make a word; `/`, `-`, `.` and spaces end it.
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -22,6 +27,7 @@ fn is_word(c: char) -> bool {
 /// end of the word after.
 fn word_step(chars: &[char], cursor: usize, forward: bool) -> usize {
     let mut at = cursor;
+    // First over what is between words, then over the word itself.
     if forward {
         while at < chars.len() && !is_word(chars[at]) {
             at += 1;
@@ -40,11 +46,17 @@ fn word_step(chars: &[char], cursor: usize, forward: bool) -> usize {
     at
 }
 
+/// Apply one key to the line: arrows, Home / End (also Ctrl+A / Ctrl+E),
+/// Ctrl+Left / Ctrl+Right by word, Backspace, Delete, Ctrl+U (empty the
+/// line) and typed characters. Any other key changes nothing and is
+/// `Unhandled`. A cursor past the end counts as at the end.
 pub fn edit_line(text: &mut String, cursor: &mut usize, key: KeyEvent) -> LineEdit {
     let mut chars: Vec<char> = text.chars().collect();
     let at = (*cursor).min(chars.len());
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    // A character typed with Ctrl or Alt is a command for the caller.
     let plain = key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT;
+    // Each arm: where the cursor goes, and whether the text changed.
     let (to, changed) = match key.code {
         KeyCode::Left if ctrl => (word_step(&chars, at, false), false),
         KeyCode::Right if ctrl => (word_step(&chars, at, true), false),
@@ -62,6 +74,8 @@ pub fn edit_line(text: &mut String, cursor: &mut usize, key: KeyEvent) -> LineEd
             chars.remove(at);
             (at, true)
         }
+        // At the start / at the end: nothing to remove, but still a key
+        // of the line.
         KeyCode::Backspace | KeyCode::Delete => (at, false),
         KeyCode::Char('u') if ctrl => {
             let had = !chars.is_empty();
@@ -100,6 +114,7 @@ pub fn insert_text(text: &mut String, cursor: &mut usize, pasted: &str) {
 pub fn window(text: &str, cursor: usize, width: usize) -> (String, usize) {
     let chars: Vec<char> = text.chars().collect();
     let at = cursor.min(chars.len());
+    // At least one character and the cursor's cell, however narrow.
     let room = width.max(2) - 1;
     let start = if chars.len() <= room {
         0
@@ -123,6 +138,9 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::CONTROL)
     }
 
+    /// One walk through every key of the line: moving, typing and
+    /// deleting at the cursor, the stops at both ends, words, characters
+    /// that are longer than a byte, a paste, and the keys left to the caller.
     #[test]
     fn cursor_moves_and_text_is_edited_at_it() {
         let (mut text, mut cursor) = ("feature/sarch".to_string(), 13);
@@ -174,6 +192,8 @@ mod tests {
         assert_eq!(press(&mut text, &mut cursor, ctrl(KeyCode::Char('x'))), LineEdit::Unhandled);
     }
 
+    /// A text longer than the field shows the part around the cursor;
+    /// a field of no width does not panic.
     #[test]
     fn window_keeps_the_cursor_in_sight() {
         assert_eq!(window("abc", 3, 10), ("abc".into(), 3));

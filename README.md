@@ -484,7 +484,9 @@ names the keys.
 | `?` | typed as text | help |
 
 - Save does not rewrite anything yet: commit, edit and squash each ask in
-  their confirm popup afterwards.
+  their confirm popup afterwards. Edit and squash rewrite history: their
+  question is a DANGER one and opens with No preselected (`y`, or `←` and
+  `Enter`, answers yes).
 - The line above the buttons names the keys used most; `?` in view mode
   (`F1` in either mode) opens the full list. It closes with `?`, `F1`,
   `Esc` or `Enter` and leaves the text, the cursor and the mode as they were.
@@ -492,7 +494,8 @@ names the keys.
   the kept line lives as long as the editor is open and is not the system
   clipboard — `Ctrl+V` pastes that. Where the terminal keeps `Alt+↑`/`Alt+↓`
   for itself, `Alt+j`/`Alt+k` move the line.
-- A click on a button executes it; a click outside the popup is `Esc`.
+- A click on a button executes it; a click outside the popup is `Esc`; the
+  wheel moves the cursor a line.
 - `Ctrl+Shift+Enter` needs a terminal that tells it from `Enter`: one with the
   kitty keyboard protocol (kitty, Ghostty, foot, Alacritty, for example;
   WezTerm when enabled in its settings). ghh turns the protocol on when the

@@ -23,24 +23,32 @@ pub(crate) const DEFAULT_KEEP: usize = 20;
 /// A journal longer than this is no help and its checks get slow.
 const MOST_KEPT: usize = 200;
 
+/// One change ghh made, with everything its reverse needs. Written to
+/// the journal file as it is: a variant or field that is renamed makes
+/// older journals unreadable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UndoAction {
+    /// A local branch was deleted: where it was and what it tracked.
     BranchDeleted {
         name: String,
         hash: String,
         upstream: Option<String>,
     },
+    /// A local branch was created at `hash`.
     BranchCreated {
         name: String,
         hash: String,
     },
+    /// A local branch got another name.
     BranchRenamed {
         old: String,
         new: String,
     },
+    /// Another branch (or commit) was checked out.
     Switched {
         /// Branch left behind, or the commit when HEAD was detached.
         from: String,
+        /// `from` is a commit: HEAD was detached before the switch.
         from_detached: bool,
         /// Branch (or commit, detached) switched to.
         to: String,
@@ -49,20 +57,24 @@ pub enum UndoAction {
         /// Changes saved before they were discarded.
         snapshot: Option<String>,
     },
+    /// What `branch` tracks was changed; `None`: it tracks nothing.
     UpstreamSet {
         branch: String,
         before: Option<String>,
         after: Option<String>,
     },
+    /// A local tag was deleted.
     TagDeleted {
         name: String,
         /// What the tag ref held: the tag object when annotated.
         object: String,
     },
+    /// A local tag was created; `object` is what its ref holds.
     TagCreated {
         name: String,
         object: String,
     },
+    /// A local tag got another name.
     TagRenamed {
         old: String,
         new: String,
@@ -88,6 +100,20 @@ pub enum UndoAction {
         branch: String,
         before: String,
         after: String,
+    },
+    /// A rewrite of history — a squash, an edit of a commit, a move —
+    /// took `branch` from `before` to `after`. `what`: "Squashed 3
+    /// commits".
+    Rewrote {
+        branch: String,
+        before: String,
+        after: String,
+        what: String,
+    },
+    /// A stash was dropped: its commit, and its message for putting it back.
+    StashDropped {
+        hash: String,
+        message: String,
     },
     /// `full_ref` on `remote` was forced from `before` to `after`.
     ForcePushed {
@@ -116,6 +142,7 @@ fn ref_words(full_ref: &str) -> String {
     }
 }
 
+/// The first 7 characters of a hash, as shown in messages.
 fn short(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
@@ -153,6 +180,10 @@ impl UndoAction {
             } => format!("Deleted {} on {remote}", ref_words(full_ref)),
             Self::Amended { branch, after, .. } => {
                 format!("Put staged changes into {} on {branch}", short(after))
+            }
+            Self::Rewrote { branch, what, .. } => format!("{what} on {branch}"),
+            Self::StashDropped { hash, message } => {
+                format!("Dropped stash {} \"{message}\"", short(hash))
             }
             Self::ForcePushed {
                 remote, full_ref, ..
@@ -197,10 +228,14 @@ impl UndoAction {
             Self::ResetSoft { before, after, .. } => {
                 Some(ChangesOf::Between(after.clone(), before.clone()))
             }
-            // What was put into the commit; what the remote had and has.
-            Self::Amended { before, after, .. } | Self::ForcePushed { before, after, .. } => {
+            // What was put into the commit; what the remote had and has;
+            // what the rewrite changed in the files (often nothing).
+            Self::Amended { before, after, .. }
+            | Self::ForcePushed { before, after, .. }
+            | Self::Rewrote { before, after, .. } => {
                 Some(ChangesOf::Between(before.clone(), after.clone()))
             }
+            Self::StashDropped { hash, .. } => Some(ChangesOf::Stash(hash.clone())),
             Self::BranchRenamed { .. } | Self::UpstreamSet { .. } | Self::TagRenamed { .. } => None,
         }
     }
@@ -247,6 +282,11 @@ impl UndoAction {
                 "Forces {remote} back to {} (needs the network).",
                 short(before)
             ),
+            Self::Rewrote { branch, before, .. } => format!(
+                "Moves {branch} back to {}: the history as it was.",
+                short(before)
+            ),
+            Self::StashDropped { .. } => "Puts it back into the stash list.".into(),
         }
     }
 
@@ -347,6 +387,14 @@ impl UndoAction {
                 format!("move {branch} to the commit as it was; the changes stay, staged"),
                 format!("git reset --soft {}", short(before)),
             )],
+            Self::Rewrote { branch, before, .. } => vec![step(
+                format!("move {branch} back to {}, keeping uncommitted changes", short(before)),
+                format!("git reset --keep {}", short(before)),
+            )],
+            Self::StashDropped { hash, message } => vec![step(
+                "put the stash back into the stash list".into(),
+                format!("git stash store -m \"{message}\" {}", short(hash)),
+            )],
             Self::ForcePushed {
                 remote,
                 full_ref,
@@ -390,12 +438,17 @@ impl UndoAction {
             Self::ForcePushed { .. } => {
                 Some("what others pushed after it: then the undo is refused, nothing is forced")
             }
+            Self::Rewrote { .. } => Some(
+                "nothing here; a remote that got the rewritten history keeps it (a push then asks about a force-push)",
+            ),
+            Self::StashDropped { .. } => Some("its place in the list: it comes back as the newest stash"),
             _ => None,
         }
     }
 
     /// What was changed, with the commit it concerns looked up in the
-    /// repository (`None` while that commit cannot be read).
+    /// repository (its short hash and "(unreadable)" while that commit
+    /// cannot be read).
     pub fn was(&self, repo: &Path) -> String {
         let commit = |rev: &str| {
             git::commit_summary(repo, rev).unwrap_or_else(|| format!("{} (unreadable)", short(rev)))
@@ -462,6 +515,12 @@ impl UndoAction {
                 commit(before),
                 short(after)
             ),
+            Self::Rewrote { branch, before, after, .. } => format!(
+                "{branch} was at {}, is at {} now",
+                commit(before),
+                short(after)
+            ),
+            Self::StashDropped { hash, .. } => format!("Was {}", commit(hash)),
         }
     }
 
@@ -474,7 +533,10 @@ impl UndoAction {
             Self::Pulled { before, .. }
             | Self::ResetSoft { before, .. }
             | Self::Amended { before, .. }
+            | Self::Rewrote { before, .. }
             | Self::ForcePushed { before, .. } => Some(before),
+            // A dropped stash is on no ref at all.
+            Self::StashDropped { hash, .. } => Some(hash),
             Self::TagDeleted { object, .. } | Self::RemoteDeleted { object, .. } => Some(object),
             Self::Switched {
                 snapshot: Some(snapshot),
@@ -526,6 +588,8 @@ impl UndoAction {
                 }
             }
             Self::Switched { from, to, .. } => {
+                // Going back is a switch: only from where the switch led, with a
+                // clean working tree.
                 let here = git::current_branch(repo).or_else(|| git::head_commit_hash(repo));
                 if let Some(operation) = git::operation_in_progress(repo) {
                     Some(format!("a {operation} is in progress"))
@@ -583,6 +647,12 @@ impl UndoAction {
                 branch: name,
                 before,
                 after,
+            }
+            | Self::Rewrote {
+                branch: name,
+                before,
+                after,
+                ..
             } => {
                 if let Some(operation) = git::operation_in_progress(repo) {
                     Some(format!("a {operation} is in progress"))
@@ -594,11 +664,21 @@ impl UndoAction {
                         match self {
                             Self::Pulled { .. } => "pull",
                             Self::Amended { .. } => "fixup",
+                            Self::Rewrote { .. } => "rewrite",
                             _ => "reset",
                         }
                     ))
                 } else if git::ref_hash(repo, before).is_none() {
                     Some(format!("commit {} is no longer in the repository", short(before)))
+                } else {
+                    None
+                }
+            }
+            Self::StashDropped { hash, .. } => {
+                if git::commit_summary(repo, hash).is_none() {
+                    Some(format!("its commit {} is no longer in the repository", short(hash)))
+                } else if git::list_stashes(repo).is_ok_and(|list| list.iter().any(|s| s.hash == *hash)) {
+                    Some("it is in the stash list again".into())
                 } else {
                     None
                 }
@@ -650,6 +730,7 @@ impl UndoAction {
                 snapshot,
                 ..
             } => {
+                // `blocked` made sure the tree is clean: nothing to carry.
                 if *from_detached {
                     git::switch_detached(repo, from, false)?;
                 } else {
@@ -659,7 +740,7 @@ impl UndoAction {
                 if let Some(stash) = stash {
                     return Ok(match git::stash_pop_hash(repo, stash) {
                         Ok(()) => format!("{back}, stash applied."),
-                        Err(e) => format!("{back}; the stash was kept: {e}"),
+                        Err(e) => format!("{back}; your changes were not restored: {e}"),
                     });
                 }
                 if let Some(snapshot) = snapshot {
@@ -692,6 +773,8 @@ impl UndoAction {
                 rename_tag(repo, new, old)?;
                 Ok(format!("Renamed tag {new} back to {old}."))
             }
+            // `reset --keep`: uncommitted changes stay; git refuses when they
+            // are in files the reset would rewrite.
             Self::Pulled { branch, before, .. } => {
                 git::reset_keep(repo, before)?;
                 Ok(format!("{branch} is back at {} (before the pull).", short(before)))
@@ -699,6 +782,14 @@ impl UndoAction {
             Self::ResetSoft { branch, before, .. } => {
                 git::reset_soft(repo, before)?;
                 Ok(format!("{branch} is at {} again (before the reset).", short(before)))
+            }
+            Self::Rewrote { branch, before, .. } => {
+                git::reset_keep(repo, before)?;
+                Ok(format!("{branch} is back at {} (before the rewrite).", short(before)))
+            }
+            Self::StashDropped { hash, message } => {
+                git::stash_store(repo, hash, message)?;
+                Ok(format!("Stash {} is in the stash list again (S).", short(hash)))
             }
             Self::Amended { branch, before, .. } => {
                 git::reset_soft(repo, before)?;
@@ -763,6 +854,7 @@ fn short_if_hash(name: &str) -> &str {
     }
 }
 
+/// One line of the journal: a change, when it was made, and its id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UndoEntry {
     /// Names the hidden ref; unique per entry.
@@ -797,14 +889,18 @@ pub(crate) fn age_text(seconds: u64) -> String {
     }
 }
 
+/// Seconds since the epoch; 0 when the clock is before it.
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
 
+/// The journal: what was changed, oldest first, capped at `keep`
+/// entries. Shared through its file by every ghh on the repository.
 #[derive(Default)]
 pub struct UndoJournal {
+    /// Oldest first: the last one is what `U` takes back.
     entries: Vec<UndoEntry>,
     /// Where the journal is saved; `None` = this session only.
     file: Option<PathBuf>,
@@ -832,12 +928,10 @@ impl UndoJournal {
         }
     }
 
-    /// Take the journal as it is on disk now. Every change is saved at
-    /// once, so the file is the newest state of all ghh running on this
-    /// repository: an entry another one recorded is there, an entry
-    /// another one undid or forgot is gone. Called before every change of
-    /// ours and before the journal is shown or acted on. A file that
-    /// cannot be read leaves what is in memory.
+    /// Reads the journal from disk again, so what another ghh on this
+    /// repository recorded, undid or forgot is seen. Called before every
+    /// change of ours and before the journal is shown or acted on. A file
+    /// that cannot be read leaves what is in memory.
     pub fn reload(&mut self) {
         let read = (self.file.as_deref())
             .and_then(|file| std::fs::read_to_string(file).ok())
@@ -847,6 +941,7 @@ impl UndoJournal {
         }
     }
 
+    /// The newest entry: the one `U` takes back.
     pub fn last(&self) -> Option<&UndoEntry> {
         self.entries.last()
     }
@@ -856,6 +951,7 @@ impl UndoJournal {
         &self.entries
     }
 
+    /// How many entries are kept at most.
     pub fn keep(&self) -> usize {
         self.keep
     }
@@ -865,16 +961,19 @@ impl UndoJournal {
         self.keep = keep.unwrap_or(DEFAULT_KEEP).clamp(1, MOST_KEPT);
     }
 
+    /// The entry with this id, when it is still in the journal.
     pub fn get(&self, id: &str) -> Option<&UndoEntry> {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
+    /// How many entries the journal holds.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Record a change just made, with the hidden ref its undo needs.
     pub fn record(&mut self, repo: &Path, action: UndoAction) {
+        // The time in nanoseconds: unique, and it names the hidden ref.
         let id = format!(
             "{}",
             SystemTime::now()
@@ -893,6 +992,7 @@ impl UndoJournal {
             at: now(),
             action,
         });
+        // Over the cap: the oldest go, and git may collect their commits.
         while self.entries.len() > self.keep {
             let dropped = self.entries.remove(0);
             git::drop_keep_alive(repo, &dropped.id);
@@ -921,6 +1021,8 @@ impl UndoJournal {
         }
     }
 
+    /// Write the journal to its file; nothing for a session-only one. A
+    /// failure is logged: the journal in memory goes on working.
     fn save(&self) {
         let Some(file) = &self.file else {
             return;
@@ -974,6 +1076,16 @@ impl App {
             format!("({})", entry.age()),
             entry.action.effect(),
         ];
+        let mut lines = lines;
+        // A rewrite that was pushed: the undo is local, the remote keeps
+        // the rewritten history.
+        if let UndoAction::Rewrote { branch, after, .. } = &entry.action
+            && let Some(upstream) = git::upstream_of(&self.repo_path, branch)
+            && git::is_ancestor(&self.repo_path, after, &format!("refs/remotes/{upstream}"))
+        {
+            lines.push(format!("{upstream} has the rewritten history and keeps it:"));
+            lines.push("a push will then ask about a force-push.".into());
+        }
         // An undo that reaches the remote is outward: DANGER, default No.
         let danger = entry.action.is_remote();
         self.nav.push(Mode::Confirm(
@@ -999,6 +1111,8 @@ impl App {
             self.status_message = Some(format!("Cannot undo: {reason}."));
             return;
         }
+        // On the remote: in the background; the entry is removed when the
+        // command ended well (`NetDone::UndoDone`).
         if entry.action.is_remote() {
             self.execute_remote_undo(entry.id, entry.action);
             return;
@@ -1018,6 +1132,7 @@ impl App {
 
     // ── View 7: the journal as a list ────────────────────────────────────
 
+    /// Open the Undo view (`0`, `u`).
     pub(crate) fn enter_undo_view(&mut self) {
         self.undo_view = Some(UndoViewState {
             hide_changes: !self.side_panes.undo,
@@ -1039,6 +1154,7 @@ impl App {
         let Some(view) = self.undo_view.as_mut() else {
             return;
         };
+        // The cursor stays on its entry; when that is gone, on its row.
         let keep = view.selected().map(|row| row.entry.id.clone());
         view.rows = self
             .undo
@@ -1059,12 +1175,14 @@ impl App {
             .select((!view.rows.is_empty()).then(|| at.min(view.rows.len() - 1)));
     }
 
+    /// Once per main loop turn while the view is open: the Changes pane.
     pub(crate) fn maybe_poll_undo_changes(&mut self) {
         if let Some(view) = self.undo_view.as_mut() {
             view.poll(&self.repo_path);
         }
     }
 
+    /// Keys of the Undo view. `true`: quit ghh.
     pub(crate) fn handle_undo_list(&mut self, key: KeyEvent) -> bool {
         if self.handle_view_key(key) {
             return false;
@@ -1126,6 +1244,8 @@ impl App {
                     self.request_undo_of(&entry.id);
                 }
             }
+            // Forget: not DANGER (nothing in the repository changes), but No
+            // is the default — the way back is given up.
             KeyCode::Char('d') => {
                 if let Some(entry) = selected {
                     let lines = vec![
@@ -1148,6 +1268,29 @@ impl App {
         false
     }
 
+    /// A rewrite of history ended well: remember where the branch was
+    /// (`before`: its tip just before the rewrite), so `U` can put it
+    /// back. Nothing is recorded on a detached HEAD or when nothing moved.
+    pub(crate) fn record_rewrite(&mut self, before: Option<String>, what: String) {
+        let repo = self.repo_path.clone();
+        let (Some(before), Some(after), Some(branch)) =
+            (before, git::head_commit_hash(&repo), git::current_branch(&repo))
+        else {
+            return;
+        };
+        if before != after {
+            self.undo.record(
+                &repo,
+                UndoAction::Rewrote {
+                    branch,
+                    before,
+                    after,
+                    what,
+                },
+            );
+        }
+    }
+
     /// Confirmed `d`: drop the entry, change nothing in the repository.
     pub(crate) fn forget_undo_entry(&mut self, id: &str) {
         if let Some(entry) = self.undo.remove(&self.repo_path, id) {
@@ -1159,6 +1302,7 @@ impl App {
 
 /// One line of the Undo view.
 pub struct UndoRow {
+    /// The journal entry, as it was when the view was last refreshed.
     pub entry: UndoEntry,
     /// Why it cannot be undone right now; `None` = it can.
     pub blocked: Option<String>,
@@ -1169,13 +1313,16 @@ pub struct UndoRow {
 /// View 0: every journal entry, newest first, each undoable on its own.
 #[derive(Default)]
 pub struct UndoViewState {
+    /// Newest first: the reverse of the journal.
     pub rows: Vec<UndoRow>,
     pub list_state: ratatui::widgets::ListState,
     /// Changes pane: the files the selected entry is about.
     pub changes: Vec<String>,
     /// Id of the entry `changes` belongs to.
     pub changes_for: Option<String>,
+    /// First line of `changes` shown.
     pub changes_scroll: usize,
+    /// The Changes pane has the focus (Tab): the movement keys scroll it.
     pub changes_focused: bool,
     /// `v` hides the pane; shown by default.
     pub hide_changes: bool,
@@ -1184,6 +1331,7 @@ pub struct UndoViewState {
 }
 
 impl UndoViewState {
+    /// Scroll the Changes pane by `delta` lines, stopping at both ends.
     pub fn scroll_changes(&mut self, delta: isize) {
         let max = self.changes.len().saturating_sub(1);
         self.changes_scroll = self.changes_scroll.saturating_add_signed(delta).min(max);
@@ -1233,10 +1381,12 @@ impl UndoViewState {
         self.changes_rx = Some((id, rx));
     }
 
+    /// The row under the cursor; `None` when the journal is empty.
     pub fn selected(&self) -> Option<&UndoRow> {
         self.rows.get(self.list_state.selected()?)
     }
 
+    /// Move the cursor by `delta` rows, stopping at the first and the last.
     pub fn select_by(&mut self, delta: isize) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
@@ -1257,6 +1407,316 @@ mod tests {
     }
 
     /// Every action: do it, undo it, the repository is as before.
+    /// A rewrite of history (an edit of a commit, a squash) is taken back:
+    /// the branch is at the commit it was at, log and files as before.
+    /// With a commit made on top since, the undo is blocked.
+    #[test]
+    fn rewrites_are_undone_and_blocked_when_the_branch_moved_on() {
+        use crate::git::refs::testing::commit;
+        let dir = repo("undo-rewrite");
+        commit(&dir, "one.txt", "work one");
+        commit(&dir, "two.txt", "work two");
+        let mut app = App::new(dir.clone(), true);
+        app.initial_history_loader_rx = None;
+        let head = || git::head_commit_hash(&dir).unwrap();
+        let log = || {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["log", "--format=%H %s", "-5"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let (before, log_before) = (head(), log());
+
+        // An edit of the commit under the tip.
+        let target = git::ref_hash(&dir, "HEAD~1").unwrap();
+        git::modify_commit(&dir, &target, Some("work one, reworded"), None, None, None).unwrap();
+        app.record_rewrite(Some(before.clone()), "Edited commit abc1234".into());
+        assert_ne!(head(), before);
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(entry.action.title(), "Edited commit abc1234 on main");
+        assert_eq!(entry.action.blocked(&dir), None);
+        entry.action.apply(&dir).unwrap();
+        assert_eq!((head(), log()), (before.clone(), log_before.clone()));
+
+        // A squash of the two commits.
+        git::squash_commits(&dir, &target, std::slice::from_ref(&before), "both").unwrap();
+        app.record_rewrite(Some(before.clone()), "Squashed 2 commits".into());
+        let entry = app.undo.last().unwrap().clone();
+        assert!(matches!(&entry.action, UndoAction::Rewrote { before: b, .. } if *b == before));
+        assert!(dir.join("two.txt").exists());
+        // Uncommitted work survives the undo (`reset --keep`).
+        std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+        entry.action.apply(&dir).unwrap();
+        assert_eq!((head(), log()), (before.clone(), log_before));
+        assert!(dir.join("notes.txt").exists());
+
+        // The branch moved on after a rewrite: not undone over it.
+        git::modify_commit(&dir, &before, Some("work two, reworded"), None, None, None).unwrap();
+        app.record_rewrite(Some(before.clone()), "Edited commit def5678".into());
+        let entry = app.undo.last().unwrap().clone();
+        std::fs::remove_file(dir.join("notes.txt")).unwrap();
+        commit(&dir, "three.txt", "made on top");
+        let blocked = entry.action.blocked(&dir).unwrap();
+        assert!(blocked.contains("has moved since the rewrite"), "{blocked}");
+        // Nothing moved, nothing recorded.
+        let entries = app.undo.entries().len();
+        app.record_rewrite(Some(head()), "Edited nothing".into());
+        assert_eq!(app.undo.entries().len(), entries);
+        cleanup(&dir);
+    }
+
+    /// A move of a commit, done with the keys, is recorded when the
+    /// rebase has ended, and `U` puts the old order back.
+    #[test]
+    fn a_moved_commit_is_put_back() {
+        use crate::git::refs::testing::commit;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = repo("undo-move");
+        for n in 1..=3 {
+            commit(&dir, &format!("file{n}.txt"), &format!("work {n}"));
+        }
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        let subjects = || {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["log", "--format=%s", "-3"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let before = git::head_commit_hash(&dir).unwrap();
+        let press = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        // The newest commit one row down, confirmed.
+        let top = app.commits.iter().position(|c| c.message == "work 3").unwrap();
+        app.select_commit_idx(top);
+        press(&mut app, KeyCode::Char('E'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(subjects(), "work 2\nwork 3\nwork 1\n", "{:?}", app.status_message);
+        assert!(app.status_message.as_deref().is_some_and(|said| said.ends_with("U: undo")));
+        let entry = app.undo.last().unwrap().clone();
+        assert!(entry.action.title().starts_with("Moved "), "{}", entry.action.title());
+        assert!(entry.action.title().ends_with("1 position down on main"), "{}", entry.action.title());
+        // U: asked, then the order as it was.
+        app.request_undo();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(git::head_commit_hash(&dir).unwrap(), before, "{:?}", app.status_message);
+        assert_eq!(subjects(), "work 3\nwork 2\nwork 1\n");
+        cleanup(&dir);
+    }
+
+    /// A move that stops on a conflict: nothing is recorded while the
+    /// rebase is open; aborted, nothing is recorded at all; continued to
+    /// its end, the move is recorded with the tip from before it started,
+    /// and `U` puts that history back.
+    #[test]
+    fn a_move_through_a_conflict_is_recorded_when_it_ends() {
+        use crate::app::models::{ConfirmAction, Mode};
+        use crate::git::refs::testing::commit;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = repo("undo-move-conflict");
+        // Two commits that write the same file: swapping them conflicts.
+        commit(&dir, "x.txt", "alpha");
+        commit(&dir, "x.txt", "beta");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let press = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let head = || git::head_commit_hash(&dir).unwrap();
+        let in_conflict = |app: &App| {
+            matches!(app.mode(), Mode::Confirm(ConfirmAction::MoveConflict { .. }, _))
+        };
+        let start_move = |app: &mut App| {
+            let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+            app.replace_commits(commits);
+            let top = app.commits.iter().position(|c| c.message == "beta").unwrap();
+            app.select_commit_idx(top);
+            press(app, KeyCode::Char('E'));
+            press(app, KeyCode::Down);
+            press(app, KeyCode::Enter);
+            press(app, KeyCode::Char('y'));
+        };
+        let before = head();
+        let recorded = app.undo.entries().len();
+
+        // Stopped: open, not recorded.
+        start_move(&mut app);
+        assert!(in_conflict(&app), "{:?} {:?}", app.mode(), app.status_message);
+        assert!(git::operation_in_progress(&dir).is_some());
+        assert_eq!(app.undo.entries().len(), recorded);
+        assert!(app.move_before.is_some());
+        // Aborted: the history as it was, and nothing to undo.
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(head(), before);
+        assert_eq!(app.undo.entries().len(), recorded);
+        assert!(app.move_before.is_none());
+        assert!(git::operation_in_progress(&dir).is_none());
+
+        // Again, and this time resolved and continued, as often as it stops.
+        start_move(&mut app);
+        assert!(in_conflict(&app));
+        for round in 0..4 {
+            if !in_conflict(&app) {
+                break;
+            }
+            std::fs::write(dir.join("x.txt"), format!("resolved {round}\n")).unwrap();
+            run(&dir, &["add", "x.txt"]);
+            press(&mut app, KeyCode::Char('y'));
+        }
+        assert!(!in_conflict(&app), "{:?}", app.status_message);
+        assert!(git::operation_in_progress(&dir).is_none());
+        assert_ne!(head(), before);
+        assert_eq!(app.undo.entries().len(), recorded + 1, "recorded once, when it ended");
+        let entry = app.undo.last().unwrap().clone();
+        assert!(
+            matches!(&entry.action, UndoAction::Rewrote { before: b, after, .. } if *b == before && *after == head()),
+            "{:?}",
+            entry.action
+        );
+        assert!(entry.action.title().starts_with("Moved "), "{}", entry.action.title());
+        assert!(app.move_before.is_none());
+        // U: the history from before the move.
+        app.request_undo();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(head(), before, "{:?}", app.status_message);
+        cleanup(&dir);
+    }
+
+    /// The app's own squash and edit of a commit each leave an entry, and
+    /// `U` takes each back: the places that rewrite are the places that record.
+    #[test]
+    fn squash_and_edit_from_the_app_are_recorded_and_undone() {
+        use crate::git::refs::testing::commit;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = repo("undo-app-rewrites");
+        commit(&dir, "one.txt", "work one");
+        commit(&dir, "two.txt", "work two");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let head = || git::head_commit_hash(&dir).unwrap();
+        let reload = |app: &mut App| {
+            let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+            app.replace_commits(commits);
+        };
+        let undo_newest = |app: &mut App| {
+            app.request_undo();
+            app.process_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        };
+        let before = head();
+
+        // Edit of the commit under the tip.
+        reload(&mut app);
+        let at = app.commits.iter().position(|c| c.message == "work one").unwrap();
+        let edited = app.commits[at].hash.clone();
+        app.select_commit_idx(at);
+        app.enter_edit();
+        app.edit.as_mut().unwrap().message = "work one, reworded".into();
+        app.execute_save_edit();
+        assert_ne!(head(), before, "{:?}", app.status_message);
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(entry.action.title(), format!("Edited commit {} on main", &edited[..7]));
+        undo_newest(&mut app);
+        assert_eq!(head(), before, "{:?}", app.status_message);
+
+        // Squash of the two commits.
+        app.execute_squash_with_message(edited.clone(), vec![before.clone()], "both".into());
+        assert_ne!(head(), before, "{:?}", app.status_message);
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(entry.action.title(), "Squashed 2 commits on main");
+        assert!(matches!(&entry.action, UndoAction::Rewrote { before: b, .. } if *b == before));
+        undo_newest(&mut app);
+        assert_eq!(head(), before, "{:?}", app.status_message);
+        assert!(dir.join("one.txt").exists() && dir.join("two.txt").exists());
+        cleanup(&dir);
+    }
+
+    /// The edges of a rewrite's undo: a pushed rewrite says in its
+    /// question that the remote keeps it; on another branch, during an
+    /// operation, or with the old commit gone, it is blocked; a rewrite
+    /// on a detached HEAD is not recorded.
+    #[test]
+    fn a_rewrites_undo_says_what_it_cannot_do() {
+        use crate::app::models::{ConfirmAction, Mode};
+        let dir = repo("undo-rewrite-edges");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        let head = || git::head_commit_hash(&dir).unwrap();
+        // main is pushed: reword its tip and push the rewritten history.
+        let before = head();
+        git::modify_commit(&dir, &before, Some("main, reworded"), None, None, None).unwrap();
+        app.record_rewrite(Some(before.clone()), "Edited commit abc1234".into());
+        run(&dir, &["push", "-q", "--force", "origin", "main"]);
+        run(&dir, &["fetch", "-q", "origin"]);
+        app.request_undo();
+        let Mode::Confirm(action @ ConfirmAction::RefOp { .. }, _) = app.mode().clone() else {
+            panic!("no question: {:?}", app.status_message);
+        };
+        let text = action.prompt_lines().join("\n");
+        assert!(text.contains("origin/main has the rewritten history and keeps it"), "{text}");
+        app.nav.pop();
+
+        let entry = app.undo.last().unwrap().clone();
+        // Another branch checked out.
+        run(&dir, &["checkout", "-q", "topic"]);
+        assert!(entry.action.blocked(&dir).unwrap().contains("no longer on main"));
+        run(&dir, &["checkout", "-q", "main"]);
+        assert_eq!(entry.action.blocked(&dir), None);
+        // The old commit is not in the repository.
+        let gone = UndoAction::Rewrote {
+            branch: "main".into(),
+            before: "0123456789abcdef0123456789abcdef01234567".into(),
+            after: head(),
+            what: "Edited commit abc1234".into(),
+        };
+        assert!(gone.blocked(&dir).unwrap().contains("no longer in the repository"));
+
+        // Detached HEAD: there is no branch to put back.
+        let entries = app.undo.entries().len();
+        run(&dir, &["checkout", "-q", "--detach"]);
+        let detached = head();
+        git::modify_commit(&dir, &detached, Some("on no branch"), None, None, None).unwrap();
+        app.record_rewrite(Some(detached), "Edited commit abc1234".into());
+        assert_eq!(app.undo.entries().len(), entries);
+        cleanup(&dir);
+    }
+
+    /// A dropped stash comes back with its changes; once it is in the
+    /// list again the entry says so.
+    #[test]
+    fn a_dropped_stash_is_put_back() {
+        let dir = repo("undo-stash");
+        std::fs::write(dir.join("a.txt"), "stashed work\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-m", "half an idea"]);
+        let stashes = git::list_stashes(&dir).unwrap();
+        let entry = stashes[0].clone();
+        let mut app = App::new(dir.clone(), true);
+        app.initial_history_loader_rx = None;
+        app.execute_stash_drop(entry.clone());
+        assert!(git::list_stashes(&dir).unwrap().is_empty());
+        let undo = app.undo.last().unwrap().clone();
+        assert!(matches!(&undo.action, UndoAction::StashDropped { hash, .. } if *hash == entry.hash));
+        assert!(undo.action.title().starts_with("Dropped stash"), "{}", undo.action.title());
+        assert_eq!(undo.action.blocked(&dir), None);
+        undo.action.apply(&dir).unwrap();
+        let back = git::list_stashes(&dir).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].hash, entry.hash, "the same stash, changes and all");
+        assert!(back[0].message.contains("half an idea"), "{}", back[0].message);
+        let blocked = undo.action.blocked(&dir).unwrap();
+        assert!(blocked.contains("in the stash list again"), "{blocked}");
+        cleanup(&dir);
+    }
+
     #[test]
     fn each_action_is_reversed() {
         let dir = repo("undo-each");
@@ -1980,5 +2440,927 @@ mod tests {
         assert_eq!((session.len(), hidden(&dir)), (0, 0));
         run(&dir, &["status"]);
         cleanup(&dir);
+    }
+
+    /// The app on a repository the test prepared, the commit list on screen.
+    fn open(dir: &Path) -> App {
+        let mut app = App::new(dir.to_path_buf(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app
+    }
+
+    fn status(app: &App) -> &str {
+        app.status_message.as_deref().unwrap_or("")
+    }
+
+    /// The open question: its text, whether it is DANGER, whether Yes is
+    /// selected.
+    fn question(app: &App) -> (String, bool, bool) {
+        match app.mode() {
+            Mode::Confirm(action @ ConfirmAction::RefOp { danger, .. }, yes) => {
+                (action.prompt_lines().join("\n"), *danger, *yes)
+            }
+            other => panic!("no question: {other:?} {:?}", app.status_message),
+        }
+    }
+
+    /// A hash of a commit that is in no repository.
+    fn gone() -> String {
+        "deadbeef".repeat(5)
+    }
+
+    /// An entry that needs no commit: a branch rename.
+    fn renamed(old: &str, new: &str) -> UndoAction {
+        UndoAction::BranchRenamed {
+            old: old.into(),
+            new: new.into(),
+        }
+    }
+
+    /// Every kind of entry: the line of the list, what the question says
+    /// the undo does, whether it reaches the remote, and what the Changes
+    /// pane reads for it.
+    #[test]
+    fn every_kind_of_entry_names_what_was_done_and_what_undo_does() {
+        use git::ChangesOf::{Between, Commit, Stash};
+        let (h, g) = ("7c1d2aa0".repeat(5), "9f8e7d6c".repeat(5));
+        let switched = |from: &str, stash: Option<&str>, snapshot: Option<&str>| UndoAction::Switched {
+            from: from.into(),
+            from_detached: from.len() == 40,
+            to: "topic".into(),
+            stash: stash.map(String::from),
+            snapshot: snapshot.map(String::from),
+        };
+        let on_remote = |full_ref: &str| UndoAction::RemoteDeleted {
+            remote: "origin".into(),
+            full_ref: full_ref.into(),
+            object: h.clone(),
+        };
+        let pulled = |commits| UndoAction::Pulled {
+            branch: "main".into(),
+            before: h.clone(),
+            after: g.clone(),
+            commits,
+        };
+        let reset = |commits| UndoAction::ResetSoft {
+            branch: "main".into(),
+            before: h.clone(),
+            after: g.clone(),
+            commits,
+        };
+        let between = || Some(Between(h.clone(), g.clone()));
+        let commit = || Some(Commit(h.clone()));
+        // (entry, title, effect, reaches the remote, changes)
+        let table: Vec<(UndoAction, &str, &str, bool, Option<git::ChangesOf>)> = vec![
+            (
+                UndoAction::BranchDeleted { name: "topic".into(), hash: h.clone(), upstream: None },
+                "Deleted branch topic",
+                "Recreates topic at 7c1d2aa.",
+                false,
+                commit(),
+            ),
+            (
+                UndoAction::BranchCreated { name: "x".into(), hash: h.clone() },
+                "Created branch x",
+                "Deletes x again.",
+                false,
+                commit(),
+            ),
+            (renamed("a", "b"), "Renamed a to b", "Renames it back to a.", false, None),
+            (
+                switched("main", None, None),
+                "Switched to topic",
+                "Switches back to main.",
+                false,
+                Some(Between("main".into(), "topic".into())),
+            ),
+            (
+                switched("main", Some(&g), None),
+                "Switched to topic",
+                "Switches back to main, applies the stash.",
+                false,
+                Some(Stash(g.clone())),
+            ),
+            (
+                switched(&h, None, Some(&g)),
+                "Switched to topic",
+                "Switches back to 7c1d2aa, restores the changes.",
+                false,
+                Some(Stash(g.clone())),
+            ),
+            (
+                UndoAction::UpstreamSet { branch: "x".into(), before: Some("origin/x".into()), after: None },
+                "Changed upstream of x",
+                "Tracks origin/x again.",
+                false,
+                None,
+            ),
+            (
+                UndoAction::UpstreamSet { branch: "x".into(), before: None, after: Some("origin/x".into()) },
+                "Changed upstream of x",
+                "Removes the upstream again.",
+                false,
+                None,
+            ),
+            (
+                UndoAction::TagDeleted { name: "v1".into(), object: h.clone() },
+                "Deleted tag v1",
+                "Recreates tag v1 as it was.",
+                false,
+                commit(),
+            ),
+            (
+                UndoAction::TagCreated { name: "v1".into(), object: h.clone() },
+                "Created tag v1",
+                "Deletes tag v1 again.",
+                false,
+                commit(),
+            ),
+            (
+                UndoAction::TagRenamed { old: "a".into(), new: "b".into() },
+                "Renamed tag a to b",
+                "Renames the tag back to a.",
+                false,
+                None,
+            ),
+            (pulled(1), "Pulled 1 commit into main", "Moves main back to 7c1d2aa.", false, between()),
+            (pulled(3), "Pulled 3 commits into main", "Moves main back to 7c1d2aa.", false, between()),
+            (
+                reset(1),
+                "Reset main to 9f8e7d6 (1 commit)",
+                "Moves main back to 7c1d2aa.",
+                false,
+                // What the commits that left the branch had changed.
+                Some(Between(g.clone(), h.clone())),
+            ),
+            (
+                reset(2),
+                "Reset main to 9f8e7d6 (2 commits)",
+                "Moves main back to 7c1d2aa.",
+                false,
+                Some(Between(g.clone(), h.clone())),
+            ),
+            (
+                UndoAction::Amended { branch: "main".into(), before: h.clone(), after: g.clone() },
+                "Put staged changes into 9f8e7d6 on main",
+                "The commit is 7c1d2aa again; the changes are staged.",
+                false,
+                between(),
+            ),
+            (
+                UndoAction::Rewrote {
+                    branch: "main".into(),
+                    before: h.clone(),
+                    after: g.clone(),
+                    what: "Squashed 3 commits".into(),
+                },
+                "Squashed 3 commits on main",
+                "Moves main back to 7c1d2aa: the history as it was.",
+                false,
+                between(),
+            ),
+            (
+                UndoAction::StashDropped { hash: h.clone(), message: "On main: idea".into() },
+                "Dropped stash 7c1d2aa \"On main: idea\"",
+                "Puts it back into the stash list.",
+                false,
+                Some(Stash(h.clone())),
+            ),
+            (
+                UndoAction::ForcePushed {
+                    remote: "origin".into(),
+                    full_ref: "refs/heads/topic".into(),
+                    before: h.clone(),
+                    after: g.clone(),
+                },
+                "Force-pushed branch topic to origin",
+                "Forces origin back to 7c1d2aa (needs the network).",
+                true,
+                between(),
+            ),
+            (
+                on_remote("refs/heads/feature/x"),
+                "Deleted branch feature/x on origin",
+                "Pushes it back to origin (needs the network).",
+                true,
+                commit(),
+            ),
+            (
+                on_remote("refs/tags/v1"),
+                "Deleted tag v1 on origin",
+                "Pushes it back to origin (needs the network).",
+                true,
+                commit(),
+            ),
+        ];
+        for (action, title, effect, remote, changes) in table {
+            assert_eq!(action.title(), title);
+            assert_eq!(action.effect(), effect, "{title}");
+            assert_eq!(action.is_remote(), remote, "{title}");
+            assert_eq!(action.changes(), changes, "{title}");
+            assert!(!action.steps().is_empty(), "{title}: the undo runs something");
+            // Written to the journal and read back, it is the same entry.
+            let json = serde_json::to_string(&action).unwrap();
+            assert_eq!(serde_json::from_str::<UndoAction>(&json).unwrap(), action, "{title}");
+        }
+    }
+
+    /// The steps of the kinds that came after branches and tags, and
+    /// what each of them does not bring back.
+    #[test]
+    fn steps_of_pulls_resets_rewrites_stashes_and_remote_changes() {
+        let (h, g) = ("7c1d2aa0".repeat(5), "9f8e7d6c".repeat(5));
+        let steps = |action: &UndoAction| -> Vec<String> {
+            let steps = action.steps();
+            steps.into_iter().map(|(does, command)| format!("{does} | {command}")).collect()
+        };
+        let moved = |action: fn(String, String, String) -> UndoAction| action("main".into(), h.clone(), g.clone());
+        let pulled = moved(|branch, before, after| UndoAction::Pulled { branch, before, after, commits: 2 });
+        assert_eq!(
+            steps(&pulled),
+            ["move main back to 7c1d2aa, keeping uncommitted changes | git reset --keep 7c1d2aa"]
+        );
+        assert!(pulled.not_restored().unwrap().contains("F pulls them again"));
+        let reset = moved(|branch, before, after| UndoAction::ResetSoft { branch, before, after, commits: 2 });
+        assert_eq!(
+            steps(&reset),
+            ["move main forward again to 7c1d2aa; files and index stay | git reset --soft 7c1d2aa"]
+        );
+        assert!(reset.not_restored().unwrap().contains("stays in the stash list"));
+        let amended = moved(|branch, before, after| UndoAction::Amended { branch, before, after });
+        assert_eq!(
+            steps(&amended),
+            ["move main to the commit as it was; the changes stay, staged | git reset --soft 7c1d2aa"]
+        );
+        assert_eq!(amended.not_restored(), None);
+        let rewrote = moved(|branch, before, after| UndoAction::Rewrote {
+            branch,
+            before,
+            after,
+            what: "Edited commit abc1234".into(),
+        });
+        assert_eq!(steps(&rewrote), steps(&pulled), "the same move back");
+        assert!(rewrote.not_restored().unwrap().contains("force-push"));
+
+        let dropped = UndoAction::StashDropped { hash: h.clone(), message: "On main: idea".into() };
+        assert_eq!(
+            steps(&dropped),
+            ["put the stash back into the stash list | git stash store -m \"On main: idea\" 7c1d2aa"]
+        );
+        assert!(dropped.not_restored().unwrap().contains("newest stash"));
+
+        let forced = UndoAction::ForcePushed {
+            remote: "origin".into(),
+            full_ref: "refs/heads/topic".into(),
+            before: h.clone(),
+            after: g.clone(),
+        };
+        assert_eq!(
+            steps(&forced),
+            ["force branch topic on origin back, if it is still where the push left it \
+              | git push --force-with-lease=refs/heads/topic:9f8e7d6 origin 7c1d2aa:refs/heads/topic"]
+        );
+        assert!(forced.not_restored().unwrap().contains("the undo is refused"));
+        let deleted = UndoAction::RemoteDeleted {
+            remote: "origin".into(),
+            full_ref: "refs/tags/v1".into(),
+            object: h.clone(),
+        };
+        assert_eq!(steps(&deleted), ["push tag v1 back to origin | git push origin 7c1d2aa:refs/tags/v1"]);
+        assert!(deleted.not_restored().unwrap().contains("others did on the remote"));
+
+        // The rest of the branch kinds.
+        let tracked = UndoAction::UpstreamSet {
+            branch: "x".into(),
+            before: Some("origin/x".into()),
+            after: None,
+        };
+        assert_eq!(
+            steps(&tracked),
+            ["make x track origin/x again | git branch --set-upstream-to=origin/x x"]
+        );
+        let untracked = UndoAction::BranchDeleted { name: "x".into(), hash: h.clone(), upstream: None };
+        assert_eq!(steps(&untracked), ["create branch x at 7c1d2aa | git branch x 7c1d2aa"]);
+        assert_eq!(untracked.not_restored(), Some("the branch's own reflog"));
+        let discarded = UndoAction::Switched {
+            from: "main".into(),
+            from_detached: false,
+            to: "topic".into(),
+            stash: None,
+            snapshot: Some(g),
+        };
+        assert!(discarded.not_restored().unwrap().contains("untracked files were never touched"));
+        for nothing_lost in [
+            renamed("a", "b"),
+            UndoAction::BranchCreated { name: "x".into(), hash: h.clone() },
+            UndoAction::TagCreated { name: "v".into(), object: h.clone() },
+            UndoAction::TagDeleted { name: "v".into(), object: h },
+        ] {
+            assert_eq!(nothing_lost.not_restored(), None, "{}", nothing_lost.title());
+        }
+    }
+
+    /// The Details line of an entry describes the commit it concerns,
+    /// looked up in the repository; a commit that is gone is said so.
+    #[test]
+    fn an_entry_describes_the_commit_it_concerns() {
+        let dir = repo("undo-was");
+        let hash = |rev: &str| git::ref_hash(&dir, rev).unwrap();
+        let (main, root) = (hash("refs/heads/main"), hash("refs/tags/v1"));
+        let (at_main, at_root) = (
+            format!("{} \"main two\" (Tester)", &main[..7]),
+            format!("{} \"root\" (Tester)", &root[..7]),
+        );
+        std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-m", "idea"]);
+        let stash = git::list_stashes(&dir).unwrap().remove(0);
+        let was = |action: UndoAction| action.was(&dir);
+        let switched = |from: &str, stash: Option<&str>, snapshot: Option<&str>| UndoAction::Switched {
+            from: from.into(),
+            from_detached: false,
+            to: "topic".into(),
+            stash: stash.map(String::from),
+            snapshot: snapshot.map(String::from),
+        };
+
+        assert_eq!(
+            was(UndoAction::BranchDeleted { name: "x".into(), hash: root.clone(), upstream: None }),
+            format!("Was at {at_root}")
+        );
+        assert_eq!(
+            was(UndoAction::BranchCreated { name: "x".into(), hash: main.clone() }),
+            format!("Created at {at_main}")
+        );
+        assert_eq!(was(switched("main", None, None)), "From main to topic");
+        assert_eq!(
+            was(switched(&root, Some(&stash.hash), None)),
+            format!("From {} to topic; your changes were stashed", &root[..7])
+        );
+        assert_eq!(
+            was(switched("main", None, Some(&stash.hash))),
+            "From main to topic; your changes were discarded (a snapshot was kept)"
+        );
+        assert_eq!(
+            was(UndoAction::UpstreamSet {
+                branch: "done".into(),
+                before: None,
+                after: Some("origin/main".into()),
+            }),
+            "done tracks origin/main now, before: nothing"
+        );
+        // An annotated tag: the commit it points at.
+        let object = git::tag_object(&dir, "v2").unwrap();
+        assert_eq!(
+            was(UndoAction::TagDeleted { name: "v2".into(), object: object.clone() }),
+            format!("Was at {at_main}")
+        );
+        assert_eq!(
+            was(UndoAction::TagCreated { name: "v2".into(), object: object.clone() }),
+            format!("Created at {at_main}")
+        );
+        assert_eq!(
+            was(UndoAction::TagRenamed { old: "a".into(), new: "b".into() }),
+            "Tag a is called b now"
+        );
+        assert_eq!(
+            was(UndoAction::Pulled { branch: "main".into(), before: root.clone(), after: main.clone(), commits: 1 }),
+            format!("main went from {} to {at_main}", &root[..7])
+        );
+        assert_eq!(
+            was(UndoAction::ResetSoft { branch: "main".into(), before: main.clone(), after: root.clone(), commits: 1 }),
+            format!("main went back from {at_main} to {}", &root[..7])
+        );
+        assert_eq!(
+            was(UndoAction::Amended { branch: "main".into(), before: root.clone(), after: main.clone() }),
+            format!("Was {at_root}, is {} now", &main[..7])
+        );
+        assert_eq!(
+            was(UndoAction::Rewrote {
+                branch: "main".into(),
+                before: root.clone(),
+                after: main.clone(),
+                what: "Squashed 2 commits".into(),
+            }),
+            format!("main was at {at_root}, is at {} now", &main[..7])
+        );
+        assert_eq!(
+            was(UndoAction::ForcePushed {
+                remote: "origin".into(),
+                full_ref: "refs/heads/main".into(),
+                before: root.clone(),
+                after: main.clone(),
+            }),
+            format!("origin had {at_root}, has {} now", &main[..7])
+        );
+        assert_eq!(
+            was(UndoAction::RemoteDeleted {
+                remote: "origin".into(),
+                full_ref: "refs/tags/v2".into(),
+                object,
+            }),
+            format!("Was at {at_main} on origin")
+        );
+        let dropped = was(UndoAction::StashDropped { hash: stash.hash.clone(), message: stash.message });
+        assert!(dropped.starts_with(&format!("Was {} \"On main: idea\"", &stash.hash[..7])), "{dropped}");
+        assert_eq!(
+            was(UndoAction::BranchDeleted { name: "x".into(), hash: gone(), upstream: Some("origin/x".into()) }),
+            "Was at deadbee (unreadable), tracking origin/x"
+        );
+        cleanup(&dir);
+    }
+
+    /// The reasons an entry is blocked that no other test asks for: what
+    /// it would act on is gone, was changed again, or its commit is no
+    /// longer in the repository.
+    #[test]
+    fn an_entry_is_blocked_when_what_it_needs_is_gone_or_changed() {
+        let dir = repo("undo-blocked-more");
+        let main = git::ref_hash(&dir, "refs/heads/main").unwrap();
+        let root = git::ref_hash(&dir, "refs/tags/v1").unwrap();
+        let blocked = |action: UndoAction| action.blocked(&dir);
+        let reason = |action: UndoAction| blocked(action).expect("blocked");
+
+        assert_eq!(
+            reason(UndoAction::BranchDeleted { name: "ghost".into(), hash: gone(), upstream: None }),
+            "commit deadbee is no longer in the repository"
+        );
+        assert_eq!(
+            reason(UndoAction::BranchCreated { name: "ghost".into(), hash: main.clone() }),
+            "ghost does not exist any more"
+        );
+        assert_eq!(reason(renamed("old", "ghost")), "ghost does not exist any more");
+        assert_eq!(blocked(renamed("old", "topic")), None);
+
+        let tracks = |branch: &str, after: Option<&str>| UndoAction::UpstreamSet {
+            branch: branch.into(),
+            before: None,
+            after: after.map(String::from),
+        };
+        assert_eq!(reason(tracks("ghost", None)), "ghost does not exist any more");
+        assert_eq!(
+            reason(tracks("topic", Some("origin/main"))),
+            "the upstream of topic was changed since"
+        );
+        assert_eq!(reason(tracks("topic", None)), "the upstream of topic was changed since");
+        assert_eq!(blocked(tracks("topic", Some("origin/topic"))), None);
+        assert_eq!(blocked(tracks("done", None)), None);
+
+        // v1 points at root; an entry that says it was made at main.
+        assert_eq!(
+            reason(UndoAction::TagCreated { name: "v1".into(), object: main.clone() }),
+            "tag v1 was moved since"
+        );
+        let tag_renamed = |old: &str, new: &str| UndoAction::TagRenamed { old: old.into(), new: new.into() };
+        assert_eq!(reason(tag_renamed("v0", "ghost")), "tag ghost does not exist any more");
+        assert_eq!(reason(tag_renamed("v1", "v2")), "a tag named v1 exists again");
+        assert_eq!(blocked(tag_renamed("v0", "v2")), None);
+
+        let on_remote = |object: &str| UndoAction::RemoteDeleted {
+            remote: "origin".into(),
+            full_ref: "refs/heads/x".into(),
+            object: object.into(),
+        };
+        let forced = |before: &str| UndoAction::ForcePushed {
+            remote: "origin".into(),
+            full_ref: "refs/heads/x".into(),
+            before: before.into(),
+            after: main.clone(),
+        };
+        assert_eq!(reason(on_remote(&gone())), "commit deadbee is no longer in this repository");
+        assert_eq!(reason(forced(&gone())), "commit deadbee is no longer in this repository");
+        // Whether the remote has it again is not asked here: no network.
+        assert_eq!(blocked(on_remote(&root)), None);
+        assert_eq!(blocked(forced(&root)), None);
+        assert_eq!(
+            reason(UndoAction::StashDropped { hash: gone(), message: "idea".into() }),
+            "its commit deadbee is no longer in the repository"
+        );
+
+        let switched = |from: &str, to: &str| UndoAction::Switched {
+            from: from.into(),
+            from_detached: false,
+            to: to.into(),
+            stash: None,
+            snapshot: None,
+        };
+        assert_eq!(reason(switched("ghost", "main")), "ghost does not exist any more");
+        assert_eq!(blocked(switched("topic", "main")), None);
+        cleanup(&dir);
+    }
+
+    /// The entries that put the checked-out branch back — a pull, a soft
+    /// reset, a fixup, a rewrite — are blocked on another branch, once
+    /// the branch moved on, when the old commit is gone, and, like a
+    /// switch, while a rebase is open.
+    #[test]
+    fn a_branch_is_not_moved_back_once_it_moved_on() {
+        use crate::git::refs::testing::commit;
+        let dir = repo("undo-moved-on");
+        let root = git::ref_hash(&dir, "refs/tags/v1").unwrap();
+        let tip = || git::ref_hash(&dir, "refs/heads/main").unwrap();
+        // A name for the messages, and the entry made from (before, after).
+        type Kind = (&'static str, fn(String, String) -> UndoAction);
+        let kinds: [Kind; 4] = [
+            ("pull", |before, after| UndoAction::Pulled { branch: "main".into(), before, after, commits: 1 }),
+            ("reset", |before, after| UndoAction::ResetSoft { branch: "main".into(), before, after, commits: 1 }),
+            ("fixup", |before, after| UndoAction::Amended { branch: "main".into(), before, after }),
+            ("rewrite", |before, after| UndoAction::Rewrote {
+                branch: "main".into(),
+                before,
+                after,
+                what: "Edited commit abc1234".into(),
+            }),
+        ];
+        let was = tip();
+        for (word, make) in kinds {
+            assert_eq!(make(root.clone(), was.clone()).blocked(&dir), None, "{word}: as it was left");
+            assert_eq!(
+                make(gone(), was.clone()).blocked(&dir).as_deref(),
+                Some("commit deadbee is no longer in the repository"),
+                "{word}"
+            );
+        }
+        run(&dir, &["checkout", "-q", "done"]);
+        for (word, make) in kinds {
+            assert_eq!(
+                make(root.clone(), was.clone()).blocked(&dir).as_deref(),
+                Some("you are no longer on main"),
+                "{word}"
+            );
+        }
+        run(&dir, &["checkout", "-q", "main"]);
+        commit(&dir, "more.txt", "made on top");
+        for (word, make) in kinds {
+            assert_eq!(
+                make(root.clone(), was.clone()).blocked(&dir),
+                Some(format!("main has moved since the {word}"))
+            );
+        }
+
+        // A rebase stopped on a conflict: nothing is moved under it.
+        run(&dir, &["checkout", "-q", "topic"]);
+        commit(&dir, "b.txt", "topic side");
+        let rebase = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rebase", "main"])
+            .output()
+            .unwrap();
+        assert!(!rebase.status.success(), "conflict expected");
+        for (word, make) in kinds {
+            assert_eq!(
+                make(root.clone(), tip()).blocked(&dir).as_deref(),
+                Some("a rebase is in progress"),
+                "{word}"
+            );
+        }
+        let switched = UndoAction::Switched {
+            from: "main".into(),
+            from_detached: false,
+            to: "topic".into(),
+            stash: None,
+            snapshot: None,
+        };
+        assert_eq!(switched.blocked(&dir).as_deref(), Some("a rebase is in progress"));
+        cleanup(&dir);
+    }
+
+    /// What `apply` does at the edges: the remote branch a deleted branch
+    /// tracked is gone; an upstream is set back to what it was; a switch
+    /// away from a detached HEAD goes back to that commit; a stash or a
+    /// snapshot that cannot be put back is said, the switch still made.
+    #[test]
+    fn apply_says_what_it_could_not_bring_back() {
+        let dir = repo("undo-apply-edges");
+        let root = git::ref_hash(&dir, "refs/tags/v1").unwrap();
+        let on = || git::current_branch(&dir);
+
+        let deleted = UndoAction::BranchDeleted {
+            name: "back".into(),
+            hash: root.clone(),
+            upstream: Some("origin/no-such".into()),
+        };
+        assert_eq!(
+            deleted.apply(&dir).unwrap(),
+            format!("Recreated back at {}; origin/no-such is gone, no upstream set.", &root[..7])
+        );
+        assert_eq!(git::ref_hash(&dir, "refs/heads/back"), Some(root.clone()));
+        assert_eq!(git::upstream_of(&dir, "back"), None);
+
+        git::set_upstream(&dir, "topic", Some("origin/main")).unwrap();
+        let tracked = UndoAction::UpstreamSet {
+            branch: "topic".into(),
+            before: Some("origin/topic".into()),
+            after: Some("origin/main".into()),
+        };
+        assert_eq!(tracked.blocked(&dir), None);
+        assert_eq!(tracked.apply(&dir).unwrap(), "topic tracks origin/topic again.");
+        assert_eq!(git::upstream_of(&dir, "topic").as_deref(), Some("origin/topic"));
+
+        // Detached at v1, then to topic: back is the commit, on no branch.
+        git::switch_detached(&dir, "refs/tags/v1", false).unwrap();
+        git::switch_branch(&dir, "topic", false).unwrap();
+        let from_detached = UndoAction::Switched {
+            from: root.clone(),
+            from_detached: true,
+            to: "topic".into(),
+            stash: None,
+            snapshot: None,
+        };
+        assert_eq!(from_detached.blocked(&dir), None);
+        assert_eq!(from_detached.apply(&dir).unwrap(), format!("Back on {}.", &root[..7]));
+        assert_eq!((on(), git::head_commit_hash(&dir)), (None, Some(root.clone())));
+
+        // The stash made for a switch was dropped by hand meanwhile.
+        git::switch_branch(&dir, "topic", false).unwrap();
+        let stash_gone = UndoAction::Switched {
+            from: "main".into(),
+            from_detached: false,
+            to: "topic".into(),
+            stash: Some(gone()),
+            snapshot: None,
+        };
+        let said = stash_gone.apply(&dir).unwrap();
+        assert!(said.starts_with("Back on main; your changes were not restored:"), "{said}");
+        assert!(said.contains("no longer in the stash list"), "{said}");
+        assert_eq!(on().as_deref(), Some("main"));
+        git::switch_branch(&dir, "topic", false).unwrap();
+        let snapshot_gone = UndoAction::Switched {
+            from: "main".into(),
+            from_detached: false,
+            to: "topic".into(),
+            stash: None,
+            snapshot: Some(gone()),
+        };
+        let said = snapshot_gone.apply(&dir).unwrap();
+        assert!(said.starts_with("Back on main; changes not restored ("), "{said}");
+        assert!(said.ends_with("git stash apply deadbee"), "the way to try by hand: {said}");
+        assert_eq!(on().as_deref(), Some("main"));
+        cleanup(&dir);
+    }
+
+    /// Between the question and its Yes the repository is read again: an
+    /// entry another ghh took meanwhile is not undone twice, one that got
+    /// blocked is refused and kept, and an undo git refuses changes
+    /// nothing and keeps its entry.
+    #[test]
+    fn a_confirmed_undo_is_checked_again_before_it_runs() {
+        use crate::git::refs::testing::commit;
+        let dir = repo("undo-recheck");
+        let mut app = open(&dir);
+        let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
+
+        // Undone from another ghh on the same repository while asked.
+        git::rename_branch(&dir, "done", "finished").unwrap();
+        app.undo.record(&dir, renamed("done", "finished"));
+        press(&mut app, KeyCode::Char('U'));
+        let (text, danger, yes) = question(&app);
+        assert!(!danger && yes, "a local undo: plain, Yes preselected");
+        assert!(text.contains("Undo \"Renamed done to finished\"?") && text.contains("(just now)"), "{text}");
+        let id = app.undo.last().unwrap().id.clone();
+        let mut other = UndoJournal::load(&dir, true, None);
+        assert!(other.remove(&dir, &id).is_some());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            status(&app),
+            "Not undone: that change was undone or forgotten elsewhere meanwhile."
+        );
+        assert!(branch("finished").is_some() && branch("done").is_none(), "nothing renamed");
+        assert_eq!(app.undo.len(), 0);
+
+        // The old name is taken while the question is open.
+        app.undo.record(&dir, renamed("done", "finished"));
+        press(&mut app, KeyCode::Char('U'));
+        git::create_branch(&dir, "done", "main").unwrap();
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(status(&app), "Cannot undo: a branch named done exists again.");
+        assert!(branch("finished").is_some());
+        assert_eq!(app.undo.len(), 1, "the entry stays");
+        // And asked again it does not get as far as the question.
+        press(&mut app, KeyCode::Char('U'));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert_eq!(
+            status(&app),
+            "Cannot undo \"Renamed done to finished\": a branch named done exists again."
+        );
+        let id = app.undo.last().unwrap().id.clone();
+        app.undo.remove(&dir, &id);
+
+        // git refuses: the move back would overwrite an uncommitted change.
+        let before = git::head_commit_hash(&dir).unwrap();
+        commit(&dir, "b.txt", "rewritten");
+        let after = git::head_commit_hash(&dir).unwrap();
+        app.undo.record(
+            &dir,
+            UndoAction::Rewrote {
+                branch: "main".into(),
+                before,
+                after: after.clone(),
+                what: "Edited commit abc1234".into(),
+            },
+        );
+        std::fs::write(dir.join("b.txt"), "not committed\n").unwrap();
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert!(status(&app).starts_with("Undo failed, nothing changed:"), "{}", status(&app));
+        assert_eq!(git::head_commit_hash(&dir), Some(after));
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "not committed\n");
+        assert_eq!(app.undo.len(), 1, "the entry stays");
+
+        // No on the question: nothing happens, the entry stays.
+        std::fs::write(dir.join("b.txt"), "rewritten\n").unwrap();
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert_eq!(app.undo.len(), 1);
+        cleanup(&dir);
+    }
+
+    /// The commit an entry needs is held by a hidden ref for as long as
+    /// the entry is in the journal: a dropped stash, a snapshot of
+    /// discarded changes, the commit a detached HEAD was on, what a
+    /// rewrite left behind. An entry that needs no commit has none.
+    #[test]
+    fn the_commit_an_entry_needs_is_kept_until_the_entry_goes() {
+        let dir = repo("undo-keep-alive");
+        let root = git::ref_hash(&dir, "refs/tags/v1").unwrap();
+        std::fs::write(dir.join("a.txt"), "set aside\n").unwrap();
+        let snapshot = git::snapshot_changes(&dir).unwrap().unwrap();
+        let kept = |id: &str| git::ref_hash(&dir, &format!("refs/ghh/undo/{id}"));
+        let switched = |from: &str, snapshot: Option<&str>| UndoAction::Switched {
+            from: from.into(),
+            from_detached: from.len() == 40,
+            to: "topic".into(),
+            stash: None,
+            snapshot: snapshot.map(String::from),
+        };
+        let cases: Vec<(UndoAction, Option<&str>)> = vec![
+            (UndoAction::StashDropped { hash: snapshot.clone(), message: "idea".into() }, Some(&snapshot)),
+            (switched("main", Some(&snapshot)), Some(&snapshot)),
+            (switched(&root, None), Some(&root)),
+            (switched("main", None), None),
+            (
+                UndoAction::Rewrote {
+                    branch: "main".into(),
+                    before: root.clone(),
+                    after: snapshot.clone(),
+                    what: "Squashed 2 commits".into(),
+                },
+                Some(&root),
+            ),
+            (UndoAction::Amended { branch: "main".into(), before: root.clone(), after: snapshot.clone() }, Some(&root)),
+            (UndoAction::TagDeleted { name: "v1".into(), object: root.clone() }, Some(&root)),
+            (
+                UndoAction::RemoteDeleted {
+                    remote: "origin".into(),
+                    full_ref: "refs/heads/x".into(),
+                    object: root.clone(),
+                },
+                Some(&root),
+            ),
+            (UndoAction::BranchCreated { name: "x".into(), hash: root.clone() }, None),
+            (UndoAction::TagCreated { name: "x".into(), object: root.clone() }, None),
+            (renamed("a", "b"), None),
+        ];
+        let mut journal = UndoJournal::load(&dir, false, None);
+        for (action, needs) in cases {
+            let title = action.title();
+            journal.record(&dir, action);
+            let id = journal.last().unwrap().id.clone();
+            assert_eq!(kept(&id).as_deref(), needs, "{title}");
+            assert_eq!(journal.get(&id).map(|entry| entry.action.title()), Some(title.clone()));
+            assert!(journal.remove(&dir, &id).is_some());
+            assert_eq!(kept(&id), None, "{title}: gone with its entry");
+            assert!(journal.get(&id).is_none());
+        }
+        assert_eq!(journal.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// The keys of the list: `u` opens it from the commit list, the
+    /// cursor stops at both ends, Tab gives the moving keys to the
+    /// Changes pane where there is one, Esc first goes back to the list,
+    /// `v` hides the pane and is remembered.
+    #[test]
+    fn the_undo_list_moves_and_hands_its_keys_to_the_changes() {
+        use ratatui::layout::Rect;
+        let screen = |width| {
+            crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, width, 40))))
+        };
+        screen(160);
+        let dir = repo("undo-keys");
+        let mut app = open(&dir);
+        // Nothing recorded: the view opens empty and its keys do nothing.
+        press(&mut app, KeyCode::Char('u'));
+        assert!(matches!(app.mode(), Mode::UndoList));
+        assert!(app.undo_view.as_ref().unwrap().rows.is_empty());
+        for code in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('j'), KeyCode::Char('G')] {
+            press(&mut app, code);
+            assert!(matches!(app.mode(), Mode::UndoList), "{code:?} asks nothing");
+        }
+        assert_eq!(app.undo_view.as_ref().unwrap().list_state.selected(), None);
+        press(&mut app, KeyCode::Backspace);
+        assert!(matches!(app.mode(), Mode::Normal) && app.undo_view.is_none());
+
+        for n in 1..=3 {
+            app.undo.record(&dir, renamed(&format!("old-{n}"), &format!("new-{n}")));
+        }
+        press(&mut app, KeyCode::Char('u'));
+        let view = |app: &App| {
+            let view = app.undo_view.as_ref().unwrap();
+            (view.list_state.selected().unwrap(), view.changes_focused, view.changes_scroll)
+        };
+        let titles: Vec<String> = (app.undo_view.as_ref().unwrap().rows.iter())
+            .map(|row| row.entry.action.title())
+            .collect();
+        assert_eq!(titles[0], "Renamed old-3 to new-3", "newest first");
+        // Entries whose branch is gone are listed, and say why not.
+        assert!(app.undo_view.as_ref().unwrap().rows.iter().all(|row| row.blocked.is_some()));
+
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(view(&app).0, 0, "stops at the first line");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(view(&app).0, 2, "stops at the last line");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(view(&app).0, 1);
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(view(&app).0, 2);
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(view(&app).0, 0);
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Home);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(view(&app), (1, false, 0));
+
+        // The Changes pane takes the same keys while it has the focus.
+        app.undo_view.as_mut().unwrap().changes = (0..50).map(|n| format!("line {n}")).collect();
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(view(&app), (1, true, 2), "the list stays where it was");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(view(&app).2, 49, "stops at the last line");
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(view(&app).2, 0);
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::UndoList), "Esc: back to the list first");
+        assert_eq!(view(&app), (1, false, 0));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        assert!(!view(&app).1, "Tab again: the list");
+
+        // v hides the pane: nothing to focus; remembered for the next time.
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('v'));
+        assert!(app.undo_view.as_ref().unwrap().hide_changes && !view(&app).1);
+        assert!(!app.side_panes.undo);
+        press(&mut app, KeyCode::Tab);
+        assert!(!view(&app).1, "no pane, no focus");
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Normal));
+        press(&mut app, KeyCode::Char('0'));
+        assert!(app.undo_view.as_ref().unwrap().hide_changes, "still hidden");
+        press(&mut app, KeyCode::Char('v'));
+        assert!(app.side_panes.undo && !app.undo_view.as_ref().unwrap().hide_changes);
+        // A narrow terminal has no room for the pane either.
+        screen(90);
+        press(&mut app, KeyCode::Tab);
+        assert!(!view(&app).1);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(status(&app), "Checked every entry again.");
+        assert!(press_quits(&mut app), "q quits");
+        cleanup(&dir);
+    }
+
+    /// Press `q`; whether the app asks to quit.
+    fn press_quits(app: &mut App) -> bool {
+        app.process_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn age_is_said_in_the_largest_whole_unit() {
+        for (seconds, said) in [
+            (0, "just now"),
+            (59, "just now"),
+            (60, "1 min ago"),
+            (3599, "59 min ago"),
+            (3600, "1 h ago"),
+            (86_399, "23 h ago"),
+            (86_400, "1 d ago"),
+            (10 * 86_400 + 5, "10 d ago"),
+        ] {
+            assert_eq!(age_text(seconds), said, "{seconds} s");
+        }
+        let entry = UndoEntry {
+            id: "1".into(),
+            at: now() - 7200,
+            action: renamed("a", "b"),
+        };
+        assert_eq!(entry.age(), "2 h ago");
+        assert_eq!(entry.when().len(), "2026-11-26 22:58".len());
     }
 }

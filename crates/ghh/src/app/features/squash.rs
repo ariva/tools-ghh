@@ -13,13 +13,19 @@ use std::collections::HashSet;
 
 /// Squash-specific state: wraps the generic editor and carries squash metadata.
 pub struct SquashMessageState {
+    /// The editor showing the combined message, `#` separator lines included.
     pub editor: MultilineEditor,
+    /// The commit that is kept and takes the others in.
     pub base_hash: String,
+    /// The commits squashed into the base, in list order (newest first).
     pub squash_hashes: Vec<String>,
+    /// The message as first proposed, `#` lines stripped: what "changed"
+    /// is measured against.
     pub original_message: String,
 }
 
 impl SquashMessageState {
+    /// `initial_lines` is the proposed text, with `#` separator lines.
     pub fn new(base_hash: String, squash_hashes: Vec<String>, initial_lines: Vec<String>) -> Self {
         let original_message = initial_lines
             .iter()
@@ -56,6 +62,8 @@ impl SquashMessageState {
 // ── App impl: squash mode ─────────────────────────────────────────────────────
 
 impl App {
+    /// `C`: open the squash picker with the selected commit as the base
+    /// (the one that is kept). Only on a commit row.
     pub(crate) fn enter_squash(&mut self) {
         let base_idx = match self.list_state.selected().and_then(|i| self.visible.get(i)) {
             Some(VisibleRow::Commit { idx, .. }) => *idx,
@@ -72,6 +80,7 @@ impl App {
         ));
     }
 
+    /// Status line of the picker: the base and how many commits are marked.
     fn squash_status(&self, base_idx: usize, selected: usize) -> String {
         format!(
             "Base: {}  │  {} commit{} selected for squash",
@@ -81,10 +90,12 @@ impl App {
         )
     }
 
+    /// Keys of the squash picker. True = quit ghh (q, Ctrl+C).
     pub(crate) fn handle_squash(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
+            // Leave the picker: the cursor goes back to the base commit.
             KeyCode::Esc => {
                 let base_idx = self.squash.as_ref().map(|sq| sq.base_idx);
                 self.squash = None;
@@ -166,6 +177,7 @@ impl App {
         let base_idx = sq.base_idx;
         let base_hash = self.commits[base_idx].hash.clone();
         let mut squash_idxs: Vec<usize> = sq.squash_set.iter().copied().collect();
+        // A set has no order: sort, so the messages come in list order.
         squash_idxs.sort_unstable();
         let squash_hashes: Vec<String> = squash_idxs
             .iter()
@@ -198,9 +210,13 @@ impl App {
         lines
     }
 
+    // ── App impl: squash message editor ────────────────
+
+    /// Keys of the combined-message editor. True = quit ghh (Ctrl+C).
     pub(crate) fn handle_squash_message(&mut self, key: KeyEvent) -> bool {
         // History of messages: Alt+p / Alt+n, and the arrows at the ends
         // of an empty message.
+        // Collected before the editor is borrowed below.
         let existing = self.existing_inputs(crate::app::editor::history::InputKind::Message);
         let Some(state) = self.squash_msg.as_mut() else {
             self.nav.reset(Mode::Normal);
@@ -230,6 +246,8 @@ impl App {
         false
     }
 
+    /// Was the proposed message changed (comment lines aside)? Decides
+    /// whether Esc asks before it discards.
     pub(crate) fn squash_message_has_changes(&self) -> bool {
         self.squash_msg
             .as_ref()
@@ -237,6 +255,8 @@ impl App {
             .unwrap_or(false)
     }
 
+    /// Close the message editor and return to the picker, marks kept, with
+    /// the cursor on the base.
     pub(crate) fn discard_squash_message_editor(&mut self) {
         self.squash_msg = None;
         self.nav.pop();
@@ -246,6 +266,7 @@ impl App {
         }
     }
 
+    /// Paste into the message editor; a paste switches it to insert mode.
     pub(crate) fn paste_squash_message_editor(&mut self, text: &str) {
         if let Some(state) = self.squash_msg.as_mut() {
             state.editor.insert_mode = true;
@@ -253,6 +274,9 @@ impl App {
         }
     }
 
+    /// Save in the message editor: an empty message is refused; otherwise
+    /// the editor closes and the squash is confirmed (Yes preselected), or
+    /// runs at once when `App::yes` is set.
     pub(crate) fn squash_msg_confirm(&mut self) {
         let Some(s) = self.squash_msg.as_ref() else {
             return;
@@ -276,11 +300,20 @@ impl App {
                     squash_hashes,
                     message: msg,
                 },
-                true,
+                // DANGER: opens on No, as every question that rewrites
+                // history does.
+                false,
             ));
         }
     }
 
+    // ── App impl: running the squash ────────────────
+
+    /// Squash `squash_hashes` into `base_hash` under `message`, reload the
+    /// list and select the resulting commit. History is rewritten; the
+    /// rewrite is recorded, so `U` undoes it. On an error (see
+    /// `git::squash_commits` for what is refused) the status line says
+    /// why. Either way squash mode ends.
     pub(crate) fn execute_squash_with_message(
         &mut self,
         base_hash: String,
@@ -289,9 +322,12 @@ impl App {
     ) {
         self.remember_message(&message);
         let n = squash_hashes.len();
+        // Tip before the rewrite: what `U` (undo) goes back to.
+        let before = git::head_commit_hash(&self.repo_path);
         match git::squash_commits(&self.repo_path, &base_hash, &squash_hashes, &message) {
             Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {
                 Ok(commits) => {
+                    self.record_rewrite(before, format!("Squashed {} commits", n + 1));
                     self.replace_commits(commits);
                     // The squashed commit sits where the newest commit of
                     // the range was: n commits above the oldest one.
@@ -472,7 +508,10 @@ mod tests {
     fn app_in_squash_editor(name: &str) -> App {
         let dir = std::env::temp_dir().join(format!("ghh-squash-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir, false);
+        let mut app = App::new(dir.clone(), false);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.squash_msg = Some(SquashMessageState::new(
             "base".into(),
             vec!["folded".into()],
@@ -511,9 +550,9 @@ mod tests {
         assert!(
             matches!(
                 app.mode(),
-                Mode::Confirm(ConfirmAction::Squash { .. }, true)
+                Mode::Confirm(ConfirmAction::Squash { .. }, false)
             ),
-            "Save goes to the confirm popup"
+            "Save goes to the confirm popup, which opens on No"
         );
     }
 
@@ -550,7 +589,304 @@ mod tests {
         app.handle_squash_message(key(KeyCode::Enter));
         assert!(matches!(
             app.mode(),
-            Mode::Confirm(ConfirmAction::Squash { .. }, true)
+            Mode::Confirm(ConfirmAction::Squash { .. }, false)
         ));
+        // DANGER: Enter takes the highlighted No and nothing is squashed.
+        app.process_key(key(KeyCode::Enter));
+        assert!(!matches!(app.mode(), Mode::Confirm(..)));
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{
+        app_with, dirty_files, linear, merge_chain, press, press_all, set_screen,
+    };
+    use crate::app::models::{ConfirmAction, Mode};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// The picker over `len` commits with commit `base` as the base.
+    fn picker(len: usize, base: usize, name: &str) -> App {
+        let mut app = app_with(linear(len), name);
+        set_screen(100, 30);
+        app.yes = false;
+        app.select_commit_idx(base);
+        press(&mut app, KeyCode::Char('C'));
+        assert!(matches!(app.mode(), Mode::Squash));
+        app
+    }
+
+    fn status(app: &App) -> &str {
+        app.status_message.as_deref().unwrap_or("")
+    }
+
+    fn marked(app: &App) -> Vec<usize> {
+        let mut marked: Vec<usize> = app
+            .squash
+            .as_ref()
+            .unwrap()
+            .squash_set
+            .iter()
+            .copied()
+            .collect();
+        marked.sort_unstable();
+        marked
+    }
+
+    #[test]
+    fn move_keys_walk_the_list_in_the_picker() {
+        let mut app = picker(40, 5, "squash-keys");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.list_state.selected(), Some(7));
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.list_state.selected(), Some(5));
+        for (top, bottom) in [
+            (KeyCode::Char('g'), KeyCode::Char('G')),
+            (KeyCode::Home, KeyCode::End),
+        ] {
+            press(&mut app, bottom);
+            assert_eq!(app.list_state.selected(), Some(39), "{bottom:?}");
+            press(&mut app, KeyCode::Down);
+            assert_eq!(app.list_state.selected(), Some(39), "stops at the end");
+            press(&mut app, top);
+            assert_eq!(app.list_state.selected(), Some(0), "{top:?}");
+        }
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!(app.list_state.selected(), Some(17), "a page of the list");
+        assert_eq!(app.squash.as_ref().unwrap().base_idx, 5, "the base stays");
+        assert!(marked(&app).is_empty(), "moving marks nothing");
+        assert!(app.selected_stats_due_at.is_some(), "details follow the cursor");
+    }
+
+    #[test]
+    fn space_marks_and_unmarks_and_the_status_counts() {
+        let mut app = picker(6, 1, "squash-mark");
+        press_all(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]);
+        assert_eq!(marked(&app), [2]);
+        assert_eq!(status(&app), "Base: hash1  │  1 commit selected for squash");
+        press_all(&mut app, &[KeyCode::Down, KeyCode::Char(' ')]);
+        assert_eq!(marked(&app), [2, 3]);
+        assert_eq!(status(&app), "Base: hash1  │  2 commits selected for squash");
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(marked(&app), [2], "Space again takes the mark off");
+        assert_eq!(status(&app), "Base: hash1  │  1 commit selected for squash");
+        assert_eq!(app.list_state.selected(), Some(3), "Space does not move");
+    }
+
+    #[test]
+    fn base_commit_cannot_be_marked() {
+        let mut app = picker(6, 1, "squash-mark-base");
+        press(&mut app, KeyCode::Char(' '));
+        assert!(marked(&app).is_empty());
+        assert_eq!(status(&app), "Cannot mark the base commit for squash.");
+    }
+
+    /// Only commits can be marked: not the "Uncommitted changes" row, not
+    /// the "… hidden" row of a collapsed branch.
+    #[test]
+    fn rows_that_are_no_commit_cannot_be_marked() {
+        let mut app = app_with(merge_chain(), "squash-mark-rows");
+        app.set_working_tree(dirty_files());
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Char(' ')); // collapse the merge
+        app.select_commit_idx(0);
+        press(&mut app, KeyCode::Char('C'));
+        let before = app.status_message.clone();
+        app.list_state.select(Some(0));
+        assert!(app.working_tree_selected());
+        press(&mut app, KeyCode::Char(' '));
+        app.list_state.select(Some(3));
+        assert_eq!(app.selected_commit_index(), None, "the hidden row");
+        press(&mut app, KeyCode::Char(' '));
+        assert!(marked(&app).is_empty());
+        assert_eq!(app.status_message, before);
+        assert!(matches!(app.mode(), Mode::Squash));
+    }
+
+    #[test]
+    fn enter_without_a_marked_commit_says_what_to_do() {
+        let mut app = picker(4, 0, "squash-enter-empty");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Squash));
+        assert_eq!(status(&app), "Select commits to squash with Space first.");
+        assert!(app.squash_msg.is_none());
+    }
+
+    /// The editor starts with the message of the base and, under a comment
+    /// line each, the messages of the marked commits, in list order.
+    #[test]
+    fn enter_opens_the_message_editor_with_all_messages() {
+        let mut app = picker(6, 1, "squash-enter");
+        // Marked out of order: 4 first, then 2.
+        app.select_commit_idx(4);
+        press(&mut app, KeyCode::Char(' '));
+        app.select_commit_idx(2);
+        press_all(&mut app, &[KeyCode::Char(' '), KeyCode::Enter]);
+        assert!(matches!(app.mode(), Mode::SquashMessage));
+        let state = app.squash_msg.as_ref().unwrap();
+        assert_eq!(
+            state.editor.lines,
+            vec![
+                "subject-1",
+                "# --- hash2 ---",
+                "subject-2",
+                "# --- hash4 ---",
+                "subject-4",
+            ]
+        );
+        assert_eq!(state.base_hash, "hash1");
+        assert_eq!(state.squash_hashes, vec!["hash2", "hash4"]);
+        assert_eq!(
+            state.combined_message(),
+            "subject-1\nsubject-2\nsubject-4",
+            "comment lines are not part of the message"
+        );
+        assert!(!state.editor.insert_mode, "opens in view mode");
+        assert!(app.editor_save_selected, "Save is the selected button");
+        assert!(!app.squash_message_has_changes());
+    }
+
+    /// Save asks before history is rewritten; No goes back to the picker
+    /// with the cursor on the base and the marks kept.
+    #[test]
+    fn saving_the_message_asks_and_no_returns_to_the_picker() {
+        let mut app = picker(6, 1, "squash-confirm");
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Down,
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+                KeyCode::Enter,
+            ],
+        );
+        match app.mode() {
+            Mode::Confirm(
+                ConfirmAction::Squash {
+                    base_hash,
+                    squash_hashes,
+                    message,
+                },
+                _,
+            ) => {
+                assert_eq!(base_hash, "hash1");
+                assert_eq!(squash_hashes, &vec!["hash3".to_string()]);
+                assert_eq!(message, "subject-1\nsubject-3");
+            }
+            other => panic!("no question: {other:?}"),
+        }
+        let Mode::Confirm(action, _) = app.mode().clone() else {
+            unreachable!()
+        };
+        assert!(action.is_dangerous());
+        assert_eq!(
+            action.prompt_lines(),
+            vec![
+                "Squash 1 commit into base?",
+                "Message: \"subject-1\"",
+                "This rewrites commit history. U can undo it.",
+            ]
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::Squash));
+        assert_eq!(app.selected_commit_index(), Some(1), "on the base");
+        assert_eq!(marked(&app), [3]);
+        assert_eq!(app.commits.len(), 6, "nothing was rewritten");
+    }
+
+    /// An empty message is not a message.
+    #[test]
+    fn squash_message_cannot_be_empty() {
+        let mut app = picker(4, 0, "squash-empty-message");
+        press_all(
+            &mut app,
+            &[KeyCode::Down, KeyCode::Char(' '), KeyCode::Enter],
+        );
+        let state = app.squash_msg.as_mut().unwrap();
+        state.editor = crate::app::editor::MultilineEditor::from_lines(vec![
+            "# only a comment".into(),
+            "   ".into(),
+        ]);
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::SquashMessage));
+        assert_eq!(status(&app), "Message cannot be empty.");
+    }
+
+    /// Esc in the editor: back to the picker when nothing was typed, a
+    /// question when the message changed.
+    #[test]
+    fn leaving_the_message_editor_asks_only_when_the_text_changed() {
+        let mut app = picker(4, 0, "squash-editor-esc");
+        press_all(
+            &mut app,
+            &[KeyCode::Down, KeyCode::Char(' '), KeyCode::Enter, KeyCode::Esc],
+        );
+        assert!(matches!(app.mode(), Mode::Squash));
+        assert!(app.squash_msg.is_none());
+        assert_eq!(app.selected_commit_index(), Some(0));
+        assert_eq!(marked(&app), [1]);
+
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Enter,
+                KeyCode::Char('i'),
+                KeyCode::Char('x'),
+                KeyCode::Esc,
+                KeyCode::Esc,
+            ],
+        );
+        assert!(matches!(
+            app.mode(),
+            Mode::Confirm(ConfirmAction::DiscardSquashMessageEditor, false)
+        ));
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::SquashMessage), "keeps editing");
+        press_all(&mut app, &[KeyCode::Esc, KeyCode::Char('y')]);
+        assert!(matches!(app.mode(), Mode::Squash));
+        assert!(app.squash_msg.is_none());
+    }
+
+    #[test]
+    fn esc_leaves_the_picker_with_the_cursor_on_the_base() {
+        let mut app = picker(6, 2, "squash-esc");
+        press_all(
+            &mut app,
+            &[KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('G')],
+        );
+        assert!(!press(&mut app, KeyCode::Esc));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(app.squash.is_none());
+        assert_eq!(app.selected_commit_index(), Some(2));
+        assert_eq!(app.status_message, None);
+        assert_eq!(app.commits.len(), 6);
+    }
+
+    #[test]
+    fn q_and_ctrl_c_quit_from_the_picker() {
+        let mut app = picker(4, 0, "squash-quit");
+        assert!(press(&mut app, KeyCode::Char('q')));
+        assert!(app.process_key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
+        )));
+    }
+
+    /// The keys of the commit list that start something else do nothing in
+    /// the picker.
+    #[test]
+    fn other_keys_of_the_list_do_nothing_in_the_picker() {
+        let mut app = picker(6, 2, "squash-other-keys");
+        for code in ['e', 'C', 'E', 'm', '/', '.', 'o', 'r', 'l', 'b', 's', '2'] {
+            assert!(!press(&mut app, KeyCode::Char(code)), "{code:?}");
+            assert!(matches!(app.mode(), Mode::Squash), "{code:?}");
+        }
+        assert!(!app.history_loading && app.context_menu.is_none());
+        assert_eq!(app.squash.as_ref().unwrap().base_idx, 2);
+        assert_eq!(app.selected_commit_index(), Some(2));
     }
 }

@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+/// The inputs of the search popup, in the order they are walked. `Quick`
+/// looks in hash, message, author and date at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchField {
     Quick,
@@ -17,6 +19,7 @@ pub enum SearchField {
 }
 
 impl SearchField {
+    /// Every field, in popup order; `index()` is the position here.
     pub const ALL: [Self; 9] = [
         Self::Quick,
         Self::Hash,
@@ -29,6 +32,7 @@ impl SearchField {
         Self::Tag,
     ];
 
+    /// Name of the field as the popup (and its error messages) shows it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Quick => "Quick search",
@@ -43,6 +47,7 @@ impl SearchField {
         }
     }
 
+    /// Slot of this field in `SearchState::values`.
     pub fn index(self) -> usize {
         match self {
             Self::Quick => 0,
@@ -58,16 +63,24 @@ impl SearchField {
     }
 }
 
+/// Everything the search popup and the result navigation keep: the typed
+/// inputs, where the cursor is, and the outcome of the last executed search.
 #[derive(Debug, Clone)]
 pub struct SearchState {
+    /// Text of each input, indexed by `SearchField::index`.
     pub values: [String; 9],
+    /// The input that has the focus (while no bottom button has it).
     pub field: SearchField,
+    /// Cursor in the focused input, in chars (not bytes).
     pub cursor: usize,
+    /// Commit indices the last executed search found, ascending.
     pub matches: Vec<usize>,
+    /// Which of `matches` n/N stand on.
     pub match_pos: usize,
-    /// When set, the commit list shows only `matches` (f toggles).
+    /// When set, the commit list shows only `matches` (z toggles).
     pub filter_active: bool,
-    /// Focused bottom button (0 Search, 1 Cancel, 2 Reset/Undo); None = fields.
+    /// Focused bottom slot (0 Search, 1 Cancel, 2 Reset/Undo Reset, 3 Help,
+    /// 4 full-history checkbox, 5 file action); None = fields.
     pub button_focus: Option<usize>,
     /// Inputs saved by Reset; present = "Undo Reset" shown. Any typing drops it.
     pub reset_backup: Option<[String; 9]>,
@@ -109,6 +122,7 @@ pub struct SearchState {
 /// Which change action file search filters on (git --diff-filter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileAction {
+    /// No filter: any change to the file counts.
     #[default]
     All,
     Added,
@@ -118,6 +132,7 @@ pub enum FileAction {
 }
 
 impl FileAction {
+    /// In the order the popup offers them.
     pub const ALL: [FileAction; 5] = [
         FileAction::All,
         FileAction::Added,
@@ -125,6 +140,7 @@ impl FileAction {
         FileAction::Deleted,
         FileAction::Renamed,
     ];
+    /// Letter for `git log --diff-filter`; `None` = no filter.
     pub fn diff_filter(self) -> Option<char> {
         match self {
             FileAction::All => None,
@@ -134,6 +150,7 @@ impl FileAction {
             FileAction::Renamed => Some('R'),
         }
     }
+    /// The action after this one, wrapping around (Enter / Space on its slot).
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
@@ -149,6 +166,8 @@ pub type SuggestionCache = (SearchField, String, usize, Vec<(String, Vec<usize>)
 pub mod input_edit {
     use super::{date_digits_plausible, format_date_digits, or_separator_flags};
 
+    /// Is position `p` strictly inside a " OR " joiner (joiner chars on both
+    /// sides)? The cursor must not come to rest there.
     fn inside_joiner(chars: &[char], flags: &[bool], p: usize) -> bool {
         p > 0
             && p < chars.len()
@@ -192,6 +211,7 @@ pub mod input_edit {
         }
     }
 
+    /// Delete the char under the cursor; nothing at the end of the value.
     pub fn delete(value: &str, cursor: usize) -> (String, usize) {
         let mut chars: Vec<char> = value.chars().collect();
         if cursor < chars.len() {
@@ -200,6 +220,7 @@ pub mod input_edit {
         (chars.into_iter().collect(), cursor)
     }
 
+    /// Insert `ch` at the cursor; the cursor ends up after it.
     pub fn insert(value: &str, cursor: usize, ch: char) -> (String, usize) {
         let mut chars: Vec<char> = value.chars().collect();
         let at = cursor.min(chars.len());
@@ -237,15 +258,19 @@ pub mod input_edit {
 /// sets are resolved by the caller, which needs the repo).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SearchQuery {
+    /// OR parts per text field; an empty list = the field does not restrict.
     pub quick: Vec<String>,
     pub hash: Vec<String>,
     pub message: Vec<String>,
     pub author: Vec<String>,
+    /// Pathspecs for git, from " OR " and comma separated input.
     pub file_patterns: Vec<String>,
+    /// Inclusive bounds as "YYYY-MM-DD"; they compare as text.
     pub date_start: Option<String>,
     pub date_end: Option<String>,
 }
 
+/// The non-empty, trimmed parts of an " OR "-joined input.
 fn split_or(raw: &str) -> Vec<String> {
     raw.split(" OR ")
         .map(str::trim)
@@ -255,6 +280,9 @@ fn split_or(raw: &str) -> Vec<String> {
 }
 
 impl SearchQuery {
+    /// Turn the popup inputs into a query. Err carries the text to show in
+    /// the popup: an invalid date, or nothing typed at all. Branch and Tag
+    /// are not part of the query: the caller resolves them to hash sets.
     pub fn parse(values: &[String; 9]) -> Result<SearchQuery, String> {
         // From empty + To empty = no bound; To empty = from..now; From empty
         // = ..to. Both set = inclusive range.
@@ -308,6 +336,7 @@ impl SearchQuery {
         branch_hashes: Option<&std::collections::HashSet<String>>,
         tag_hashes: Option<&std::collections::HashSet<String>>,
     ) -> bool {
+        // The first 10 chars are the day ("YYYY-MM-DD"): bounds are whole days.
         let date = commit.date_display_text();
         let date_key = date.get(..10).unwrap_or(date.as_ref());
         let quick_match = self.quick.is_empty()
@@ -358,6 +387,7 @@ pub fn parallel_filter_indices<T: Sync>(
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(1, 8);
+    // max(1): `chunks(0)` panics on an empty list.
     let chunk_size = items.len().div_ceil(workers).max(1);
     let per_chunk: Vec<Vec<usize>> = std::thread::scope(|s| {
         let handles: Vec<_> = items
@@ -396,6 +426,7 @@ pub struct ExecutedTerms {
 }
 
 impl ExecutedTerms {
+    /// Terms to mark in a commit message (Quick looks there too).
     pub fn for_message(&self) -> Vec<&str> {
         self.message
             .iter()
@@ -403,6 +434,7 @@ impl ExecutedTerms {
             .map(String::as_str)
             .collect()
     }
+    /// Terms to mark in a hash.
     pub fn for_hash(&self) -> Vec<&str> {
         self.hash
             .iter()
@@ -410,6 +442,7 @@ impl ExecutedTerms {
             .map(String::as_str)
             .collect()
     }
+    /// Terms to mark in an author name.
     pub fn for_author(&self) -> Vec<&str> {
         self.author
             .iter()
@@ -417,6 +450,7 @@ impl ExecutedTerms {
             .map(String::as_str)
             .collect()
     }
+    /// File patterns of the search; Quick does not look at files.
     pub fn for_file(&self) -> Vec<&str> {
         self.file.iter().map(String::as_str).collect()
     }
@@ -500,14 +534,18 @@ impl Default for SearchState {
 }
 
 impl SearchState {
+    /// Text of one input.
     pub fn value(&self, field: SearchField) -> &str {
         &self.values[field.index()]
     }
 
+    /// Text of the focused input, to edit. The caller keeps `cursor` valid.
     pub fn value_mut(&mut self) -> &mut String {
         &mut self.values[self.field.index()]
     }
 
+    /// Focus an input: the cursor goes to its end and a whole-value
+    /// selection is dropped (the pre-filled "Date to" below is the exception).
     pub fn set_field(&mut self, field: SearchField) {
         self.field = field;
         self.select_all = false;
@@ -527,6 +565,9 @@ impl SearchState {
         self.cursor = self.value(field).chars().count();
     }
 
+    /// Forget the result of the last search (matches, highlight terms, file
+    /// letters). The inputs and `filter_active` are left alone: a caller
+    /// that had the filter on turns it off and rebuilds the rows.
     pub fn clear_matches(&mut self) {
         self.matches.clear();
         self.match_pos = 0;
@@ -535,6 +576,8 @@ impl SearchState {
         self.matches_scoped = false;
     }
 
+    /// Step to the next (or previous) match, wrapping around; returns its
+    /// commit index. `None` without matches.
     pub fn next_match(&mut self, forward: bool) -> Option<usize> {
         if self.matches.is_empty() {
             return None;
@@ -631,6 +674,7 @@ pub fn fuzzy_rank_scored<'a>(
                 .windows(term_chars.len().max(1))
                 .position(|window| window == term_chars.as_slice())
             {
+                // Earlier in the candidate is better; the bonus stops shrinking at 50.
                 score += 100 - (start as i64).min(50);
                 positions.extend(start..start + term_chars.len());
                 continue;
@@ -655,6 +699,7 @@ pub fn fuzzy_rank_scored<'a>(
             if found.len() == term_chars.len() {
                 let spread = found.last().copied().unwrap_or(0) as i64
                     - found.first().copied().unwrap_or(0) as i64;
+                // The tighter the scattered chars sit, the better.
                 score += 40 - spread.min(30);
                 positions.extend(found);
             } else {
@@ -679,8 +724,8 @@ pub fn fuzzy_rank_scored<'a>(
 /// A multi-value input parsed into structure: text segments joined by
 /// `` OR `` tokens. The string stays the storage (editing machinery is
 /// untouched); this is the DERIVED lens every consumer goes through — the
-/// renderer (coloring), the mouse (cursor snapping) and, later, the
-/// remove-this-OR popup via [`OrSegments::remove_segment`].
+/// renderer (coloring), the mouse (cursor snapping) and the
+/// remove-this-OR confirm via [`OrSegments::remove_segment`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrSegment {
     /// Char range of the `` OR `` joiner BEFORE this segment (None = first).
@@ -689,12 +734,15 @@ pub struct OrSegment {
     pub text: std::ops::Range<usize>,
 }
 
+/// All segments of one input value, in order. There is always at least
+/// one: an empty value is a single empty segment.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OrSegments {
     pub segments: Vec<OrSegment>,
 }
 
 impl OrSegments {
+    /// Split at every exact " OR " (upper case, one space each side).
     pub fn parse(chars: &[char]) -> Self {
         let mut segments = Vec::new();
         let mut seg_start = 0usize;
@@ -734,7 +782,7 @@ impl OrSegments {
         flags
     }
 
-    /// The future popup's handle: remove segment `i` together with its
+    /// Remove segment `i` together with its
     /// adjacent joiner (the one before it; for the first segment, the one
     /// after). Returns the new value.
     pub fn remove_segment(&self, value: &str, i: usize) -> String {
@@ -763,6 +811,10 @@ pub fn or_separator_flags(chars: &[char]) -> Vec<bool> {
     OrSegments::parse(chars).joiner_flags(chars.len())
 }
 
+/// The match rule of every text field, case-insensitive. A plain pattern
+/// matches anywhere in `value` (substring). A pattern with `*` (any run)
+/// or `?` (one char) must match the WHOLE value. An empty pattern
+/// matches everything.
 pub fn wildcard_or_contains(value: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return true;
@@ -784,6 +836,8 @@ pub fn wildcard_or_contains(value: &str, pattern: &str) -> bool {
         return value.windows(pattern.len()).any(|window| window == pattern)
             || value.iter().eq(pattern.iter());
     }
+    // Glob match by dynamic programming: states[i] = the pattern so far
+    // can match the first i chars of the value.
     let mut states = vec![false; value.len() + 1];
     states[0] = true;
     for token in pattern {
@@ -848,6 +902,8 @@ mod tests {
         assert_eq!(match_ranges("", &["x"]), Vec::<(usize, usize)>::new());
     }
 
+    /// Quick terms are marked in hashes, messages and authors — where Quick
+    /// looks — and not in file names.
     #[test]
     fn executed_terms_category_includes_quick() {
         use super::ExecutedTerms;
@@ -1110,6 +1166,8 @@ mod tests {
         assert_eq!(OrSegments::parse(&single).remove_segment("alice", 0), "");
     }
 
+    /// Only the four chars of an " OR " joiner are flagged, not the text
+    /// around it.
     #[test]
     fn or_separator_flags_mark_runs_only() {
         use super::or_separator_flags;
@@ -1204,6 +1262,8 @@ fn format_date_digits(digits: &str) -> String {
     out
 }
 
+/// An empty input is no bound (`Ok(None)`); anything else must be a real
+/// YYYY-MM-DD date, or the Err carries the hint for the popup.
 fn validate_date(input: &str) -> Result<Option<String>, String> {
     let value = input.trim();
     if value.is_empty() {
@@ -1218,7 +1278,12 @@ fn validate_date(input: &str) -> Result<Option<String>, String> {
 /// How many ranked suggestions to fetch — enough for a few "..." pages.
 const SUGGESTION_FETCH: usize = 30;
 
+// ── App impl: opening, suggestions ────────────────
+
 impl App {
+    /// `/`: open the search popup on the Quick field with the inputs of the
+    /// last search still in place. The list of repository files (for File
+    /// suggestions) is read on the first opening.
     pub(crate) fn open_search(&mut self) {
         // Opens during progressive loading too — inputs can be typed while
         // history streams in; execute_search tells the user if it's too early.
@@ -1258,6 +1323,8 @@ impl App {
     pub(crate) fn search_suggestions(&mut self) -> Vec<(String, Vec<usize>)> {
         let field = self.search.field;
         let query = self.search.active_prefix().trim().to_string();
+        // Scanning every commit for one typed letter is wasted work: the
+        // commit-derived fields wait for a few chars.
         let min_query = match field {
             SearchField::Hash => 3,
             SearchField::Message | SearchField::Quick => 2,
@@ -1302,7 +1369,8 @@ impl App {
     }
 
     /// Chunked-parallel fuzzy ranking over a per-commit string field; the
-    /// per-chunk top-8s are merged, deduped (messages and authors repeat)
+    /// per-chunk top lists (`SUGGESTION_FETCH` each) are merged, deduped
+    /// (messages and authors repeat)
     /// and re-ranked.
     fn fuzzy_rank_commits<F>(
         &self,
@@ -1327,6 +1395,7 @@ impl App {
                 .map(|(_, candidate, positions)| (candidate, positions))
                 .collect();
         }
+        // Whole list: one chunk per worker, each returns its own top candidates.
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -1364,11 +1433,10 @@ impl App {
             .collect()
     }
 
-    /// Hashes of the commits that matching branch/tag refs POINT AT. n/N then
-    /// hops ref to ref and `f` filters to the labeled commits — matching what
-    /// a person means by "search tags". (The old semantics — every commit
-    /// REACHABLE from the ref — made a tag near HEAD match the entire history:
-    /// n/N crawled commit-by-commit and the filter appeared to do nothing.)
+    /// Hashes of the commits that the matching branches and tags point at —
+    /// not every commit reachable from them: a tag near HEAD would then match
+    /// the whole history. So n/N hop from ref to ref, and `z` leaves the
+    /// labeled commits.
     fn ref_target_hashes(
         &self,
         values: &[String; 9],
@@ -1419,6 +1487,8 @@ impl App {
         if !missing.is_empty()
             && let Ok(repo) = git2::Repository::discover(&self.repo_path)
         {
+            // Limits, so a search never hangs on a huge repository: at most this
+            // many refs are walked, each at most this many commits deep.
             const MAX_REFS: usize = 20;
             const MAX_WALK: usize = 100_000;
             for tip in missing.into_iter().take(MAX_REFS) {
@@ -1540,6 +1610,13 @@ impl App {
         }
     }
 
+    // ── App impl: running a search, results in the list ────────────────
+
+    /// Run the search of the popup inputs (Enter / the Search button). On a
+    /// problem — history still loading, bad input, git error, no ref found —
+    /// the popup stays open with a notice and the previous results are kept.
+    /// Otherwise the old results are replaced; with matches the popup closes
+    /// and the first match is selected, without matches it stays open.
     pub(crate) fn execute_search(&mut self) {
         if self.history_loading {
             self.search.notice = Some(format!(
@@ -1611,6 +1688,7 @@ impl App {
             }
         };
 
+        // Everything that can fail is behind us: only now drop the old result.
         self.search.clear_matches();
         self.search.executed_terms = Some(query.executed_terms());
         let matches = |commit: &git::CommitInfo| {
@@ -1632,6 +1710,7 @@ impl App {
         self.search.matches_scoped = scope.is_some();
         self.search.match_pos = 0;
         self.search.active_file_patterns = query.file_patterns.clone();
+        // The A/M/D/R letters were computed for the previous file patterns.
         self.file_status_cache.clear();
         self.report_search_timing(search_started.elapsed(), file_search_elapsed);
     }
@@ -1731,7 +1810,7 @@ impl App {
         true
     }
 
-    /// Clear the whole search from the list (key: F): matches, filter, done.
+    /// Clear the whole search from the list (key: Z): matches, filter, done.
     /// Popup inputs stay put — Undo Reset in the popup brings them back.
     pub(crate) fn clear_search_results(&mut self) {
         let had_anything = !self.search.matches.is_empty() || self.search.filter_active;
@@ -1747,7 +1826,7 @@ impl App {
         });
     }
 
-    /// Toggle showing only search matches in the commit list (key: f).
+    /// Toggle showing only search matches in the commit list (key: z).
     pub(crate) fn toggle_search_filter(&mut self) {
         if !self.search.filter_active && self.search.matches.is_empty() {
             self.status_message = Some("No search matches to filter. /: search first.".into());
@@ -1782,6 +1861,8 @@ impl App {
         self.schedule_selected_stats_load();
     }
 
+    /// n / N: select the next (previous) match. A match hidden by a collapse
+    /// or a merge view keeps the selection where it is.
     pub(crate) fn move_search_match(&mut self, forward: bool) {
         let Some(commit_idx) = self.search.next_match(forward) else {
             self.status_message = Some("Search: no matches.".into());
@@ -1794,6 +1875,10 @@ impl App {
         self.status_message = None; // derived segment shows the live position
     }
 
+    // ── App impl: popup editing, buttons, mouse ────────────────
+
+    /// Insert pasted text at the cursor of the focused input; line breaks
+    /// become spaces (an input is one line).
     pub(crate) fn paste_search_text(&mut self, text: &str) {
         let mut chars: Vec<char> = self.search.value(self.search.field).chars().collect();
         let insert: Vec<char> = text.replace('\n', " ").chars().collect();
@@ -1806,8 +1891,8 @@ impl App {
         }
     }
 
-    /// Bottom slots: 3 buttons, plus the full-history checkbox while the
-    /// file field has text.
+    /// Bottom slots: 4 buttons (Search, Cancel, Reset, Help), plus the
+    /// full-history checkbox and the file action while the file field has text.
     pub(crate) fn search_button_count(&self) -> usize {
         if self.search.value(SearchField::File).trim().is_empty() {
             4
@@ -1983,6 +2068,8 @@ impl App {
         }
     }
 
+    /// Do what the bottom slot `button` does (see `SearchState::button_focus`
+    /// for the numbering). Slot 2 is Reset, or Undo Reset right after one.
     pub(crate) fn activate_search_button(&mut self, button: usize) {
         match button {
             0 => self.execute_search(),
@@ -2142,7 +2229,8 @@ impl App {
         self.clear_active_search_field();
     }
 
-    /// Clear the active field (Ctrl+U, Shift+Backspace, or the ✕ click).
+    /// Clear the active field (Ctrl+U, Alt/Ctrl/Shift+Backspace, or the
+    /// last stage of a [ clear ] click).
     pub(crate) fn clear_active_search_field(&mut self) {
         self.search.value_mut().clear();
         self.search.cursor = 0;
@@ -2150,11 +2238,16 @@ impl App {
         self.search.notice = None;
     }
 
+    // ── App impl: keys of the search popup ────────────────
+
+    /// Keys of the search popup. Always returns false: nothing here quits.
     pub(crate) fn handle_search(&mut self, key: KeyEvent) -> bool {
         // Any edit invalidates the "no matches" notice.
         if !matches!(key.code, KeyCode::Enter) {
             self.search.notice = None;
         }
+        // Focus on the bottom slots: keys move between slots or press one;
+        // nothing is typed.
         if let Some(button) = self.search.button_focus {
             match key.code {
                 KeyCode::Esc => {

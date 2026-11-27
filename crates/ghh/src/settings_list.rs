@@ -10,6 +10,7 @@
 use crate::settings::RepoSettings;
 use serde_json::Value;
 
+/// What values a setting takes; `set` checks a value against it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     /// `yes` / `no`.
@@ -22,22 +23,27 @@ pub enum Kind {
     Text,
 }
 
+/// One setting: a row of the Options view.
 pub struct Setting {
     /// Where it is in a settings file: `pull_mode`, `splits.refs.list_pct`.
     pub key: &'static str,
+    /// One of `GROUPS`.
     pub group: &'static str,
+    /// The short name the list shows.
     pub label: &'static str,
     pub kind: Kind,
     /// The value when no file sets it, as `get` gives it.
     pub default: &'static str,
     /// A change works in the running program; else at the next start.
     pub at_once: bool,
+    /// The explanation shown for the selected setting.
     pub text: &'static str,
 }
 
 /// The groups, in the order the view lists them.
 pub const GROUPS: [&str; 5] = ["Behaviour", "Force-push", "Looks", "Layout", "Diagnostics"];
 
+/// Every setting. Within a group, the view lists them in this order.
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "force_push.offer",
@@ -482,14 +488,19 @@ pub const SETTINGS: &[Setting] = &[
     },
 ];
 
+/// The row of `key`; `None` when no setting has that key.
 pub fn find(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|setting| setting.key == key)
 }
 
+/// The settings as a JSON tree, `debug` and `logs` in their object form,
+/// so that a dotted key can be followed into it. What is not set is not
+/// in the tree.
 fn as_json(settings: &RepoSettings) -> Value {
     serde_json::to_value(settings.clone().normalized()).unwrap_or(Value::Null)
 }
 
+/// The value at a dotted key; `None` when a part of the path is missing.
 fn at<'a>(json: &'a Value, key: &str) -> Option<&'a Value> {
     key.split('.').try_fold(json, |value, part| value.get(part))
 }
@@ -524,6 +535,7 @@ pub fn get(settings: &RepoSettings, key: &str) -> String {
 pub fn set(settings: &mut RepoSettings, key: &str, value: &str) -> Result<(), String> {
     let setting = find(key).ok_or_else(|| format!("no setting {key}"))?;
     let value = value.trim();
+    // The value as JSON, checked against the kind of the setting.
     let json = match setting.kind {
         Kind::Bool => match value {
             "yes" => Value::Bool(true),
@@ -541,6 +553,7 @@ pub fn set(settings: &mut RepoSettings, key: &str, value: &str) -> Result<(), St
                 .map_err(|_| format!("{key} is a number from {low} to {high}"))?;
             Value::from(number.clamp(low, high))
         }
+        // Empty text takes the setting out again.
         Kind::Text if value.is_empty() => Value::Null,
         Kind::Text => Value::String(value.to_string()),
     };
@@ -550,6 +563,8 @@ pub fn set(settings: &mut RepoSettings, key: &str, value: &str) -> Result<(), St
     if key.starts_with("splits.") {
         changed.splits.get_or_insert_with(Default::default);
     }
+    // Put it at its place in the JSON tree, making the objects on the way
+    // there, then read the tree back into the struct.
     let mut whole = serde_json::to_value(&changed).map_err(|error| error.to_string())?;
     let mut place = &mut whole;
     let mut parts = key.split('.').peekable();
@@ -620,6 +635,9 @@ mod tests {
         }
     }
 
+    /// A value of the wrong kind and an unknown key are refused; a number
+    /// out of range is moved into it; a choice is taken in any case;
+    /// empty text unsets.
     #[test]
     fn values_are_checked_and_numbers_kept_in_range() {
         let mut settings = RepoSettings::default();
@@ -648,6 +666,8 @@ mod tests {
         assert!(is_set(&settings, "logs.path") && !is_set(&settings, "logs.enabled"));
     }
 
+    /// A setting somebody else changed in the file meanwhile stays
+    /// theirs; only the one changed here is written over it.
     #[test]
     fn only_what_was_changed_is_merged() {
         let base: RepoSettings = json5::from_str(r#"{ pull_mode: "merge", watch_secs: 5 }"#).unwrap();

@@ -88,6 +88,29 @@ re-export (`crate::git::StashEntry`), not the inner path
 - Split long files into sections with a banner:
   `// ── App impl: squash mode ────────────────`.
 
+### How a comment is written
+
+Plain words, short sentences, present tense: what a careful colleague
+would say across the desk. A comment that is useful stays even when it
+could be shorter; a comment is removed only when it is wrong, stale, or
+says nothing the line under it does not say.
+
+Patterns to avoid, each with what to write instead:
+
+| Avoid | Why | Instead |
+|---|---|---|
+| A design argument as one long sentence, clause after clause joined by dashes and "and" | nobody can hold it; the reason gets lost in the telling | one sentence per fact: what it does, then why, then the consequence |
+| Project history in the code: who tested it, when, what the code used to do ("the old version froze on…", "seen working by … on 2026-11-27") | it is true once and stale forever; it belongs in the ticket and the commit message | the present state and its reason (`uses only kitty's protocol: the other two are untested`), with the ticket number when the story matters |
+| Parameters and return values restated as a bulleted list (`- path: the path`, `Returns: - Option<Guard> — …`) | the signature already says it | only what the signature cannot say: what a `None` means, what the caller must do with the result, which values are refused |
+| The same point made two or three times in other words | the reader looks for the difference between the sentences and finds none | say it once, where it applies |
+| User-manual text on a function: every key and what it does, as the help popup and the README have it | it goes stale with the next key change, and nothing tests it | the contract of the function (what it handles, what it returns) and where the keys are described (`help.rs`) |
+| A comment longer than the code it explains, on code that is not subtle | the length says "this is hard" about something that is not | a shorter comment, or none |
+
+A long comment is right where the code is intricate — a git quirk, an
+algorithm, an ordering that matters. Length is not the fault; words that
+carry nothing are. A quick test: cross out a sentence, and if the comment
+tells the reader the same as before, the sentence goes.
+
 ## Tests
 
 - Unit tests sit at the bottom of the file they test, in `#[cfg(test)] mod tests`

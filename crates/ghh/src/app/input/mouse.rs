@@ -7,11 +7,15 @@ use ratatui::layout::Rect;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
 
+/// Two presses on the same spot within this time are a double click.
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 
 impl App {
+    // ── App impl: routing ────────────────────────────────────────────────
+
     /// Router only: each popup/mode gets its own handler below. Order
     /// matters — overlays first, then menus, then selection, then modes.
+    /// Returns `true` if the app should quit (a click on Yes of "Quit?").
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
         let click = matches!(mouse.kind, MouseEventKind::Down(_));
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
@@ -41,6 +45,8 @@ impl App {
                 return false;
             }
         }
+        // Popups: each takes its clicks itself, so none falls through to
+        // the screen behind.
         if left_click
             && matches!(
                 self.mode(),
@@ -64,9 +70,28 @@ impl App {
         if right_click && let Some(handled) = self.mouse_right_click_menus(mouse) {
             return handled;
         }
+        // The message editors: the wheel moves the cursor a line, and the
+        // text follows it.
+        let wheel_up = mouse.kind == MouseEventKind::ScrollUp;
+        if (wheel_up || mouse.kind == MouseEventKind::ScrollDown)
+            && matches!(
+                self.mode(),
+                Mode::SquashMessage | Mode::EditCommitField | Mode::EditCommitMessage
+            )
+            && let Some(editor) = self.multiline_editor_mut()
+        {
+            if wheel_up {
+                editor.move_up();
+            } else {
+                editor.move_down();
+            }
+            return false;
+        }
+        // Any other popup: the mouse does nothing behind it.
         if self.popup_visible() {
             return false;
         }
+        // A press on a pane border starts a resize, not a text selection.
         if let Some(handled) = self.mouse_resize(mouse) {
             return handled;
         }
@@ -75,6 +100,8 @@ impl App {
         }
         self.mouse_scroll_and_click(mouse)
     }
+
+    // ── App impl: popups and menus ───────────────────────────────────────
 
     /// Help overlay: [X]/[ OK ]/outside close, the wheel scrolls the text;
     /// everything else is inert.
@@ -115,6 +142,8 @@ impl App {
     fn mouse_in_editor_buttons(&mut self, mouse: MouseEvent) -> bool {
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         if left_click && let Some((popup, save, cancel)) = self.multiline_editor_button_rects() {
+            // A click on a button highlights it and presses it, as Enter
+            // on the highlighted button would.
             if Self::rect_contains(save, mouse.column, mouse.row) {
                 self.editor_save_selected = true;
                 return self.activate_multiline_editor_action();
@@ -139,6 +168,8 @@ impl App {
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         if click && matches!(self.mode(), Mode::Confirm(..)) {
             if let Some((popup, yes, no)) = self.confirm_popup_button_rects() {
+                // A button: highlight it, then answer as Enter does. Only
+                // the left button presses; any button outside is Esc.
                 if left_click && Self::rect_contains(yes, mouse.column, mouse.row) {
                     if let Mode::Confirm(_, selected) = self.nav.mode_mut() {
                         *selected = true;
@@ -247,6 +278,8 @@ impl App {
         let click = matches!(mouse.kind, MouseEventKind::Down(_));
         if self.context_menu.is_some() {
             let menu_rect = self.context_menu_rect();
+            // The release counts too: press on the row, hold, let go on
+            // an item.
             let menu_left_click = matches!(
                 mouse.kind,
                 MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
@@ -255,6 +288,7 @@ impl App {
                 let inside = menu_rect
                     .map(|rect| Self::rect_contains(rect, mouse.column, mouse.row))
                     .unwrap_or(false);
+                // Inside the border, where the items are.
                 let item_clicked = menu_rect.is_some_and(|rect| {
                     mouse.row > rect.y
                         && mouse.row < rect.bottom().saturating_sub(1)
@@ -266,6 +300,7 @@ impl App {
                         && let Some(menu) = self.context_menu.as_mut()
                     {
                         let item_row = mouse.row.saturating_sub(rect.y.saturating_add(1)) as usize;
+                        // A separator row is no item: the menu stays open.
                         if let Some(action_index) = menu.action_index_at_content_row(item_row) {
                             menu.selected = action_index;
                             self.execute_context_menu_action();
@@ -281,7 +316,7 @@ impl App {
     }
 
     /// Right-click menu launchers (commit row, commit info, selection,
-    /// paste targets).
+    /// paste targets). `None` = no menu fits this spot, fall through.
     fn mouse_right_click_menus(&mut self, mouse: MouseEvent) -> Option<bool> {
         let right_click = mouse.kind == MouseEventKind::Down(MouseButton::Right);
         if right_click
@@ -299,6 +334,7 @@ impl App {
             return Some(false);
         }
 
+        // A pane that shows the selected commit: the copy actions.
         if right_click && self.is_commit_context_position(mouse.column, mouse.row) {
             self.open_context_menu(mouse.column, mouse.row, Self::commit_copy_context_actions());
             return Some(false);
@@ -310,10 +346,13 @@ impl App {
                 .as_ref()
                 .is_some_and(|selection| !selection.text.trim().is_empty())
         {
+            // No actions of its own: `open_context_menu` puts "copy
+            // selection" first whenever text is selected.
             self.open_context_menu(mouse.column, mouse.row, Vec::new());
             return Some(false);
         }
 
+        // Where text is typed: offer to paste.
         if right_click && self.can_paste_here() {
             self.open_context_menu(
                 mouse.column,
@@ -324,6 +363,8 @@ impl App {
         }
         None
     }
+
+    // ── App impl: resizing panes ─────────────────────────────────────────
 
     /// Pane resizing: press on a border starts a drag, drag moves the split,
     /// release ends it. None = not a resize event, fall through.
@@ -341,6 +382,7 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) if self.resize_drag.is_some() => {
                 self.resize_drag = None;
+                // Logged once, at the end of the drag, not for every cell.
                 tracing::info!(
                     "panes resized: list {}%, info {}%, files {}%, details {} rows",
                     self.splits.list_pct,
@@ -392,6 +434,7 @@ impl App {
                         return Some(ResizeTarget::FilesPatch);
                     }
                 }
+                // The top border of the details, over the whole width.
                 let details = self.commit_details_region()?;
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
@@ -467,9 +510,11 @@ impl App {
                 }
                 _ => {}
             }
+            // `clamped` keeps every pane at a usable size.
             self.splits = self.splits.clamped();
             return;
         }
+        // The commit list (also under squash and move).
         match target {
             ResizeTarget::ListDiff => {
                 if area.width > 0 {
@@ -503,8 +548,14 @@ impl App {
         self.splits = self.splits.clamped();
     }
 
+    // ── App impl: selecting text ─────────────────────────────────────────
+
     /// Text selection: double-click word/line/panel ladder, drag selection.
     /// None = not handled here, fall through to mode dispatch.
+    ///
+    /// Only the cells are set here. The text is read from what is drawn, by
+    /// the renderer, which also carries out the one-shot requests
+    /// (`select_word`, `expand_next_word`, …) set on the ladder.
     fn mouse_text_selection(&mut self, mouse: MouseEvent) -> Option<bool> {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left)
@@ -518,7 +569,13 @@ impl App {
                 });
                 self.last_left_click = Some((now, mouse.column, mouse.row));
                 let selection_contains_click = self.selection_contains(mouse.column, mouse.row);
+                // Another double click on what is already selected: one
+                // step up the ladder. Level 1 is the word, 2 the next word
+                // too, 3 the rest of the row, 4 the rest of the pane, 5 the
+                // whole pane.
                 if double_click && selection_contains_click {
+                    // Steps 4 and 5 reach past what is on screen, so their
+                    // text is taken from the pane's content, not the cells.
                     let select_all_text = self.text_selection.as_ref().and_then(|selection| {
                         match selection.word_selection_level {
                             3 => self.text_selection_panel_text_from(selection),
@@ -553,6 +610,7 @@ impl App {
                     return Some(false);
                 }
 
+                // A first double click: the word under it (level 1).
                 if double_click {
                     let (panel_start_column, panel_start_row, panel_end_column, panel_end_row) =
                         self.text_selection_panel_bounds(mouse.column, mouse.row)
@@ -579,15 +637,21 @@ impl App {
                     return Some(false);
                 }
 
+                // A single click on the selection keeps it (it may be the
+                // first half of a double click).
                 if selection_contains_click {
                     self.text_selection_drag_start = None;
                     return Some(false);
                 }
 
+                // A press elsewhere drops the selection and may start a
+                // drag. Not handled yet: the mode still gets the click.
                 self.text_selection = None;
                 self.text_selection_drag_start = Some((mouse.column, mouse.row));
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                // The selection starts with the first cell the drag leaves
+                // the press on; its pane is the one the press was in.
                 if let Some((start_column, start_row)) = self.text_selection_drag_start
                     && (start_column != mouse.column || start_row != mouse.row)
                 {
@@ -631,7 +695,10 @@ impl App {
         None
     }
 
+    // ── App impl: wheel and clicks per mode ──────────────────────────────
+
     /// Mode-aware scroll + click dispatch (list, staging, editors, diff).
+    /// Never quits: always `false`.
     fn mouse_scroll_and_click(&mut self, mouse: MouseEvent) -> bool {
         let up = mouse.kind == MouseEventKind::ScrollUp;
         let down = mouse.kind == MouseEventKind::ScrollDown;
@@ -651,28 +718,7 @@ impl App {
             Mode::RefChoice => {}
             Mode::UndoList => self.mouse_in_undo(mouse),
             Mode::Options => self.mouse_in_options(mouse),
-            Mode::SquashMessage => {
-                if (up || down)
-                    && let Some(s) = self.squash_msg.as_mut()
-                {
-                    if up {
-                        s.editor.move_up();
-                    } else {
-                        s.editor.move_down();
-                    }
-                }
-            }
-            Mode::EditCommitField => {
-                if (up || down)
-                    && let Some(e) = self.commit_msg_editor.as_mut()
-                {
-                    if up {
-                        e.move_up();
-                    } else {
-                        e.move_down();
-                    }
-                }
-            }
+            // The commit list, also under squash and move.
             _ => self.mouse_in_list(mouse),
         }
         false
@@ -702,6 +748,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left)
                 if Self::rect_contains(list_rect, mouse.column, mouse.row) =>
             {
+                // `undo_row_at` fits here too: the list has the same frame.
                 if let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
                     .map(|row| view.list_state.offset() + row)
                     .filter(|row| *row < view.rows.len())
@@ -748,6 +795,7 @@ impl App {
                 else {
                     return;
                 };
+                // A second click on the row that is already selected.
                 let now = Instant::now();
                 let double_click = view.list_state.selected() == Some(row)
                     && self.last_left_click.is_some_and(|(last, column, at)| {
@@ -759,6 +807,7 @@ impl App {
                 let id = view.rows[row].entry.id.clone();
                 self.last_left_click = Some((now, mouse.column, mouse.row));
                 if double_click {
+                    // Forget the click, so a third one does not ask again.
                     self.last_left_click = None;
                     self.request_undo_of(&id);
                 }
@@ -770,6 +819,7 @@ impl App {
     /// Refs screen: click focuses a pane / selects a ref; the wheel moves
     /// the selection in the list and scrolls the commits.
     fn mouse_in_refs(&mut self, mouse: MouseEvent) {
+        // -1 / 1: the wheel. 0: a click.
         let delta: isize = match mouse.kind {
             MouseEventKind::ScrollUp => -1,
             MouseEventKind::ScrollDown => 1,
@@ -820,6 +870,7 @@ impl App {
     /// Stash screen: click focuses a pane / selects a stash; wheel scrolls
     /// the pane under the cursor.
     fn mouse_in_stash(&mut self, mouse: MouseEvent) {
+        // -1 / 1: the wheel. 0: a click.
         let delta: isize = match mouse.kind {
             MouseEventKind::ScrollUp => -1,
             MouseEventKind::ScrollDown => 1,
@@ -829,6 +880,8 @@ impl App {
         let Some((list_rect, diff_rect, _)) = self.stash_regions() else {
             return;
         };
+        // Where the patch stood in the last frame: `wheel_target` lets a
+        // burst of wheel events go one page from there at most.
         let drawn = self.drawn_scroll.stash_diff;
         let Some(stash) = self.stash.as_mut() else {
             return;
@@ -858,6 +911,7 @@ impl App {
             } else {
                 row.saturating_add_signed(delta)
             };
+            // Selecting another stash reads its patch.
             if target != row && target < stash.entries.len() {
                 stash.select(&self.repo_path, target);
             }
@@ -877,10 +931,25 @@ impl App {
             if click {
                 if Self::rect_contains(files_rect, mouse.column, mouse.row) {
                     s.focus = crate::app::features::staging::StagingFocus::FileList;
+                    // A left click on a file selects it and shows its diff.
+                    // Under the last file, or on the border: the selection
+                    // stays where it is.
+                    let left = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
+                    let row = crate::app::layout::undo_row_at(files_rect, mouse.row)
+                        .map(|row| s.list_state.offset() + row)
+                        .filter(|row| left && *row < s.files.len());
+                    if let Some(row) = row
+                        && s.list_state.selected() != Some(row)
+                    {
+                        s.list_state.select(Some(row));
+                        s.refresh_diff(&self.repo_path);
+                    }
                 } else if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
                     s.focus = crate::app::features::staging::StagingFocus::Diff;
                 }
             }
+            // The wheel: scrolls the patch, moves the pick in the file list
+            // (and shows that file's diff). No wrap at the ends.
             if up || down {
                 if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
                     s.diff_scroll =
@@ -937,6 +1006,8 @@ impl App {
                 }
                 return;
             }
+            // The Files column: a click picks the file, the wheel moves
+            // the pick.
             let files_rect = self.commit_files_region();
             let over_files =
                 files_rect.is_some_and(|rect| Self::rect_contains(rect, mouse.column, mouse.row));
@@ -957,6 +1028,7 @@ impl App {
                 }
                 return;
             }
+            // A click gives the focus to the pane under it.
             if click && self.show_commit_diff {
                 if Self::rect_contains(list_rect, mouse.column, mouse.row) {
                     self.commit_list_focus = CommitListFocus::List;
@@ -969,6 +1041,7 @@ impl App {
                     self.commit_list_focus = CommitListFocus::Diff;
                 }
             }
+            // A click on a row of the list selects it.
             if click && let Some(visible_idx) = self.commit_list_row_at(mouse.column, mouse.row) {
                 self.list_state.select(Some(visible_idx));
                 self.commit_diff_scroll = 0;
@@ -976,6 +1049,8 @@ impl App {
                 self.schedule_selected_stats_load();
                 return;
             }
+            // The Details pane is live only for the "Uncommitted changes"
+            // row: there it lists files and can be scrolled.
             if (up || down || click)
                 && self.working_tree_selected()
                 && let Some(details) = self.commit_details_region()
@@ -994,6 +1069,8 @@ impl App {
                 }
                 return;
             }
+            // The wheel scrolls the pane it is over, whatever has the
+            // focus; over the list it moves the selection.
             if up || down {
                 if let Some((info_rect, _)) = diff_sections
                     && Self::rect_contains(info_rect, mouse.column, mouse.row)
@@ -1048,6 +1125,8 @@ impl App {
                 }
             }
         } else if up || down {
+            // The pane positions are not known (no screen size yet): the
+            // wheel still moves the selection.
             if up {
                 self.move_up();
             } else {
@@ -1055,5 +1134,1069 @@ impl App {
             }
             self.schedule_selected_stats_load();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{
+        app_with, commit, draw, linear, merge_chain, press, press_all, rows_of, screen,
+        set_screen,
+    };
+    use crate::app::models::{
+        CommitListFocus, ConfirmAction, ContextMenuAction, Mode, ResizeTarget, parse_diff_files,
+    };
+    use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    /// Sends one mouse event without modifiers; `true` when it quits.
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) -> bool {
+        app.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    // ── The other views: a click selects the row under it ────────────────
+
+    /// An app on a repository with a remote, the screen 140 x 30.
+    fn other_view_app(name: &str) -> (App, std::path::PathBuf) {
+        let dir = crate::git::refs::testing::repo(name);
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 140, 30))));
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        (app, dir)
+    }
+
+    fn end_other_view(dir: &std::path::Path) {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Stashes: a click on a stash selects it and shows its changes; a
+    /// click on the changes gives them the focus; a click on the border
+    /// or under the last stash changes nothing.
+    #[test]
+    fn a_click_selects_a_stash() {
+        use crate::git::refs::testing::run;
+        let (mut app, dir) = other_view_app("mouse-stash");
+        for n in 1..=3 {
+            std::fs::write(dir.join("a.txt"), format!("stash {n}\n")).unwrap();
+            run(&dir, &["stash", "push", "-q", "-m", &format!("idea {n}")]);
+        }
+        app.enter_stash();
+        let (list, diff, _) = app.stash_regions().unwrap();
+        let message = |app: &App| app.stash.as_ref().unwrap().selected().unwrap().message.clone();
+        assert!(message(&app).contains("idea 3"), "newest first");
+        click(&mut app, list.x + 4, list.y + 1 + 2);
+        assert!(message(&app).contains("idea 1"), "{}", message(&app));
+        assert!(app.stash.as_ref().unwrap().diff_lines.iter().any(|line| line.contains("stash 1")));
+        assert!(!app.stash.as_ref().unwrap().diff_focused);
+        // The border and the empty rows under the list.
+        click(&mut app, list.x + 4, list.y);
+        click(&mut app, list.x + 4, list.y + 1 + 9);
+        assert!(message(&app).contains("idea 1"));
+        click(&mut app, diff.x + 4, diff.y + 2);
+        assert!(app.stash.as_ref().unwrap().diff_focused);
+        assert!(message(&app).contains("idea 1"), "the selection stays");
+        end_other_view(&dir);
+    }
+
+    /// Branches: a click on a row of the list selects that ref (the rows
+    /// start under the column header); a click on the commits pane gives
+    /// it the focus; the header and the border select nothing.
+    #[test]
+    fn a_click_selects_a_branch() {
+        use crate::app::features::refs::RefsFocus;
+        let (mut app, dir) = other_view_app("mouse-refs");
+        app.enter_refs(crate::git::RefGroup::Local);
+        let (list, commits, _, _) = app.refs_regions().unwrap();
+        let names: Vec<String> = {
+            let refs = app.refs.as_ref().unwrap();
+            refs.rows.iter().map(|index| refs.entries[*index].name.clone()).collect()
+        };
+        assert!(names.len() >= 3, "{names:?}");
+        let selected = |app: &App| app.refs.as_ref().unwrap().selected().unwrap().name.clone();
+        // Border, then the header: the first ref is on the third row.
+        for (row, name) in names.iter().enumerate().rev() {
+            click(&mut app, list.x + 6, list.y + 2 + row as u16);
+            assert_eq!(&selected(&app), name, "row {row}");
+        }
+        let before = selected(&app);
+        click(&mut app, list.x + 6, list.y);
+        click(&mut app, list.x + 6, list.y + 1);
+        click(&mut app, list.x + 6, list.y + 2 + names.len() as u16 + 3);
+        assert_eq!(selected(&app), before, "border, header and empty rows select nothing");
+        assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::List);
+        assert!(commits.width > 0, "140 columns: the commits pane is there");
+        click(&mut app, commits.x + 4, commits.y + 1);
+        assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::Commits);
+        assert_eq!(selected(&app), before);
+        end_other_view(&dir);
+    }
+
+    /// Options: a click on a line selects it and changes no value; a
+    /// click on the button under the list presses it (it asks, or says
+    /// that there is nothing to restore); the wheel moves the selection.
+    #[test]
+    fn a_click_selects_an_option_and_never_changes_it() {
+        let (mut app, dir) = other_view_app("mouse-options");
+        press(&mut app, KeyCode::Char('O'));
+        let (list, _, button) = app.options_regions().unwrap();
+        let before = app.current_settings();
+        let selected = |app: &App| app.options.as_ref().unwrap().list_state.selected();
+        click(&mut app, list.x + 6, list.y + 1 + 4);
+        assert_eq!(selected(&app), Some(4));
+        click(&mut app, list.x + 6, list.y + 1 + 2);
+        click(&mut app, list.x + 6, list.y + 1 + 2);
+        assert_eq!(selected(&app), Some(2), "a second click is no Enter here");
+        assert_eq!(app.current_settings(), before, "no value changed");
+        mouse(&mut app, MouseEventKind::ScrollDown, list.x + 6, list.y + 3);
+        assert_eq!(selected(&app), Some(3));
+        mouse(&mut app, MouseEventKind::ScrollUp, list.x + 6, list.y + 3);
+        assert_eq!(selected(&app), Some(2));
+        // The button: everything is at its default, so it says so.
+        click(&mut app, button.x + 6, button.y + 2);
+        assert!(app.options.as_ref().unwrap().button_focused);
+        assert!(matches!(app.mode(), Mode::Options));
+        assert!(app.status_message.as_deref().is_some_and(|said| said.contains("already")), "{:?}", app.status_message);
+        // With something to restore, the click asks — No preselected.
+        click(&mut app, list.x + 6, list.y + 1 + 2);
+        press(&mut app, KeyCode::Char(' '));
+        assert_ne!(app.current_settings(), before);
+        click(&mut app, button.x + 6, button.y + 2);
+        assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::RestoreOptions { .. }, false)));
+        end_other_view(&dir);
+    }
+
+    /// A left button press.
+    fn click(app: &mut App, column: u16, row: u16) -> bool {
+        mouse(app, MouseEventKind::Down(MouseButton::Left), column, row)
+    }
+
+    /// A right button press.
+    fn right_click(app: &mut App, column: u16, row: u16) -> bool {
+        mouse(app, MouseEventKind::Down(MouseButton::Right), column, row)
+    }
+
+    /// One wheel notch down at that cell.
+    fn wheel_down(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::ScrollDown, column, row);
+    }
+
+    /// One wheel notch up at that cell.
+    fn wheel_up(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::ScrollUp, column, row);
+    }
+
+    /// `len` commits on a 100x30 terminal, the first selected. The list
+    /// takes rows 1..21 (commits from row 2), the details 21..29.
+    fn list(len: usize, name: &str) -> App {
+        let mut app = app_with(linear(len), name);
+        set_screen(100, 30);
+        app.list_state.select(Some(0));
+        app
+    }
+
+    /// The same with the diff pane shown: list 40 columns, to its right
+    /// the info pane over the Files column and the patch.
+    fn list_with_diff(len: usize, name: &str) -> App {
+        let mut app = list(len, name);
+        app.show_commit_diff = true;
+        app
+    }
+
+    /// Gives the selected commit a diff of three files of five lines each.
+    fn give_diff(app: &mut App) {
+        let hash = app.selected_commit().unwrap().hash.clone();
+        let lines: Vec<String> = ["one.rs", "two.rs", "three.rs"]
+            .iter()
+            .flat_map(|file| {
+                [
+                    format!("diff --git a/{file} b/{file}"),
+                    format!("--- a/{file}"),
+                    format!("+++ b/{file}"),
+                    "@@ -1 +1 @@".to_string(),
+                    format!("+line of {file}"),
+                ]
+            })
+            .collect();
+        app.commit_diff_file_cache
+            .insert(hash.clone(), parse_diff_files(&lines));
+        app.commit_diff_cache.insert(hash, lines);
+    }
+
+    /// A point inside `rect`, off its border.
+    fn inside(rect: Rect) -> (u16, u16) {
+        (rect.x + 2, rect.y + 2)
+    }
+
+    // ── The list ─────────────────────────────────────────────────────────
+
+    /// A click anywhere on a commit row selects it, resets the diff scroll
+    /// and asks for the commit's details.
+    #[test]
+    fn click_on_a_row_selects_it() {
+        let mut app = list(30, "mouse-click-row");
+        app.commit_diff_scroll = 7;
+        app.commit_diff_info_scroll = 3;
+        // Row 1 is the top border of the list; the first commit is on row 2.
+        click(&mut app, 10, 2 + 4);
+        assert_eq!(app.list_state.selected(), Some(4));
+        assert_eq!((app.commit_diff_scroll, app.commit_diff_info_scroll), (0, 0));
+        assert!(app.selected_stats_due_at.is_some(), "its details are asked for");
+        click(&mut app, 99, 2);
+        assert_eq!(app.list_state.selected(), Some(0), "the whole width of the row");
+    }
+
+    /// The row under the mouse is counted from the first row shown.
+    #[test]
+    fn click_selects_the_row_shown_there_in_a_scrolled_list() {
+        let mut app = list(60, "mouse-click-scrolled");
+        *app.list_state.offset_mut() = 20;
+        app.list_state.select(Some(25));
+        click(&mut app, 10, 2);
+        assert_eq!(app.list_state.selected(), Some(20));
+        click(&mut app, 10, 2 + 17);
+        assert_eq!(app.list_state.selected(), Some(37), "the last row shown");
+    }
+
+    /// Borders, the empty part of the list, the details and the status line
+    /// are no rows: the selection stays.
+    #[test]
+    fn click_beside_the_rows_selects_nothing() {
+        let mut app = list(3, "mouse-click-nothing");
+        app.list_state.select(Some(1));
+        for (column, row) in [
+            (10, 1),  // top border of the list
+            (10, 5),  // inside the list, under the last commit
+            (10, 20), // bottom border of the list
+            (10, 24), // details pane
+            (10, 29), // status line
+        ] {
+            click(&mut app, column, row);
+            assert_eq!(app.list_state.selected(), Some(1), "({column}, {row})");
+        }
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+    }
+
+    /// One notch moves the selection one row and stops at both ends; over
+    /// the details and the status line it does nothing.
+    #[test]
+    fn wheel_over_the_list_moves_the_selection_one_row() {
+        let mut app = list(3, "mouse-wheel-list");
+        app.commit_diff_scroll = 4;
+        wheel_down(&mut app, 10, 10);
+        assert_eq!(app.list_state.selected(), Some(1));
+        assert_eq!(app.commit_diff_scroll, 0);
+        wheel_down(&mut app, 10, 10);
+        wheel_down(&mut app, 10, 10);
+        assert_eq!(app.list_state.selected(), Some(2), "stops at the last row");
+        wheel_up(&mut app, 10, 10);
+        assert_eq!(app.list_state.selected(), Some(1));
+        wheel_up(&mut app, 10, 10);
+        wheel_up(&mut app, 10, 10);
+        assert_eq!(app.list_state.selected(), Some(0), "stops at the first row");
+        // Over the details pane and the status line the wheel is no key.
+        wheel_down(&mut app, 10, 25);
+        wheel_down(&mut app, 10, 29);
+        assert_eq!(app.list_state.selected(), Some(0));
+    }
+
+    /// The squash picker is the list with marks: click and wheel pick rows.
+    #[test]
+    fn click_and_wheel_work_in_the_squash_picker() {
+        let mut app = list(6, "mouse-squash");
+        press(&mut app, KeyCode::Char('C'));
+        assert!(matches!(app.mode(), Mode::Squash));
+        click(&mut app, 10, 2 + 3);
+        assert_eq!(app.list_state.selected(), Some(3));
+        wheel_down(&mut app, 10, 10);
+        assert_eq!(app.list_state.selected(), Some(4));
+        press(&mut app, KeyCode::Char(' '));
+        assert!(app.squash.as_ref().unwrap().squash_set.contains(&4));
+        assert_eq!(app.squash.as_ref().unwrap().base_idx, 0, "the base stays");
+    }
+
+    // ── Panes of the diff ────────────────────────────────────────────────
+
+    /// With the diff pane shown a click focuses the pane it lands in;
+    /// without it the focus never leaves the list.
+    #[test]
+    fn click_gives_the_focus_to_the_pane_under_it() {
+        let mut app = list_with_diff(10, "mouse-focus");
+        let (list_rect, _) = app.commit_list_regions().unwrap();
+        let (info, patch) = app.commit_diff_regions().unwrap();
+        let files = app.commit_files_region().unwrap();
+        for (rect, focus) in [
+            (info, CommitListFocus::DiffInfo),
+            (patch, CommitListFocus::Diff),
+            (files, CommitListFocus::Files),
+            (list_rect, CommitListFocus::List),
+        ] {
+            let (column, row) = inside(rect);
+            click(&mut app, column, row);
+            assert_eq!(app.commit_list_focus, focus);
+        }
+        assert_eq!(app.list_state.selected(), Some(1), "the click in the list selected too");
+        // Without the diff pane a click never moves the focus.
+        let mut app = list(10, "mouse-focus-no-diff");
+        click(&mut app, 80, 10);
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+    }
+
+    /// The wheel scrolls the pane it is over, three lines a notch, whatever
+    /// has the focus; the selection stays.
+    #[test]
+    fn wheel_over_a_diff_pane_scrolls_that_pane() {
+        let mut app = list_with_diff(10, "mouse-wheel-panes");
+        app.list_state.select(Some(4));
+        let (info, patch) = app.commit_diff_regions().unwrap();
+        let (column, row) = inside(patch);
+        wheel_down(&mut app, column, row);
+        assert_eq!((app.commit_diff_scroll, app.commit_diff_info_scroll), (3, 0));
+        wheel_down(&mut app, column, row);
+        assert_eq!(app.commit_diff_scroll, 6);
+        wheel_up(&mut app, column, row);
+        assert_eq!(app.commit_diff_scroll, 3);
+        wheel_up(&mut app, column, row);
+        wheel_up(&mut app, column, row);
+        assert_eq!(app.commit_diff_scroll, 0, "stops at the first line");
+
+        let (column, row) = inside(info);
+        wheel_down(&mut app, column, row);
+        assert_eq!((app.commit_diff_scroll, app.commit_diff_info_scroll), (0, 3));
+        wheel_up(&mut app, column, row);
+        assert_eq!(app.commit_diff_info_scroll, 0);
+
+        assert_eq!(app.list_state.selected(), Some(4));
+        assert_eq!(app.commit_list_focus, CommitListFocus::List, "the wheel gives no focus");
+    }
+
+    /// Many wheel events between two frames (a fast trackpad) move a pane
+    /// by a page at most: nothing is skipped unseen.
+    #[test]
+    fn wheel_burst_scrolls_a_page_at_most_between_two_frames() {
+        let mut app = list_with_diff(10, "mouse-wheel-burst");
+        let (_, patch) = app.commit_diff_regions().unwrap();
+        let page = crate::app::layout::pane_page_step(patch);
+        let (column, row) = inside(patch);
+        for _ in 0..50 {
+            wheel_down(&mut app, column, row);
+        }
+        assert_eq!(app.commit_diff_scroll, page);
+    }
+
+    /// A click on a file shows only its lines, "All files" shows all again;
+    /// a click under the last file only takes the focus.
+    #[test]
+    fn click_in_the_files_column_picks_a_file() {
+        let mut app = list_with_diff(10, "mouse-files");
+        give_diff(&mut app);
+        let files = app.commit_files_region().unwrap();
+        // Inside the border: "All files", then the three files.
+        click(&mut app, files.x + 2, files.y + 1 + 2);
+        assert_eq!(app.commit_list_focus, CommitListFocus::Files);
+        assert_eq!(app.diff_file_only(), Some(1), "the second file");
+        assert_eq!(app.shown_diff_lines().unwrap().len(), 5, "only its lines");
+        click(&mut app, files.x + 2, files.y + 1);
+        assert_eq!(app.diff_file_only(), None, "All files");
+        assert_eq!(app.shown_diff_lines().unwrap().len(), 15);
+        assert_eq!(app.commit_diff_scroll, 5, "at the file that was shown");
+        // Under the last file: the focus, no pick.
+        click(&mut app, files.x + 2, files.y + 1 + 6);
+        assert_eq!(app.diff_file_only(), None);
+        assert_eq!(app.list_state.selected(), Some(0), "the list is untouched");
+    }
+
+    /// The wheel moves the picked file and stops at the last one; it gives
+    /// no focus and leaves the list alone.
+    #[test]
+    fn wheel_over_the_files_column_moves_the_pick() {
+        let mut app = list_with_diff(10, "mouse-files-wheel");
+        give_diff(&mut app);
+        let files = app.commit_files_region().unwrap();
+        let (column, row) = inside(files);
+        wheel_down(&mut app, column, row);
+        assert_eq!(app.files_row(), 1);
+        wheel_down(&mut app, column, row);
+        wheel_down(&mut app, column, row);
+        wheel_down(&mut app, column, row);
+        assert_eq!(app.files_row(), 3, "stops at the last file");
+        wheel_up(&mut app, column, row);
+        assert_eq!(app.files_row(), 2);
+        assert_eq!(app.commit_list_focus, CommitListFocus::List, "the wheel gives no focus");
+        assert_eq!(app.list_state.selected(), Some(0));
+    }
+
+    /// Row 0: a click in the Details pane gives it the focus, the wheel
+    /// scrolls its file list. For a commit the pane does neither.
+    #[test]
+    fn details_pane_takes_click_and_wheel_on_the_uncommitted_changes_row() {
+        let mut app = list(5, "mouse-details");
+        let files: Vec<crate::git::FileStatus> = (0..40)
+            .map(|i| crate::git::FileStatus {
+                path: format!("file-{i}.rs"),
+                stage_state: crate::git::StageState::Unstaged,
+                status_char: 'M',
+            })
+            .collect();
+        app.set_working_tree(files);
+        app.list_state.select(Some(0));
+        let details = app.commit_details_region().unwrap();
+        let (column, row) = inside(details);
+        wheel_down(&mut app, column, row);
+        assert_eq!(app.working_tree.details_scroll, 3);
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+        wheel_up(&mut app, column, row);
+        assert_eq!(app.working_tree.details_scroll, 0);
+        click(&mut app, column, row);
+        assert_eq!(app.commit_list_focus, CommitListFocus::Details);
+        assert!(app.working_tree_selected(), "the selection stays on row 0");
+
+        app.list_state.select(Some(2));
+        app.commit_list_focus = CommitListFocus::List;
+        click(&mut app, column, row);
+        wheel_down(&mut app, column, row);
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+        assert_eq!(app.working_tree.details_scroll, 0);
+    }
+
+    // ── Merge views ──────────────────────────────────────────────────────
+
+    /// The column, on the title row of the list, where a click is `hit`.
+    fn crumb_column(app: &App, hit: crate::app::layout::BreadcrumbHit) -> u16 {
+        let (list_rect, _) = app.commit_list_regions().unwrap();
+        (list_rect.x..list_rect.right())
+            .find(|column| app.breadcrumb_click(*column, list_rect.y) == Some(hit))
+            .unwrap_or_else(|| panic!("no {hit:?} in the title"))
+    }
+
+    /// Two merge views deep: a click on a level of the breadcrumb goes
+    /// back to that level, a click on "Commits" to the whole list.
+    #[test]
+    fn click_on_the_breadcrumb_goes_back_to_that_level() {
+        use crate::app::layout::BreadcrumbHit;
+        //   0 head -> [1]; 1 M -> [4, 2]; 2 M -> [3, 5]; 3 -> [4]; 4 -> []; 5 -> [3]
+        let commits = [vec![1], vec![4, 2], vec![3, 5], vec![4], vec![], vec![3]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, parents)| commit(i, parents))
+            .collect();
+        let mut app = app_with(commits, "mouse-breadcrumb");
+        set_screen(100, 30);
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Enter);
+        app.select_commit_idx(2);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.drill_stack.len(), 2, "{:?}", app.status_message);
+        let title = screen(&mut app, 100, 30)[1].clone();
+        assert!(title.contains("Commits ▸ hash1"), "{title:?}");
+        assert!(title.contains("▸ hash2"), "{title:?}");
+
+        // On the level that is open: nothing changes.
+        let column = crumb_column(&app, BreadcrumbHit::Segment(1));
+        click(&mut app, column, 1);
+        assert_eq!(app.drill_stack.len(), 2);
+        let column = crumb_column(&app, BreadcrumbHit::Segment(0));
+        click(&mut app, column, 1);
+        assert_eq!(app.drill_stack.len(), 1);
+        assert_eq!(app.drill_stack[0].merge_hash, "hash1");
+        let column = crumb_column(&app, BreadcrumbHit::Root);
+        click(&mut app, column, 1);
+        assert!(app.drill_stack.is_empty());
+        assert_eq!(app.visible.len(), 6);
+        // Outside a merge view the title is no link.
+        assert_eq!(app.breadcrumb_click(column, 1), None);
+    }
+
+    // ── Context menu ─────────────────────────────────────────────────────
+
+    /// Right click on a commit: it is selected and the menu of the `.` key
+    /// opens at the mouse.
+    #[test]
+    fn right_click_on_a_commit_selects_it_and_opens_the_menu_there() {
+        let mut app = list(10, "mouse-menu-open");
+        app.commit_diff_scroll = 3;
+        assert!(!right_click(&mut app, 12, 2 + 5));
+        assert_eq!(app.list_state.selected(), Some(5));
+        assert_eq!(app.commit_diff_scroll, 0);
+        let menu = app.context_menu.as_ref().unwrap();
+        assert_eq!((menu.x, menu.y), (12, 7));
+        assert_eq!(menu.actions, app.commit_list_context_actions(), "the menu of the . key");
+        assert_eq!(menu.selected, 0);
+    }
+
+    /// In the info pane, the patch and the details of a commit the menu has
+    /// the copy actions.
+    #[test]
+    fn right_click_in_a_pane_of_the_commit_opens_the_copy_menu() {
+        let mut app = list_with_diff(10, "mouse-menu-panes");
+        app.list_state.select(Some(3));
+        let (info, patch) = app.commit_diff_regions().unwrap();
+        let details = app.commit_details_region().unwrap();
+        for rect in [info, patch, details] {
+            let (column, row) = inside(rect);
+            right_click(&mut app, column, row);
+            let menu = app.context_menu.take().expect("a menu");
+            assert_eq!(menu.actions, App::commit_copy_context_actions());
+            assert_eq!((menu.x, menu.y), (column, row));
+        }
+        assert_eq!(app.list_state.selected(), Some(3));
+    }
+
+    /// Nothing to copy and nothing to paste into: no menu.
+    #[test]
+    fn right_click_opens_no_menu_where_there_is_nothing_to_offer() {
+        let mut app = list(3, "mouse-menu-none");
+        right_click(&mut app, 10, 10); // inside the list, under the commits
+        assert!(app.context_menu.is_none());
+        right_click(&mut app, 10, 29); // status line
+        assert!(app.context_menu.is_none());
+    }
+
+    /// The row of the item with index `index` in the open menu.
+    fn item_row(app: &App, index: usize) -> (u16, u16) {
+        let rect = app.context_menu_rect().unwrap();
+        let menu = app.context_menu.as_ref().unwrap();
+        let row = (0..rect.height as usize)
+            .find(|row| menu.action_index_at_content_row(*row) == Some(index))
+            .unwrap();
+        (rect.x + 3, rect.y + 1 + row as u16)
+    }
+
+    /// A click on an item runs it and closes the menu; the list row under
+    /// the menu is not clicked.
+    #[test]
+    fn click_on_a_menu_item_runs_it() {
+        let mut app = list(10, "mouse-menu-run");
+        right_click(&mut app, 12, 4);
+        let at = app
+            .context_menu
+            .as_ref()
+            .unwrap()
+            .actions
+            .iter()
+            .position(|action| *action == ContextMenuAction::ViewDetails)
+            .unwrap();
+        let (column, row) = item_row(&app, at);
+        assert!(!click(&mut app, column, row));
+        assert!(app.context_menu.is_none());
+        assert!(app.show_commit_diff, "View details ran");
+        assert_eq!(app.list_state.selected(), Some(2), "no row was clicked through it");
+    }
+
+    /// The rows of the menu are where it is drawn: the item under the
+    /// click is the one whose text is there.
+    #[test]
+    fn menu_items_are_drawn_on_the_rows_the_click_reads() {
+        let mut app = list(10, "mouse-menu-drawn");
+        right_click(&mut app, 12, 4);
+        let rows = screen(&mut app, 100, 30);
+        let actions = app.context_menu.as_ref().unwrap().actions.clone();
+        for (index, action) in actions.iter().enumerate() {
+            let (_, row) = item_row(&app, index);
+            assert!(
+                rows[usize::from(row)].contains(action.label(false)),
+                "{action:?} not on row {row}: {:?}",
+                rows[usize::from(row)]
+            );
+        }
+        let text = rows.join("\n");
+        assert!(text.contains(" Menu "));
+        assert!(text.contains("- 1 [Copy hash]"));
+        assert!(text.contains("── destructive "), "the fence above the rewriting items");
+    }
+
+    /// The line that fences the rewriting items off is no item.
+    #[test]
+    fn click_on_a_separator_of_the_menu_does_nothing() {
+        let mut app = list(10, "mouse-menu-separator");
+        right_click(&mut app, 12, 4);
+        let rect = app.context_menu_rect().unwrap();
+        let menu = app.context_menu.as_ref().unwrap();
+        let separator = (0..menu.content_line_count())
+            .find(|row| menu.action_index_at_content_row(*row).is_none())
+            .expect("the menu has a separator");
+        click(&mut app, rect.x + 3, rect.y + 1 + separator as u16);
+        assert!(app.context_menu.is_some(), "still open");
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(!app.show_commit_diff);
+    }
+
+    /// A click beside the menu closes it and is not a click on what is
+    /// under it; the wheel does nothing while it is open.
+    #[test]
+    fn click_outside_the_menu_closes_it_only() {
+        for button in [MouseButton::Left, MouseButton::Right] {
+            let mut app = list(10, "mouse-menu-outside");
+            right_click(&mut app, 12, 4);
+            wheel_down(&mut app, 60, 10);
+            assert!(app.context_menu.is_some());
+            assert_eq!(app.list_state.selected(), Some(2));
+            mouse(&mut app, MouseEventKind::Down(button), 90, 2 + 7);
+            assert!(app.context_menu.is_none(), "{button:?}");
+            assert_eq!(app.list_state.selected(), Some(2), "{button:?}");
+        }
+    }
+
+    /// The menu is moved back onto the screen when it is opened near the
+    /// right or the bottom edge.
+    #[test]
+    fn menu_opened_at_the_edge_stays_on_the_screen() {
+        let mut app = list(30, "mouse-menu-edge");
+        right_click(&mut app, 99, 2 + 17);
+        let rect = app.context_menu_rect().unwrap();
+        assert!(rect.right() <= 100 && rect.bottom() <= 30, "{rect:?}");
+        assert_eq!(usize::from(rect.height), 17 + 2 + 2, "items, separators, border");
+        let rows = screen(&mut app, 100, 30);
+        assert!(rows.join("\n").contains("Reset branch to here"));
+    }
+
+    // ── Resizing panes ───────────────────────────────────────────────────
+
+    /// The mouse moved to that cell with the left button held.
+    fn drag(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::Drag(MouseButton::Left), column, row);
+    }
+
+    /// The left button let go at that cell.
+    fn release(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::Up(MouseButton::Left), column, row);
+    }
+
+    /// Dragging the list/diff border sets the list width in percent, kept
+    /// between 15 and 85; it selects no row and no text.
+    #[test]
+    fn dragging_the_border_between_list_and_diff_resizes_them() {
+        let mut app = list_with_diff(10, "mouse-resize-list");
+        app.list_state.select(Some(3));
+        let (_, diff) = app.commit_list_regions().unwrap();
+        assert_eq!(diff.x, 40, "40 % of 100 columns");
+        click(&mut app, diff.x, 10);
+        assert_eq!(app.resize_drag, Some(ResizeTarget::ListDiff));
+        assert_eq!(app.list_state.selected(), Some(3), "the press selects no row");
+        drag(&mut app, 60, 12);
+        assert_eq!(app.splits.list_pct, 60);
+        assert_eq!(app.commit_list_regions().unwrap().1.x, 60);
+        drag(&mut app, 2, 12);
+        assert_eq!(app.splits.list_pct, 15, "the list keeps 15 %");
+        drag(&mut app, 99, 12);
+        assert_eq!(app.splits.list_pct, 85, "and the diff 15 %");
+        release(&mut app, 99, 12);
+        assert_eq!(app.resize_drag, None);
+        assert!(app.text_selection.is_none(), "a resize selects no text");
+        // After the release a drag resizes nothing.
+        drag(&mut app, 50, 12);
+        assert_eq!(app.splits.list_pct, 85);
+        // The last column of the list is the border too.
+        let (_, diff) = app.commit_list_regions().unwrap();
+        click(&mut app, diff.x - 1, 10);
+        assert_eq!(app.resize_drag, Some(ResizeTarget::ListDiff));
+    }
+
+    /// The border under the info pane sets its height in percent of the
+    /// list's rows; it can be grabbed over the Files column too.
+    #[test]
+    fn dragging_the_border_under_the_info_pane_resizes_it() {
+        let mut app = list_with_diff(10, "mouse-resize-info");
+        let (list_rect, _) = app.commit_list_regions().unwrap();
+        let (_, patch) = app.commit_diff_regions().unwrap();
+        click(&mut app, patch.x + 5, patch.y);
+        assert_eq!(app.resize_drag, Some(ResizeTarget::InfoPatch));
+        drag(&mut app, patch.x + 5, list_rect.y + 15);
+        assert_eq!(app.splits.diff_info_pct, 75, "15 of the 20 rows");
+        // Over the Files column the same border is grabbed.
+        release(&mut app, 0, 0);
+        let files = app.commit_files_region().unwrap();
+        click(&mut app, files.x + 3, files.y);
+        assert_eq!(app.resize_drag, Some(ResizeTarget::InfoPatch));
+    }
+
+    /// The right border of the Files column sets its width in percent of
+    /// the diff column.
+    #[test]
+    fn dragging_the_border_of_the_files_column_resizes_it() {
+        let mut app = list_with_diff(10, "mouse-resize-files");
+        let (_, diff) = app.commit_list_regions().unwrap();
+        let files = app.commit_files_region().unwrap();
+        click(&mut app, files.right(), files.y + 3);
+        assert_eq!(app.resize_drag, Some(ResizeTarget::FilesPatch));
+        drag(&mut app, diff.x + 30, files.y + 3);
+        assert_eq!(app.splits.files_pct, 50, "30 of the 60 columns");
+        assert_eq!(app.commit_list_focus, CommitListFocus::List, "no pane was clicked");
+    }
+
+    /// The top border of the details sets their height, kept between 3 and
+    /// 20 rows.
+    #[test]
+    fn dragging_the_top_of_the_details_resizes_them() {
+        let mut app = list(10, "mouse-resize-details");
+        let details = app.commit_details_region().unwrap();
+        assert_eq!((details.y, details.height), (21, 8));
+        click(&mut app, 30, details.y);
+        assert_eq!(app.resize_drag, Some(ResizeTarget::DetailsTop));
+        drag(&mut app, 30, 17);
+        assert_eq!(app.splits.details_height, 12);
+        assert_eq!(app.commit_details_region().unwrap().y, 17);
+        drag(&mut app, 30, 28);
+        assert_eq!(app.splits.details_height, 3, "three rows at least");
+        drag(&mut app, 30, 1);
+        assert_eq!(app.splits.details_height, 20, "twenty at most");
+        release(&mut app, 30, 1);
+        assert_eq!(app.resize_drag, None);
+    }
+
+    // ── Selecting text ───────────────────────────────────────────────────
+
+    /// A drag selects the text it runs over; the text is read from what is
+    /// drawn.
+    #[test]
+    fn dragging_selects_the_text_under_it() {
+        let mut app = list(5, "mouse-select-drag");
+        let rows = screen(&mut app, 100, 30);
+        let row = rows.iter().position(|row| row.contains("subject-2")).unwrap();
+        let byte = rows[row].find("subject-2").unwrap();
+        let column = rows[row][..byte].chars().count() as u16;
+        click(&mut app, column, row as u16);
+        assert!(app.text_selection.is_none(), "a click selects no text");
+        drag(&mut app, column + 6, row as u16);
+        assert!(app.text_selection.is_some());
+        release(&mut app, column + 8, row as u16);
+        screen(&mut app, 100, 30);
+        assert_eq!(app.text_selection.as_ref().unwrap().text, "subject-2");
+        assert_eq!(app.list_state.selected(), Some(2), "the press selected the row");
+
+        // What is selected is drawn highlighted.
+        let buffer = draw(&mut app, 100, 30);
+        assert_eq!(buffer[(column, row as u16)].bg, crate::ui::helpers::MUTED);
+        assert_ne!(buffer[(column + 9, row as u16)].bg, crate::ui::helpers::MUTED);
+
+        // A click elsewhere drops the selection.
+        click(&mut app, 5, 2);
+        assert!(app.text_selection.is_none());
+    }
+
+    /// A drag stays inside the pane it started in.
+    #[test]
+    fn selection_does_not_leave_its_pane() {
+        let mut app = list_with_diff(5, "mouse-select-pane");
+        screen(&mut app, 100, 30);
+        let (list_rect, _) = app.commit_list_regions().unwrap();
+        click(&mut app, list_rect.x + 12, 2);
+        drag(&mut app, 90, 2);
+        release(&mut app, 90, 2);
+        let buffer = draw(&mut app, 100, 30);
+        let selection = app.text_selection.as_ref().unwrap();
+        assert_eq!(selection.panel_end_column, list_rect.right() - 2);
+        assert_eq!(buffer[(list_rect.right() - 2, 2)].bg, crate::ui::helpers::MUTED);
+        assert_ne!(buffer[(list_rect.right() + 3, 2)].bg, crate::ui::helpers::MUTED);
+        assert!(!selection.text.contains('│'), "{:?}", selection.text);
+    }
+
+    /// Double click: the word. Each further click there takes more: the
+    /// next word, the rest of the row, the rest of the pane, the whole pane.
+    #[test]
+    fn double_click_selects_a_word_and_further_clicks_take_more() {
+        let mut app = list(5, "mouse-select-word");
+        let rows = screen(&mut app, 100, 30);
+        let row = rows.iter().position(|row| row.contains("hash3")).unwrap() as u16;
+        let byte = rows[usize::from(row)].find("hash3").unwrap();
+        let column = rows[usize::from(row)][..byte].chars().count() as u16 + 2;
+        let click_again = |app: &mut App| -> String {
+            click(app, column, row);
+            screen(app, 100, 30);
+            app.text_selection
+                .as_ref()
+                .map(|selection| selection.text.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(click_again(&mut app), "", "one click selects no text");
+        assert_eq!(app.list_state.selected(), Some(3), "it selects the row");
+        assert_eq!(click_again(&mut app), "hash3", "the word");
+        let two_words = click_again(&mut app);
+        assert!(
+            two_words.starts_with("hash3 ") && !two_words.contains("subject"),
+            "the next word too: {two_words:?}"
+        );
+        let to_row_end = click_again(&mut app);
+        assert!(
+            to_row_end.starts_with(&two_words) && to_row_end.ends_with("subject-3"),
+            "to the end of the row: {to_row_end:?}"
+        );
+        let to_pane_end = click_again(&mut app);
+        assert!(
+            to_pane_end.ends_with("subject-4") && !to_pane_end.contains("subject-2"),
+            "to the end of the pane: {to_pane_end:?}"
+        );
+        let whole_pane = click_again(&mut app);
+        assert!(
+            whole_pane.starts_with("hash0 ") && whole_pane.ends_with("subject-4"),
+            "the whole pane: {whole_pane:?}"
+        );
+        assert_eq!(whole_pane.lines().count(), 5, "one line a commit");
+        assert_eq!(click_again(&mut app), whole_pane, "nothing more to take");
+        assert_eq!(app.list_state.selected(), Some(3));
+        // Esc drops the selection.
+        press(&mut app, KeyCode::Esc);
+        assert!(app.text_selection.is_none());
+    }
+
+    /// With text selected the right click offers to copy it, first.
+    #[test]
+    fn right_click_with_a_selection_offers_to_copy_it() {
+        let mut app = list(5, "mouse-select-menu");
+        app.text_selection = Some(crate::app::models::TextSelection {
+            text: "picked".into(),
+            ..Default::default()
+        });
+        right_click(&mut app, 10, 29);
+        let menu = app.context_menu.as_ref().unwrap();
+        assert_eq!(menu.actions, vec![ContextMenuAction::CopySelection]);
+        // Beside the menu: it closes, the selection stays.
+        right_click(&mut app, 50, 15);
+        assert!(app.context_menu.is_none() && app.text_selection.is_some());
+        right_click(&mut app, 12, 3);
+        let menu = app.context_menu.as_ref().unwrap();
+        assert_eq!(menu.actions[0], ContextMenuAction::CopySelection);
+        assert_eq!(menu.actions[1], ContextMenuAction::CopyHash);
+        assert_eq!(menu.shortcut_for(0), 0, "0 copies the selection");
+        assert_eq!(menu.shortcut_for(1), 1, "the other numbers stay");
+    }
+
+    // ── Help popup ───────────────────────────────────────────────────────
+
+    /// Ten commits, the fifth selected, with the help of the list open.
+    fn list_with_help(name: &str) -> App {
+        let mut app = list(10, name);
+        app.list_state.select(Some(4));
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.show_help);
+        app
+    }
+
+    /// [X] and [ OK ] close the help; the list behind is not clicked.
+    #[test]
+    fn click_on_the_close_controls_of_the_help_closes_it() {
+        use crate::app::layout::{help_close_rect, help_ok_rect};
+        for control in [help_close_rect, help_ok_rect] {
+            let mut app = list_with_help("mouse-help-close");
+            let rect = control(app.help_popup_rect().unwrap());
+            // Its last cell: the whole control is the button.
+            assert!(!click(&mut app, rect.right() - 1, rect.y));
+            assert!(!app.show_help);
+            assert_eq!(app.list_state.selected(), Some(4));
+        }
+    }
+
+    /// Clicks on the help text or its border do nothing, right clicks too.
+    #[test]
+    fn click_inside_the_help_text_keeps_it_open() {
+        let mut app = list_with_help("mouse-help-inside");
+        let popup = app.help_popup_rect().unwrap();
+        click(&mut app, popup.x + 5, popup.y + 4);
+        right_click(&mut app, popup.x + 5, popup.y + 4);
+        assert!(app.show_help);
+        // The top border beside [X] is inside too.
+        click(&mut app, popup.x + 1, popup.y);
+        assert!(app.show_help);
+        assert!(app.context_menu.is_none());
+    }
+
+    /// A click beside the popup closes it and is not a click on the list.
+    #[test]
+    fn click_outside_the_help_closes_it_only() {
+        let mut app = list_with_help("mouse-help-outside");
+        let popup = app.help_popup_rect().unwrap();
+        assert!(popup.x > 3, "there is a list row left of the popup");
+        click(&mut app, 2, 2 + 1);
+        assert!(!app.show_help);
+        assert_eq!(app.list_state.selected(), Some(4), "row 1 was not selected");
+        // The next click is the list's again.
+        click(&mut app, 2, 2 + 1);
+        assert_eq!(app.list_state.selected(), Some(1));
+    }
+
+    /// The wheel scrolls the help, three lines a notch, between its first
+    /// and its last line; the list behind does not move.
+    #[test]
+    fn wheel_scrolls_the_help() {
+        let mut app = list_with_help("mouse-help-wheel");
+        let popup = app.help_popup_rect().unwrap();
+        let last = crate::app::layout::help_max_scroll(app.help_lines().len(), popup);
+        assert!(last > 20);
+        wheel_down(&mut app, 50, 15);
+        assert_eq!(app.help_scroll, 3);
+        wheel_up(&mut app, 50, 15);
+        wheel_up(&mut app, 50, 15);
+        assert_eq!(app.help_scroll, 0, "stops at the first line");
+        // To the end: a frame is drawn between the notches, as on screen.
+        for _ in 0..last {
+            wheel_down(&mut app, 50, 15);
+            draw(&mut app, 100, 30);
+        }
+        assert_eq!(app.help_scroll, last, "stops at the last line");
+        let text = rows_of(&draw(&mut app, 100, 30)).join("\n");
+        assert!(text.contains("q          quit"));
+        assert_eq!(app.list_state.selected(), Some(4));
+        // Outside the popup the wheel scrolls it as well.
+        wheel_up(&mut app, 1, 1);
+        assert_eq!(app.help_scroll, last - 3);
+    }
+
+    // ── Popups over the list ─────────────────────────────────────────────
+
+    /// Under About, a click closes About and nothing else; the wheel does
+    /// nothing.
+    #[test]
+    fn about_closes_on_a_click_and_takes_the_wheel() {
+        let mut app = list(10, "mouse-about");
+        app.show_about = true;
+        wheel_down(&mut app, 10, 10);
+        assert!(app.show_about);
+        assert_eq!(app.list_state.selected(), Some(0));
+        click(&mut app, 10, 2 + 5);
+        assert!(!app.show_about);
+        assert_eq!(app.list_state.selected(), Some(0));
+    }
+
+    /// The edit form: a click beside it cancels, a click on it does not.
+    #[test]
+    fn click_outside_the_edit_form_cancels_it() {
+        let mut app = list(10, "mouse-edit");
+        app.list_state.select(Some(2));
+        press(&mut app, KeyCode::Char('e'));
+        let popup = app.edit_popup_rect().unwrap();
+        click(&mut app, popup.x + 2, popup.y + 2);
+        assert!(matches!(app.mode(), Mode::Edit));
+        wheel_down(&mut app, 1, 10);
+        assert_eq!(app.list_state.selected(), Some(2), "the list is behind a popup");
+        click(&mut app, 0, 2 + 6);
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(app.edit.is_none());
+        assert_eq!(app.list_state.selected(), Some(2), "no row was clicked");
+    }
+
+    /// A click beside the search popup closes it and selects no row.
+    #[test]
+    fn click_outside_the_search_popup_cancels_the_search() {
+        let mut app = list(10, "mouse-search");
+        app.list_state.select(Some(2));
+        press_all(&mut app, &[KeyCode::Char('/'), KeyCode::Char('x')]);
+        let popup = app.search_popup_rect().unwrap();
+        assert!(popup.y > 0);
+        click(&mut app, 0, 29);
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert_eq!(app.list_state.selected(), Some(2));
+    }
+
+    /// A question: its buttons answer, a click beside it is Esc (no).
+    #[test]
+    fn clicks_answer_a_confirm_popup() {
+        let ask = |name: &str| {
+            let mut app = list(10, name);
+            app.nav.push(Mode::Confirm(ConfirmAction::Quit, false));
+            let rects = app.confirm_popup_button_rects().unwrap();
+            (app, rects)
+        };
+        let (mut app, (_, yes, _)) = ask("mouse-confirm-yes");
+        assert!(click(&mut app, yes.x + 1, yes.y), "Yes on Quit quits");
+
+        let (mut app, (_, _, no)) = ask("mouse-confirm-no");
+        assert!(!click(&mut app, no.x + 1, no.y));
+        assert!(matches!(app.mode(), Mode::Normal));
+
+        let (mut app, (popup, _, _)) = ask("mouse-confirm-outside");
+        assert!(!click(&mut app, popup.x + 1, popup.y + 1), "on the popup: nothing");
+        assert!(matches!(app.mode(), Mode::Confirm(..)));
+        assert!(!right_click(&mut app, yes_far(popup).0, yes_far(popup).1));
+        assert!(matches!(app.mode(), Mode::Normal), "beside it: Esc");
+        assert_eq!(app.list_state.selected(), Some(0));
+    }
+
+    /// A point well outside `popup`.
+    fn yes_far(popup: Rect) -> (u16, u16) {
+        (popup.x.saturating_sub(3), popup.y.saturating_sub(2))
+    }
+
+    /// The squash message editor: Cancel goes back to the picker, Save asks
+    /// before anything is rewritten, a click beside the popup is Esc.
+    #[test]
+    fn clicks_press_the_buttons_of_the_squash_message_editor() {
+        let editor = |name: &str| {
+            let mut app = list(5, name);
+            app.yes = false;
+            press_all(
+                &mut app,
+                &[
+                    KeyCode::Char('C'),
+                    KeyCode::Down,
+                    KeyCode::Char(' '),
+                    KeyCode::Enter,
+                ],
+            );
+            assert!(matches!(app.mode(), Mode::SquashMessage));
+            let rects = app.multiline_editor_button_rects().unwrap();
+            (app, rects)
+        };
+        let (mut app, (_, save, _)) = editor("mouse-editor-save");
+        click(&mut app, save.x + 1, save.y);
+        match app.mode() {
+            Mode::Confirm(ConfirmAction::Squash { squash_hashes, .. }, false) => {
+                assert_eq!(squash_hashes, &vec!["hash1".to_string()]);
+            }
+            other => panic!("Save should ask: {other:?}"),
+        }
+
+        let (mut app, (_, _, cancel)) = editor("mouse-editor-cancel");
+        click(&mut app, cancel.x + 1, cancel.y);
+        assert!(matches!(app.mode(), Mode::Squash));
+        assert!(app.squash_msg.is_none());
+        assert_eq!(app.selected_commit_index(), Some(0), "on the base again");
+
+        // The wheel moves the cursor a line, and stops at both ends.
+        let (mut app, (popup, _, _)) = editor("mouse-editor-wheel");
+        let line = |app: &App| app.squash_msg.as_ref().unwrap().editor.cursor_line;
+        let last = app.squash_msg.as_ref().unwrap().editor.lines.len() - 1;
+        assert!(last > 0, "two messages, two lines");
+        let start = line(&app);
+        for _ in 0..last + 2 {
+            wheel_down(&mut app, popup.x + 3, popup.y + 2);
+        }
+        assert_eq!(line(&app), last);
+        wheel_up(&mut app, popup.x + 3, popup.y + 2);
+        assert_eq!(line(&app), last - 1);
+        assert!(start <= last);
+        assert!(matches!(app.mode(), Mode::SquashMessage));
+
+        let (mut app, (popup, _, _)) = editor("mouse-editor-outside");
+        click(&mut app, popup.x + 3, popup.y + 2);
+        assert!(matches!(app.mode(), Mode::SquashMessage), "inside: nothing");
+        click(&mut app, 0, 0);
+        assert!(matches!(app.mode(), Mode::Squash), "beside it: cancel");
+    }
+
+    /// The "… hidden" row of a collapsed branch is a row like the others
+    /// for the wheel and the click; it has no menu.
+    #[test]
+    fn hidden_commits_row_takes_wheel_and_click_but_has_no_menu() {
+        let mut app = app_with(merge_chain(), "mouse-merge-chain");
+        set_screen(100, 30);
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Char(' '));
+        // 0, 1, [2 hidden], 4, 5: the hidden row is a row like the others.
+        wheel_down(&mut app, 10, 5);
+        assert_eq!(app.list_state.selected(), Some(2));
+        assert_eq!(app.selected_commit_index(), None);
+        click(&mut app, 10, 2 + 3);
+        assert_eq!(app.selected_commit_index(), Some(4));
+        // A right click on the hidden row selects it; no commit, no menu.
+        right_click(&mut app, 10, 2 + 2);
+        assert_eq!(app.list_state.selected(), Some(2));
+        assert!(app.context_menu.is_none());
     }
 }

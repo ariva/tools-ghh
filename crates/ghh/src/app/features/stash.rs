@@ -8,17 +8,25 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 use std::path::Path;
 
+/// What the stash screen shows: the list, and the patch and stat of the
+/// selected stash.
 pub struct StashState {
+    /// Newest first, as `git stash list` gives them: row 0 is `stash@{0}`.
     pub entries: Vec<StashEntry>,
     pub list_state: ListState,
+    /// The patch of the selected stash, or one line with the error.
     pub diff_lines: Vec<String>,
+    /// First patch line shown.
     pub diff_scroll: usize,
     /// `git stash show --stat` lines, summary line first.
     pub stat_lines: Vec<String>,
+    /// The patch pane has the focus (Tab): the movement keys scroll it
+    /// instead of moving the selection.
     pub diff_focused: bool,
 }
 
 impl StashState {
+    /// The stashes of the repository, the first one selected.
     pub fn new(repo_path: &Path) -> git::Result<Self> {
         let mut state = Self {
             entries: Vec::new(),
@@ -40,6 +48,7 @@ impl StashState {
         Ok(())
     }
 
+    /// The stash under the cursor; `None` when the list is empty.
     pub fn selected(&self) -> Option<&StashEntry> {
         self.list_state.selected().and_then(|i| self.entries.get(i))
     }
@@ -67,6 +76,7 @@ impl StashState {
         }
     }
 
+    /// Scroll the patch by `delta` lines, stopping at its first and last line.
     pub fn scroll_diff(&mut self, delta: isize) {
         let max = self.diff_lines.len().saturating_sub(1);
         self.diff_scroll = self.diff_scroll.saturating_add_signed(delta).min(max);
@@ -74,6 +84,7 @@ impl StashState {
 }
 
 impl App {
+    /// Open the stash view (`6` or `S`). An empty list opens too and says so.
     pub(crate) fn enter_stash(&mut self) {
         match StashState::new(&self.repo_path) {
             Ok(state) => {
@@ -85,6 +96,7 @@ impl App {
         }
     }
 
+    /// Keys of the stash view. `true`: quit ghh.
     pub(crate) fn handle_stash(&mut self, key: KeyEvent) -> bool {
         if self.handle_view_key(key) {
             return false;
@@ -99,6 +111,7 @@ impl App {
             self.nav.reset(Mode::Normal);
             return false;
         };
+        // `select` clamps, so MIN / MAX below mean the first / last row.
         let row = stash.list_state.selected().unwrap_or(0);
         // j/k, g/G and PgUp/PgDn drive whichever pane has focus.
         let step = |stash: &mut StashState, delta: isize| {
@@ -137,6 +150,7 @@ impl App {
                     self.execute_stash_apply(entry, false);
                 }
             }
+            // Pop asks with Yes selected; drop, below, with No.
             KeyCode::Char('p') => {
                 if let Some(entry) = stash.selected().cloned() {
                     self.nav
@@ -154,6 +168,8 @@ impl App {
         false
     }
 
+    /// Put the stash into the working tree; `pop` also removes it from the
+    /// list when that worked.
     pub(crate) fn execute_stash_apply(&mut self, entry: StashEntry, pop: bool) {
         let verb = if pop { "Popped" } else { "Applied" };
         let result = git::stash_apply(&self.repo_path, &entry, pop);
@@ -163,14 +179,28 @@ impl App {
         );
     }
 
+    /// Drop the stash (the confirm was answered Yes). Recorded for undo:
+    /// `U` puts it back while its commit still exists.
     pub(crate) fn execute_stash_drop(&mut self, entry: StashEntry) {
         let result = git::stash_drop(&self.repo_path, &entry);
+        if result.is_ok() {
+            let repo = self.repo_path.clone();
+            self.undo.record(
+                &repo,
+                crate::app::features::undo::UndoAction::StashDropped {
+                    hash: entry.hash.clone(),
+                    message: entry.message.clone(),
+                },
+            );
+        }
         self.finish_stash_action(
             result,
-            format!("Dropped {} ({}).", entry.name, &entry.hash[..7]),
+            format!("Dropped {} ({}). U: undo", entry.name, &entry.hash[..7]),
         );
     }
 
+    /// After apply / pop / drop: the list is read again and the status line
+    /// says `done`, or the error.
     fn finish_stash_action(&mut self, result: git::Result<()>, done: String) {
         // Reload either way: a failed pop keeps the stash, an external change shifts it.
         if let Some(stash) = self.stash.as_mut() {
@@ -180,5 +210,375 @@ impl App {
             Ok(()) => done,
             Err(e) => format!("Stash error: {e}"),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::features::undo::UndoAction;
+    use crate::git::refs::testing::{commit, repo, run};
+    use ratatui::layout::Rect;
+    use std::path::PathBuf;
+
+    /// The stash view open on the test repository with `count` stashes:
+    /// stash `n` writes "stash n" into a.txt and is called "idea n". The
+    /// newest (`count`) is `stash@{0}`, the first row.
+    fn app(name: &str, count: usize) -> (App, PathBuf) {
+        let dir = repo(name);
+        for n in 1..=count {
+            std::fs::write(dir.join("a.txt"), format!("stash {n}\n")).unwrap();
+            run(&dir, &["stash", "push", "-q", "-m", &format!("idea {n}")]);
+        }
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        press(&mut app, KeyCode::Char('6'));
+        (app, dir)
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> bool {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn status(app: &App) -> &str {
+        app.status_message.as_deref().unwrap_or("")
+    }
+
+    /// The selected row of the stash list.
+    fn row(app: &App) -> Option<usize> {
+        app.stash.as_ref().unwrap().list_state.selected()
+    }
+
+    /// Messages of the stashes in the repository, newest first.
+    fn stashes(dir: &Path) -> Vec<String> {
+        let list = git::list_stashes(dir).unwrap();
+        list.into_iter().map(|entry| entry.message).collect()
+    }
+
+    /// The content of a file of the working tree.
+    fn file(dir: &Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    #[test]
+    fn an_empty_stash_list_says_so_and_its_keys_do_nothing() {
+        let (mut app, dir) = app("stash-empty", 0);
+        assert!(matches!(app.mode(), Mode::Stash));
+        assert_eq!(status(&app), "No stashes.");
+        let stash = app.stash.as_ref().unwrap();
+        assert!(stash.entries.is_empty() && stash.selected().is_none());
+        assert!(stash.diff_lines.is_empty() && stash.stat_lines.is_empty());
+        for key in ['a', 'p', 'd', 'j', 'k', 'g', 'G'] {
+            press(&mut app, KeyCode::Char(key));
+            assert!(matches!(app.mode(), Mode::Stash), "{key} opens nothing");
+            assert_eq!(row(&app), None);
+        }
+        assert_eq!(app.undo.len(), 0);
+        assert!(git::load_status(&dir).unwrap().is_empty(), "nothing applied");
+        cleanup(&dir);
+    }
+
+    /// The list is newest first; the cursor stops at both ends and the
+    /// two other panes show the stash it is on: its patch, and its stat
+    /// with the summary line first.
+    #[test]
+    fn the_cursor_moves_through_the_stashes_and_shows_the_selected_one() {
+        let (mut app, dir) = app("stash-move", 3);
+        assert_eq!(status(&app), "", "stashes listed: nothing to say");
+        let shown = |app: &App| {
+            let stash = app.stash.as_ref().unwrap();
+            let entry = stash.selected().unwrap();
+            (entry.name.clone(), entry.message.clone(), stash.diff_lines.join("\n"))
+        };
+        let (name, message, patch) = shown(&app);
+        assert_eq!(name, "stash@{0}");
+        assert!(message.ends_with("idea 3"), "{message}");
+        assert!(patch.contains("+stash 3") && patch.contains("-root"), "{patch}");
+        let stat = &app.stash.as_ref().unwrap().stat_lines;
+        assert!(stat[0].starts_with("1 file changed"), "summary first: {stat:?}");
+        assert!(stat[1].starts_with("a.txt"), "{stat:?}");
+
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(row(&app), Some(1));
+        assert!(shown(&app).2.contains("+stash 2"));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(row(&app), Some(2), "stops at the last stash");
+        assert!(shown(&app).1.ends_with("idea 1"));
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(row(&app), Some(0), "stops at the first stash");
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(row(&app), Some(2));
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(row(&app), Some(0));
+        press(&mut app, KeyCode::End);
+        assert_eq!(row(&app), Some(2));
+        press(&mut app, KeyCode::Home);
+        assert_eq!(row(&app), Some(0));
+        // Moving starts the patch of the next stash at its top.
+        app.stash.as_mut().unwrap().diff_scroll = 3;
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.stash.as_ref().unwrap().diff_scroll, 0);
+        cleanup(&dir);
+    }
+
+    /// Tab hands j/k, g/G and PgUp/PgDn to the patch; the list does not
+    /// move then. The scroll stops at the last line.
+    #[test]
+    fn tab_gives_the_moving_keys_to_the_changes() {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("stash-tab", 3);
+        let scroll = |app: &App| app.stash.as_ref().unwrap().diff_scroll;
+        let focused = |app: &App| app.stash.as_ref().unwrap().diff_focused;
+
+        // The list has the keys first: a page there moves the selection.
+        assert!(!focused(&app));
+        press(&mut app, KeyCode::PageDown);
+        assert_eq!((row(&app), scroll(&app)), (Some(2), 0));
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(row(&app), Some(0));
+
+        app.stash.as_mut().unwrap().diff_lines = (0..200).map(|n| format!("line {n}")).collect();
+        press(&mut app, KeyCode::Tab);
+        assert!(focused(&app));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!((row(&app), scroll(&app)), (Some(0), 2), "the list stays");
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(scroll(&app), 1);
+        press(&mut app, KeyCode::PageDown);
+        let page = scroll(&app) - 1;
+        assert!(page > 1, "a page is more than a line: {page}");
+        press(&mut app, KeyCode::PageUp);
+        assert_eq!(scroll(&app), 1);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(scroll(&app), 199, "stops at the last line");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(scroll(&app), 199);
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(scroll(&app), 0);
+        assert_eq!(row(&app), Some(0));
+
+        // p is pop in this view, not a page.
+        press(&mut app, KeyCode::Char('p'));
+        assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::StashPop { .. }, _)));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::BackTab);
+        assert!(!focused(&app));
+        cleanup(&dir);
+    }
+
+    /// `a` asks nothing: the changes are in the working tree and the stash
+    /// stays in the list.
+    #[test]
+    fn a_applies_the_stash_and_keeps_it() {
+        let (mut app, dir) = app("stash-apply", 2);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(matches!(app.mode(), Mode::Stash), "no question");
+        assert_eq!(file(&dir, "a.txt"), "stash 1\n", "the selected one, not the newest");
+        assert_eq!(status(&app), "Applied stash@{1} to the working tree.");
+        assert_eq!(stashes(&dir).len(), 2, "kept");
+        assert_eq!(app.stash.as_ref().unwrap().entries.len(), 2);
+        assert_eq!(app.undo.len(), 0, "nothing to undo: nothing was removed");
+        cleanup(&dir);
+    }
+
+    /// `p` asks first — a plain question, Yes preselected, the stash named;
+    /// No changes nothing; Yes applies the stash and removes it.
+    #[test]
+    fn p_asks_then_pops_the_stash() {
+        let (mut app, dir) = app("stash-pop", 2);
+        press(&mut app, KeyCode::Char('p'));
+        let Mode::Confirm(action @ ConfirmAction::StashPop { .. }, yes) = app.mode().clone() else {
+            panic!("no question: {:?}", app.mode());
+        };
+        assert!(yes && !action.is_dangerous(), "plain question, Yes preselected");
+        let text = action.prompt_lines().join("\n");
+        assert!(text.contains("Pop stash@{0}?") && text.contains("idea 2"), "{text}");
+        assert!(text.contains("kept if it conflicts"), "{text}");
+
+        for no in [KeyCode::Char('n'), KeyCode::Esc] {
+            press(&mut app, no);
+            assert!(matches!(app.mode(), Mode::Stash));
+            assert_eq!(stashes(&dir).len(), 2);
+            assert_eq!(file(&dir, "a.txt"), "root\n", "No changes nothing");
+            press(&mut app, KeyCode::Char('p'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Stash));
+        assert_eq!(file(&dir, "a.txt"), "stash 2\n");
+        assert_eq!(status(&app), "Popped stash@{0} to the working tree.");
+        let left = stashes(&dir);
+        assert!(left.len() == 1 && left[0].ends_with("idea 1"), "{left:?}");
+        let stash = app.stash.as_ref().unwrap();
+        assert_eq!(stash.entries.len(), 1, "the list was read again");
+        assert!(stash.selected().unwrap().message.ends_with("idea 1"));
+        cleanup(&dir);
+    }
+
+    /// `d` is a DANGER question with No preselected: Enter, n and Esc
+    /// drop nothing. Yes drops the selected stash and records it; `U`
+    /// asks and puts the same stash back into the list.
+    #[test]
+    fn d_is_a_danger_question_and_u_puts_the_dropped_stash_back() {
+        let (mut app, dir) = app("stash-drop", 2);
+        press(&mut app, KeyCode::Char('j'));
+        let dropped = app.stash.as_ref().unwrap().selected().unwrap().clone();
+        assert!(dropped.message.ends_with("idea 1"));
+
+        press(&mut app, KeyCode::Char('d'));
+        let Mode::Confirm(action @ ConfirmAction::StashDrop { .. }, yes) = app.mode().clone() else {
+            panic!("no question: {:?}", app.mode());
+        };
+        assert!(!yes && action.is_dangerous(), "DANGER, No preselected");
+        let text = action.prompt_lines().join("\n");
+        assert!(text.contains("Drop stash@{1}?") && text.contains("idea 1"), "{text}");
+        assert!(text.contains("deleted without being applied"), "{text}");
+        for no in [KeyCode::Enter, KeyCode::Char('n'), KeyCode::Esc] {
+            press(&mut app, no);
+            assert!(matches!(app.mode(), Mode::Stash));
+            assert_eq!(stashes(&dir).len(), 2, "{no:?} drops nothing");
+            assert_eq!(app.undo.len(), 0);
+            press(&mut app, KeyCode::Char('d'));
+        }
+
+        press(&mut app, KeyCode::Char('y'));
+        let left = stashes(&dir);
+        assert!(left.len() == 1 && left[0].ends_with("idea 2"), "{left:?}");
+        assert_eq!(file(&dir, "a.txt"), "root\n", "dropped, not applied");
+        let said = status(&app).to_string();
+        assert_eq!(said, format!("Dropped stash@{{1}} ({}). U: undo", &dropped.hash[..7]));
+        assert_eq!(app.stash.as_ref().unwrap().entries.len(), 1);
+        assert_eq!(row(&app), Some(0), "the cursor is on a stash that is there");
+        let recorded = app.undo.last().unwrap().action.clone();
+        assert_eq!(
+            recorded,
+            UndoAction::StashDropped {
+                hash: dropped.hash.clone(),
+                message: dropped.message.clone(),
+            }
+        );
+
+        // U from the stash view: a plain question, then the stash is back
+        // and the view shows it without a reload key.
+        press(&mut app, KeyCode::Char('U'));
+        let Mode::Confirm(action, yes) = app.mode().clone() else {
+            panic!("no question: {}", status(&app));
+        };
+        assert!(yes && !action.is_dangerous());
+        let text = action.prompt_lines().join("\n");
+        assert!(text.contains("Undo \"Dropped stash") && text.contains("Puts it back"), "{text}");
+        press(&mut app, KeyCode::Enter);
+        assert!(status(&app).starts_with("Undone: Stash"), "{}", status(&app));
+        let back = git::list_stashes(&dir).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].hash, dropped.hash, "the same stash, as the newest");
+        assert!(back[0].message.ends_with("idea 1"), "{}", back[0].message);
+        assert_eq!(app.stash.as_ref().unwrap().entries.len(), 2);
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// A pop that does not apply changes no stash: it stays in the list
+    /// and the status line carries git's reason.
+    #[test]
+    fn a_pop_that_does_not_apply_keeps_the_stash() {
+        let (mut app, dir) = app("stash-conflict", 1);
+        // The file the stash changes has other uncommitted changes now.
+        std::fs::write(dir.join("a.txt"), "in the way\n").unwrap();
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(status(&app).starts_with("Stash error:"), "{}", status(&app));
+        assert_eq!(stashes(&dir).len(), 1, "kept");
+        assert_eq!(app.stash.as_ref().unwrap().entries.len(), 1);
+        assert_eq!(file(&dir, "a.txt"), "in the way\n", "the file is as it was");
+
+        // The same on a committed change that clashes: a conflict, kept.
+        run(&dir, &["checkout", "-q", "--", "a.txt"]);
+        commit(&dir, "a.txt", "committed meanwhile");
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(status(&app).starts_with("Stash error: CONFLICT"), "{}", status(&app));
+        assert_eq!(stashes(&dir).len(), 1, "kept on a conflict");
+        cleanup(&dir);
+    }
+
+    /// `stash@{n}` is a position: when the list changed outside since it
+    /// was read, apply, pop and drop are refused instead of acting on
+    /// another stash, and the view shows the list as it is now.
+    #[test]
+    fn a_list_that_changed_outside_is_not_acted_on() {
+        let (mut app, dir) = app("stash-shifted", 1);
+        std::fs::write(dir.join("b.txt"), "made in a shell\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-m", "from outside"]);
+        assert_eq!(app.stash.as_ref().unwrap().entries.len(), 1, "not seen yet");
+
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(status(&app).starts_with("Stash error:"), "{}", status(&app));
+        assert!(status(&app).contains("reload"), "{}", status(&app));
+        assert_eq!(stashes(&dir).len(), 2, "nothing dropped");
+        assert_eq!(app.undo.len(), 0, "nothing recorded");
+        assert_eq!(app.stash.as_ref().unwrap().entries.len(), 2, "list read again");
+
+        // Stale again: the view believes idea 1 is stash@{0}.
+        let stale = git::list_stashes(&dir).unwrap()[1].clone();
+        let stale = StashEntry {
+            name: "stash@{0}".into(),
+            ..stale
+        };
+        app.execute_stash_apply(stale.clone(), false);
+        assert!(status(&app).starts_with("Stash error:"), "{}", status(&app));
+        app.execute_stash_apply(stale, true);
+        assert_eq!(stashes(&dir).len(), 2, "nothing popped");
+        assert!(git::load_status(&dir).unwrap().is_empty(), "nothing applied");
+        cleanup(&dir);
+    }
+
+    /// `r` reads the list again and keeps the cursor on its row, or on
+    /// the last one when the list got shorter.
+    #[test]
+    fn r_reads_the_list_again() {
+        let (mut app, dir) = app("stash-reload", 3);
+        press(&mut app, KeyCode::Char('G'));
+        run(&dir, &["stash", "drop", "-q", "stash@{0}"]);
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(status(&app), "Stash list reloaded.");
+        let stash = app.stash.as_ref().unwrap();
+        assert_eq!(stash.entries.len(), 2);
+        assert_eq!(row(&app), Some(1), "on the last row that is left");
+        assert!(stash.diff_lines.join("\n").contains("+stash 1"));
+        run(&dir, &["stash", "clear"]);
+        press(&mut app, KeyCode::Char('r'));
+        let stash = app.stash.as_ref().unwrap();
+        assert!(stash.entries.is_empty() && stash.diff_lines.is_empty());
+        assert_eq!(row(&app), None);
+        cleanup(&dir);
+    }
+
+    /// Esc and Backspace go back to the commit list; `S` opens the view
+    /// again; `q` quits.
+    #[test]
+    fn esc_and_backspace_leave_the_view() {
+        let (mut app, dir) = app("stash-leave", 1);
+        for leave in [KeyCode::Esc, KeyCode::Backspace] {
+            assert!(!press(&mut app, leave));
+            assert!(app.stash.is_none() && matches!(app.mode(), Mode::Normal));
+            assert_eq!(app.status_message, None);
+            press(&mut app, KeyCode::Char('S'));
+            assert!(app.stash.is_some() && matches!(app.mode(), Mode::Stash));
+        }
+        assert!(press(&mut app, KeyCode::Char('q')), "q quits");
+        assert_eq!(stashes(&dir).len(), 1);
+        cleanup(&dir);
     }
 }

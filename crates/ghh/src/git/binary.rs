@@ -29,16 +29,21 @@ pub const PICTURE_ROW: char = '\u{1}';
 /// \u{3}<rows>`: `blob:<id>` or `disk:<path in the repository>`, the cell
 /// the picture starts at, and its size in cells.
 pub const PICTURE_SOURCE: char = '\u{2}';
+/// Between the fields of one `PICTURE_SOURCE` note.
 const FIELD: char = '\u{3}';
 
 /// Where a version of a file is read from.
 #[derive(Clone)]
 enum Source {
+    /// A blob in git, by its id: a committed or a staged version.
     Blob(String),
+    /// The file on disk, by its path inside the repository.
     Disk(String),
 }
 
 impl Source {
+    /// As it is written into a `PICTURE_SOURCE` note; `source_bytes`
+    /// reads it back.
     fn text(&self) -> String {
         match self {
             Self::Blob(id) => format!("blob:{id}"),
@@ -65,6 +70,7 @@ pub fn source_bytes(repo: &Path, source: &str) -> Option<Vec<u8>> {
 /// is not known: one alone, and each of two side by side (before and
 /// after). A row is two pixels high.
 const ALONE: (u32, u32) = (72, 24);
+/// Each of two pictures side by side (columns, rows); see `ALONE`.
 const BESIDE: (u32, u32) = (38, 20);
 
 /// Inner size of the diff pane last drawn, in cells (`columns << 16 |
@@ -73,6 +79,8 @@ pub static PANE: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(test)]
 thread_local! {
+    /// The pane size a test asks for, in the place of `PANE` (same
+    /// packing): its own per test thread.
     static TEST_PANE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -87,6 +95,7 @@ fn boxes() -> ((u32, u32), (u32, u32)) {
     #[cfg(not(test))]
     let pane = PANE.load(Ordering::Relaxed);
     let (columns, rows) = (pane >> 16, pane & 0xffff);
+    // Not known yet, or too small to be worth fitting: the fixed boxes.
     if columns < 20 || rows < 10 {
         return (ALONE, BESIDE);
     }
@@ -99,17 +108,24 @@ fn boxes() -> ((u32, u32), (u32, u32)) {
 }
 /// Not decoded beyond these: the bytes of the file, its pixels.
 const MOST_BYTES: u64 = 20 * 1024 * 1024;
+/// Width times height; a larger image is "too large", not decoded.
 const MOST_PIXELS: u64 = 40_000_000;
 
 /// A version of an image file: its pixel size, and its pixels scaled
 /// down to a box — or why there is no picture.
 struct Picture {
+    /// Width and height of the image itself, in pixels; `None` when
+    /// they could not be read.
     size: Option<(u32, u32)>,
+    /// The pixels to draw, scaled down and with no transparency left;
+    /// or the reason shown to the user in their place.
     pixels: Result<image::RgbImage, &'static str>,
     /// Where the whole picture is, when it is known.
     source: Option<Source>,
 }
 
+/// The name ends like an image format that is read here. The content is
+/// not looked at.
 fn is_image_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
@@ -118,7 +134,10 @@ fn is_image_path(path: &str) -> bool {
 }
 
 /// Decode `bytes` and scale the picture down to `fit` cells (never up).
+/// The source is left empty: the caller knows where the bytes are from.
 fn picture_of(bytes: &[u8], fit: (u32, u32)) -> Picture {
+    // The size is read from the header first, so that an image with too
+    // many pixels is turned down before it is decoded.
     let reader = match image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
         Ok(reader) => reader,
         Err(_) => return Picture { size: None, pixels: Err("not a readable image"), source: None },
@@ -176,9 +195,11 @@ fn picture_rows(pixels: &image::RgbImage, width: u32) -> Vec<String> {
 /// before and after side by side when both are there.
 fn picture_lines(before: Option<&Picture>, after: Option<&Picture>) -> Vec<String> {
     let mut lines = Vec::new();
+    // The pixels of a picture that can be drawn.
     fn drawn(picture: Option<&Picture>) -> Option<&image::RgbImage> {
         picture.and_then(|picture| picture.pixels.as_ref().ok())
     }
+    // A side that is an image but cannot be drawn says why.
     for (name, picture) in [("before", before), ("after", after)] {
         if let Some(Picture { pixels: Err(why), .. }) = picture {
             lines.push(format!("  ({name}: picture not shown: {why})"));
@@ -197,13 +218,16 @@ fn picture_lines(before: Option<&Picture>, after: Option<&Picture>) -> Vec<Strin
             None => String::new(),
         }
     };
+    // Empty cells left of a picture, and between two.
     const MARGIN: u32 = 2;
     let margin = "------------".repeat(MARGIN as usize);
     match (drawn(before), drawn(after)) {
         (Some(old), Some(new)) => {
+            // At least 8 cells, so that the caption "before" has room.
             let width = old.width().max(8);
             lines.push(format!("  {:<w$}  after", "before", w = width as usize));
             let (left, right) = (picture_rows(old, width), picture_rows(new, new.width()));
+            // The two may differ in height: the shorter one ends early.
             let empty_left = "------------".repeat(width as usize);
             for row in 0..left.len().max(right.len()) {
                 let sources = match row {
@@ -229,6 +253,8 @@ fn picture_lines(before: Option<&Picture>, after: Option<&Picture>) -> Vec<Strin
     lines
 }
 
+/// What a git command printed, as bytes (the content of a blob);
+/// `None` when it failed.
 fn git_bytes(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = Command::new("git").arg("-C").arg(repo).args(args).output().ok()?;
     output.status.success().then_some(output.stdout)
@@ -253,12 +279,14 @@ pub enum BinarySides {
     Unstaged,
 }
 
+/// What a git command printed, trimmed; `None` when it failed.
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git").arg("-C").arg(repo).args(args).output().ok()?;
     (output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// 1536 → "1.5 KB".
+/// 1536 → "1.5 KB". Under 1024 the bytes as they are ("1023 B"); units
+/// of 1024, up to TB.
 pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1024 {
@@ -273,7 +301,8 @@ pub fn human_size(bytes: u64) -> String {
     format!("{size:.1} {}", UNITS[unit])
 }
 
-/// Size and modification time of a file on disk.
+/// Size and modification time of a file on disk. `path` is counted from
+/// the top of the working tree; `None` when the file is not there.
 fn disk_meta(repo: &Path, path: &str) -> Option<(u64, Option<String>)> {
     let root = git(repo, &["rev-parse", "--show-toplevel"])?;
     let meta = std::fs::metadata(Path::new(&root).join(path)).ok()?;
@@ -285,6 +314,9 @@ fn disk_meta(repo: &Path, path: &str) -> Option<(u64, Option<String>)> {
     Some((meta.len(), when))
 }
 
+/// One version of a file as the text after `before` / `after`:
+/// `48.2 KB    2026-03-01 14:20   (commit a1b2c3d)`. The date is left
+/// out when there is none.
 fn side_text(size: Option<u64>, date: Option<&str>, label: &str) -> String {
     let size = size.map_or("size unknown".to_string(), human_size);
     match date {
@@ -293,7 +325,8 @@ fn side_text(size: Option<u64>, date: Option<&str>, label: &str) -> String {
     }
 }
 
-/// The untracked binary file `path`, as one line.
+/// The untracked binary file `path`: its name, then size and date on a
+/// line of its own, then its picture when it is an image.
 pub fn untracked_binary(repo: &Path, path: &str) -> String {
     let Some((size, when)) = disk_meta(repo, path) else {
         return format!("(binary or unreadable: {path})");
@@ -358,6 +391,7 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
         BinarySides::Staged => (commit("HEAD"), None),
         BinarySides::Unstaged => (None, None),
     };
+    // Size of a blob, by the (short) id of an `index` line.
     let blob_size = |id: &str| -> Option<u64> {
         // All zeros: the file is not there on that side.
         if id.is_empty() || id.chars().all(|c| c == '0') {
@@ -365,6 +399,7 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
         }
         git(repo, &["cat-file", "-s", id])?.parse().ok()
     };
+    // The text of a version that is in a commit.
     let from_commit = |id: &str, commit: &Option<(String, String)>| {
         let (date, label) = match commit {
             Some((date, hash)) => (Some(date.as_str()), format!("commit {hash}")),
@@ -387,6 +422,8 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
                 new_id = new.to_string();
             }
         }
+        // Every line that is not git's "Binary files a/x and b/x differ"
+        // goes through as it is.
         let Some(names) = (line.strip_prefix("Binary files ")).and_then(|rest| rest.strip_suffix(" differ"))
         else {
             out.push_str(line);
@@ -394,6 +431,7 @@ pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> Str
             continue;
         };
         let (old_name, new_name) = names.rsplit_once(" and ").unwrap_or((names, names));
+        // `/dev/null` on a side: the file is not there on that side.
         let (added, deleted) = (old_name == "/dev/null", new_name == "/dev/null");
         let path = match deleted {
             true => old_name.strip_prefix("a/").unwrap_or(old_name),
@@ -539,6 +577,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// Bytes under 1024 as they are, above with one decimal and the
+    /// unit (of 1024).
     #[test]
     fn sizes_read_like_a_file_manager_writes_them() {
         assert_eq!(human_size(0), "0 B");

@@ -1,15 +1,19 @@
-//! Stash access through the git CLI: list, show (patch + stat), apply/pop/drop.
+//! Stash access through the git CLI: list, show (patch + stat), apply/pop/drop,
+//! and storing a dropped stash back (what the undo of a drop does).
 
 use crate::git::error::{Error, Result};
 use std::path::Path;
 use std::process::Command;
 
+/// One stash of the list, as the Stash screen shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StashEntry {
     /// Reflog selector, e.g. `stash@{0}` — shifts whenever a stash is added or dropped.
     pub name: String,
     /// Stash commit hash — the stable identity.
     pub hash: String,
+    /// When the stash was made, `2026-11-25 23:29`, in the time zone it
+    /// was made in.
     pub date: String,
     pub author: String,
     /// Short hash of the commit the stash was made on.
@@ -18,6 +22,7 @@ pub struct StashEntry {
     pub message: String,
 }
 
+/// Every stash, newest first (`stash@{0}` on top), as git lists them.
 pub fn list_stashes(repo_path: &Path) -> Result<Vec<StashEntry>> {
     // No --date here: it would turn %gd into a date instead of the index.
     let out = run(
@@ -35,8 +40,12 @@ pub fn list_stashes(repo_path: &Path) -> Result<Vec<StashEntry>> {
             Some(StashEntry {
                 name: parts.next()?.to_string(),
                 hash: parts.next()?.to_string(),
+                // `2026-11-25 23:29:07 +0200` cut to the minute.
                 date: parts.next()?.chars().take(16).collect(),
                 author: parts.next()?.to_string(),
+                // %p lists every parent of the stash commit; the first is
+                // the commit the stash was made on (the others hold the
+                // index and the untracked files).
                 base: parts.next()?.split(' ').next().unwrap_or("").to_string(),
                 message: parts.next()?.to_string(),
             })
@@ -78,6 +87,14 @@ pub fn stash_apply(repo_path: &Path, entry: &StashEntry, pop: bool) -> Result<()
     .map(drop)
 }
 
+/// Put a dropped stash back into the stash list, while its commit is
+/// still in the repository. (`git stash store -m <message> <hash>`)
+pub fn stash_store(repo_path: &Path, hash: &str, message: &str) -> Result<()> {
+    run(repo_path, &["stash", "store", "-m", message, hash]).map(drop)
+}
+
+/// Remove the stash from the list. Its commit stays in the repository
+/// until git collects it: `stash_store` puts it back while it is there.
 pub fn stash_drop(repo_path: &Path, entry: &StashEntry) -> Result<()> {
     ensure_unshifted(repo_path, entry)?;
     run(repo_path, &["stash", "drop", &entry.name]).map(drop)
@@ -86,6 +103,8 @@ pub fn stash_drop(repo_path: &Path, entry: &StashEntry) -> Result<()> {
 /// `stash@{n}` is positional: refuse to act if another process shifted the
 /// stack since we listed it, or we would pop/drop the wrong stash.
 fn ensure_unshifted(repo_path: &Path, entry: &StashEntry) -> Result<()> {
+    // What `stash@{n}` is right now; empty when there is no such position
+    // any more, which refuses as well.
     let current = run(
         repo_path,
         &["rev-parse", "--verify", "--quiet", &entry.name],
@@ -98,6 +117,9 @@ fn ensure_unshifted(repo_path: &Path, entry: &StashEntry) -> Result<()> {
     }
 }
 
+/// Run `git -C <repo> <args>` and give back what it printed. When git
+/// fails the error is one line, the one that says why: the conflict, else
+/// git's `error:` line, else the first thing it said.
 fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -123,6 +145,7 @@ fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
 mod tests {
     use super::*;
 
+    /// Run a git command that must succeed.
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
             .arg("-C")
@@ -135,6 +158,9 @@ mod tests {
         assert!(ok, "git {args:?} failed");
     }
 
+    /// One stash with a tracked and an untracked file: listed with its
+    /// details, shown as patch and stat, applied (it stays), dropped. An
+    /// entry whose hash no longer matches its position is refused.
     #[test]
     fn list_show_apply_drop_roundtrip() {
         let dir = std::env::temp_dir().join(format!("ghh-stash-{}", std::process::id()));
@@ -191,5 +217,92 @@ mod tests {
         stash_drop(&dir, entry).unwrap();
         assert!(list_stashes(&dir).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The list is newest first and each stash keeps its own hash while
+    /// its `stash@{n}` shifts; a pop applies the stash and removes it,
+    /// and only it.
+    #[test]
+    fn pop_applies_the_named_stash_and_removes_only_that_one() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("stash-pop-git");
+        for n in 1..=2 {
+            std::fs::write(dir.join("a.txt"), format!("stash {n}\n")).unwrap();
+            run(&dir, &["stash", "push", "-q", "-m", &format!("idea {n}")]);
+        }
+        let list = list_stashes(&dir).unwrap();
+        let names: Vec<&str> = list.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["stash@{0}", "stash@{1}"]);
+        assert_eq!(list[0].message, "On main: idea 2", "newest first");
+        assert_eq!(list[1].message, "On main: idea 1");
+        let head = crate::git::ref_hash(&dir, "HEAD").unwrap();
+        assert!(head.starts_with(&list[0].base), "made on HEAD: {}", list[0].base);
+
+        // The older one: it is applied, the newer one moves up and stays.
+        stash_apply(&dir, &list[1], true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "stash 1\n");
+        let left = list_stashes(&dir).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].name.as_str(), &left[0].hash), ("stash@{0}", &list[0].hash));
+        // What was listed before the pop is stale now: refused.
+        assert!(matches!(stash_apply(&dir, &list[1], false), Err(Error::StashListChanged)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A stash that does not apply is not removed by a pop, and the error
+    /// is git's reason: the file in the way, or the conflict.
+    #[test]
+    fn a_pop_that_fails_keeps_the_stash_and_says_why() {
+        use crate::git::refs::testing::{commit, repo, run};
+        let dir = repo("stash-pop-fails");
+        std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-m", "idea"]);
+        let entry = list_stashes(&dir).unwrap().remove(0);
+
+        std::fs::write(dir.join("a.txt"), "in the way\n").unwrap();
+        let refused = stash_apply(&dir, &entry, true).unwrap_err().to_string();
+        assert!(refused.contains("a.txt") || refused.contains("overwritten"), "{refused}");
+        assert_eq!(list_stashes(&dir).unwrap().len(), 1);
+
+        run(&dir, &["checkout", "-q", "--", "a.txt"]);
+        commit(&dir, "a.txt", "committed meanwhile");
+        let conflict = stash_apply(&dir, &entry, true).unwrap_err().to_string();
+        assert!(conflict.starts_with("CONFLICT"), "{conflict}");
+        assert!(conflict.contains("a.txt"), "{conflict}");
+        assert_eq!(list_stashes(&dir).unwrap().len(), 1, "kept on a conflict");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A dropped stash is stored back while its commit is there: the same
+    /// hash, under the message given, as the newest. A hash that is no
+    /// stash is refused.
+    #[test]
+    fn a_dropped_stash_is_stored_back_under_its_message() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("stash-store");
+        std::fs::write(dir.join("a.txt"), "first\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-u", "-m", "first idea"]);
+        let dropped = list_stashes(&dir).unwrap().remove(0);
+        stash_drop(&dir, &dropped).unwrap();
+        std::fs::write(dir.join("a.txt"), "second\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-m", "second idea"]);
+
+        stash_store(&dir, &dropped.hash, &dropped.message).unwrap();
+        let list = list_stashes(&dir).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].hash, dropped.hash, "back as the newest");
+        assert_eq!(list[0].message, "On main: first idea");
+        assert_eq!(list[1].message, "On main: second idea");
+        // Whole: the untracked file comes back with it.
+        stash_apply(&dir, &list[0], true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "untracked\n");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "first\n");
+
+        let head = crate::git::ref_hash(&dir, "HEAD").unwrap();
+        assert!(stash_store(&dir, &head, "not a stash").is_err(), "a commit is no stash");
+        assert!(stash_store(&dir, &"0".repeat(40), "gone").is_err());
+        assert_eq!(list_stashes(&dir).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

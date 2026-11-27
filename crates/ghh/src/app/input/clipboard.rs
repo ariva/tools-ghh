@@ -8,6 +8,8 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 impl App {
+    /// Puts pasted text into the text field of the current mode. Does
+    /// nothing where no text is typed.
     pub fn handle_paste(&mut self, text: String) {
         match self.mode() {
             Mode::Search => self.paste_search_text(&text),
@@ -37,6 +39,9 @@ impl App {
         }
     }
 
+    /// Whether the current mode has a text field a paste can go into.
+    /// Asked before the clipboard is read, so Ctrl+V elsewhere costs nothing
+    /// and says nothing.
     pub fn can_paste_here(&self) -> bool {
         match self.mode() {
             Mode::Search => true,
@@ -53,6 +58,8 @@ impl App {
         }
     }
 
+    /// Ctrl+V: reads the clipboard and pastes it; an empty or unreadable
+    /// clipboard leaves a status message instead.
     pub fn paste_from_clipboard(&mut self) {
         match Self::read_clipboard_text() {
             Some(text) if !text.is_empty() => self.handle_paste(text),
@@ -60,6 +67,8 @@ impl App {
         }
     }
 
+    /// The clipboard text: `arboard` first, then the first CLI tool that
+    /// runs successfully. `None` when nothing could be read.
     pub(crate) fn read_clipboard_text() -> Option<String> {
         if let Ok(mut clipboard) = Clipboard::new()
             && let Ok(text) = clipboard.get_text()
@@ -88,6 +97,9 @@ impl App {
         None
     }
 
+    /// Copies `text` to the clipboard: `arboard` first (the handle is kept
+    /// in `self.clipboard` for the next copy), then the CLI tools.
+    /// Returns `false` when every way failed.
     pub(crate) fn write_clipboard_text(&mut self, text: &str) -> bool {
         if self.clipboard.is_none() {
             self.clipboard = Clipboard::new().ok();
@@ -122,5 +134,111 @@ impl App {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::features::commit_list::testing::{app_with, linear, press, press_all};
+    use crate::app::models::Mode;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// A paste has a place to go only where text is typed.
+    #[test]
+    fn paste_is_taken_only_where_text_is_typed() {
+        let mut app = app_with(linear(3), "paste-where");
+        app.list_state.select(Some(0));
+        assert!(!app.can_paste_here(), "the commit list");
+        app.handle_paste("ignored".into());
+        assert!(matches!(app.mode(), Mode::Normal));
+
+        press(&mut app, KeyCode::Char('C'));
+        assert!(!app.can_paste_here(), "the squash picker");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('D'));
+        assert!(!app.can_paste_here(), "the debugger");
+        press(&mut app, KeyCode::Char('D'));
+
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.can_paste_here(), "the search popup");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('b'));
+        assert!(app.can_paste_here(), "the name of a new branch");
+    }
+
+    /// Pasted into a search field at the cursor, line breaks as blanks.
+    #[test]
+    fn paste_into_the_search_goes_in_at_the_cursor_on_one_line() {
+        let mut app = app_with(linear(3), "paste-search");
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Char('/'),
+                KeyCode::Char('a'),
+                KeyCode::Char('z'),
+                KeyCode::Left,
+            ],
+        );
+        app.handle_paste("one\ntwo".into());
+        assert_eq!(app.search.value(app.search.field), "aone twoz");
+        assert_eq!(app.search.cursor, 8, "behind what was pasted");
+    }
+
+    /// The name popup of a new branch takes the paste at the cursor.
+    #[test]
+    fn paste_into_a_name_popup_goes_into_the_name() {
+        let mut app = app_with(linear(3), "paste-name");
+        app.list_state.select(Some(0));
+        press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('x')]);
+        app.handle_paste("feature/".into());
+        let choice = app.ref_choice.as_ref().unwrap();
+        assert_eq!(choice.input.as_ref().unwrap().1, "xfeature/");
+    }
+
+    /// The squash message: a paste switches the editor to edit mode and
+    /// keeps its line breaks.
+    #[test]
+    fn paste_into_the_squash_message_keeps_the_lines() {
+        let mut app = app_with(linear(3), "paste-squash");
+        app.list_state.select(Some(0));
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Char('C'),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+            ],
+        );
+        assert!(app.can_paste_here());
+        let before = app.squash_msg.as_ref().unwrap().editor.lines.len();
+        app.handle_paste("first\nsecond".into());
+        let editor = &app.squash_msg.as_ref().unwrap().editor;
+        assert!(editor.insert_mode);
+        assert_eq!(editor.lines.len(), before + 1);
+        assert!(editor.lines.join("\n").contains("first\nsecond"));
+    }
+
+    /// Ctrl+V in the commit list is no paste: there is nowhere to paste
+    /// to, the clipboard is not read and nothing is said about it.
+    #[test]
+    fn ctrl_v_pastes_nothing_in_the_commit_list() {
+        let mut app = app_with(linear(3), "paste-ctrl-v");
+        app.list_state.select(Some(0));
+        app.process_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert_eq!(app.status_message, None, "no \"Clipboard paste unavailable.\"");
+        assert!(matches!(app.mode(), Mode::Normal));
+    }
+
+    /// Nor is it a plain `v`: the diff pane stays as it is.
+    #[test]
+    fn ctrl_v_does_not_toggle_the_diff_pane() {
+        let mut app = app_with(linear(3), "paste-ctrl-v-pane");
+        app.list_state.select(Some(0));
+        let shown = app.show_commit_diff;
+        app.process_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert_eq!(app.show_commit_diff, shown);
+        app.process_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        assert_ne!(app.show_commit_diff, shown, "v alone still does");
     }
 }

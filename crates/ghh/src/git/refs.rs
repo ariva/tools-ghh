@@ -1,19 +1,28 @@
 //! Branches and tags as a list (`for-each-ref`), with what the Refs screen
 //! shows about each: last update, author, subject, upstream, merged into
-//! the main branch or not, and the last commits of a ref. Read-only.
+//! the main branch or not, and the last commits of a ref. The second half
+//! ("Changing refs") holds the local actions on them: switch, create,
+//! rename, delete, move the checked-out branch, and the snapshots and
+//! hidden refs the undo list needs. Nothing here talks to a remote
+//! (`remote.rs` does).
 
 use super::{Error, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
+/// Which of the three lists of the Refs screen a ref belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefGroup {
+    /// `refs/heads/…`
     Local,
+    /// `refs/remotes/…` (without `origin/HEAD`).
     Remote,
+    /// `refs/tags/…`
     Tag,
 }
 
+/// One branch or tag, with everything the Refs screen shows on its row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefEntry {
     pub group: RefGroup,
@@ -52,6 +61,7 @@ pub struct RefEntry {
 pub struct MergeInfo {
     /// Commits only on the ref; `None` when git is too old to count them.
     pub ahead: Option<usize>,
+    /// Commits only on the main branch; `None` like `ahead`.
     pub behind: Option<usize>,
     /// Everything on the ref is in the main branch.
     pub merged: bool,
@@ -61,6 +71,7 @@ pub struct MergeInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefLogLine {
     pub short_hash: String,
+    /// Committer date, `2026-11-25 23:29` in local time.
     pub date: String,
     pub author: String,
     pub subject: String,
@@ -68,11 +79,14 @@ pub struct RefLogLine {
     pub only_here: bool,
 }
 
+/// How git writes the dates shown here: to the minute, in local time.
 const DATE_FORMAT: &str = "format-local:%Y-%m-%d %H:%M";
 /// Between the fields of one record; cannot occur in a ref name, and a
 /// subject or author holding it would only be cut short.
 const FIELD: char = '\u{1f}';
 
+/// Run `git -C <repo> <args>` and give back what it printed. When git
+/// fails, the error holds what it said on stderr: callers show that text.
 fn git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -121,8 +135,12 @@ pub fn list_refs(repo_path: &Path) -> Result<Vec<RefEntry>> {
     Ok(out.lines().filter_map(parse_ref_line).collect())
 }
 
+/// One line of the `for-each-ref` output of `list_refs` as an entry.
+/// `None` for a line that does not have every field, and for
+/// `origin/HEAD`.
 fn parse_ref_line(line: &str) -> Option<RefEntry> {
     let fields: Vec<&str> = line.split(FIELD).collect();
+    // The same order as the format in `list_refs`.
     let [
         full_name,
         name,
@@ -153,6 +171,8 @@ fn parse_ref_line(line: &str) -> Option<RefEntry> {
     } else {
         RefGroup::Tag
     };
+    // Only an annotated tag is an object of its own; every other ref
+    // points straight at a commit.
     let annotated = object_type == "tag";
     Some(RefEntry {
         group,
@@ -191,6 +211,8 @@ fn parse_track(track: &str) -> (usize, usize) {
 /// `main`, else `master`. A full ref name.
 pub fn main_branch(repo_path: &Path, setting: Option<&str>) -> Option<String> {
     let exists = |full: &str| git(repo_path, &["rev-parse", "--verify", "--quiet", full]).is_ok();
+    // A short name as a full one: the local branch first, then the
+    // remote-tracking one (`origin/main`).
     let resolve = |short: &str| {
         [
             format!("refs/heads/{short}"),
@@ -228,10 +250,13 @@ pub fn merge_info(
 ) -> Result<HashMap<String, MergeInfo>> {
     match merge_info_counted(repo_path, base, prefixes) {
         Ok(info) => Ok(info),
+        // An older git does not know `%(ahead-behind)` and fails.
         Err(_) => merge_info_plain(repo_path, base, prefixes),
     }
 }
 
+/// With the counts, in one `for-each-ref` call. A ref with nothing of its
+/// own (ahead 0) is merged. Fails on a git older than 2.41.
 fn merge_info_counted(
     repo_path: &Path,
     base: &str,
@@ -259,11 +284,15 @@ fn merge_info_counted(
         .collect())
 }
 
+/// Without the counts, for an older git: every ref under `prefixes`,
+/// merged when `for-each-ref --merged <base>` lists it too.
 pub(crate) fn merge_info_plain(
     repo_path: &Path,
     base: &str,
     prefixes: &[&str],
 ) -> Result<HashMap<String, MergeInfo>> {
+    // The refs under `prefixes`: all of them, or only those merged into
+    // the given base.
     let list = |merged: Option<&str>| -> Result<HashSet<String>> {
         let mut args = vec!["for-each-ref", "--format=%(refname)"];
         if let Some(base) = merged {
@@ -295,6 +324,9 @@ pub fn ref_log(
     limit: usize,
 ) -> Result<Vec<RefLogLine>> {
     let limit = limit.to_string();
+    // Hashes on the ref and not on the base. The base itself, or no base
+    // at all, marks nothing. The same limit is enough: the log below
+    // shows no more lines than that.
     let only_here: HashSet<String> = match base {
         Some(base) if base != full_name => git(
             repo_path,
@@ -344,7 +376,11 @@ pub fn ref_log(
 /// Branch names in the order they were last checked out, newest first,
 /// from the reflog (`checkout: moving from A to B`). The first is the
 /// current branch, the second the one `git switch -` goes back to.
+/// Empty when the reflog cannot be read. A checkout of a commit or a tag
+/// leaves its name in the list as well: the callers match the names
+/// against the branches they have.
 pub fn checkout_history(repo_path: &Path) -> Vec<String> {
+    // Only the last 1000 moves of HEAD are read.
     let Ok(out) = git(
         repo_path,
         &["reflog", "show", "HEAD", "-n", "1000", "--format=%gs"],
@@ -360,6 +396,8 @@ pub fn checkout_history(repo_path: &Path) -> Vec<String> {
         else {
             continue;
         };
+        // `to` before `from`: the branch moved to was checked out later.
+        // Each name is kept once, where it was seen first (its newest).
         for name in [to, from] {
             if seen.insert(name.to_string()) {
                 names.push(name.to_string());
@@ -386,6 +424,7 @@ pub fn operation_in_progress(repo_path: &Path) -> Option<&'static str> {
         State::Revert | State::RevertSequence => "revert",
         State::CherryPick | State::CherryPickSequence => "cherry-pick",
         State::Bisect => "bisect",
+        // What is left are the rebase states and applying a mailbox.
         _ => "rebase",
     })
 }
@@ -436,13 +475,14 @@ pub fn current_branch(repo_path: &Path) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// What `branch` tracks (`origin/main`), if anything.
-/// `ancestor` is `descendant` or lies under it in the history.
+/// `ancestor` is `descendant` or lies under it in the history. Also
+/// false when one of the two does not exist.
 pub fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> bool {
     git(repo_path, &["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
 }
 
 /// How many commits `rev_list` arguments name (`["a..b"]`, `["x", "--not", "--remotes=origin"]`).
+/// 0 when git fails (a revision that does not exist).
 pub fn count_commits(repo_path: &Path, rev_list: &[&str]) -> usize {
     let mut args = vec!["rev-list", "--count"];
     args.extend(rev_list);
@@ -463,12 +503,14 @@ pub fn tracked_branch(repo_path: &Path, branch: &str) -> Option<(String, String)
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
+    // Remote `.` is how git writes "tracks a local branch".
     let remote = config("remote").filter(|remote| remote != ".")?;
     let merge = config("merge")?;
     Some((remote, merge.strip_prefix("refs/heads/")?.to_string()))
 }
 
 /// Commits only in `ours` and only in `theirs`: `(ahead, behind)`.
+/// `None` when one of the two does not exist.
 pub fn ahead_behind(repo_path: &Path, ours: &str, theirs: &str) -> Option<(usize, usize)> {
     let out = git(
         repo_path,
@@ -479,7 +521,8 @@ pub fn ahead_behind(repo_path: &Path, ours: &str, theirs: &str) -> Option<(usize
     Some((counts.next()??, counts.next()??))
 }
 
-/// Paths that differ between two commits.
+/// Paths that differ between two commits. A rename counts as two paths
+/// (the old and the new one). Empty when git fails.
 pub fn files_between(repo_path: &Path, from: &str, to: &str) -> Vec<String> {
     git(repo_path, &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", from, to])
         .map(|out| out.lines().map(String::from).collect())
@@ -506,6 +549,9 @@ pub fn reset_soft(repo_path: &Path, to: &str) -> Result<()> {
     git(repo_path, &["reset", "--soft", to]).map(|_| ())
 }
 
+/// What `branch` tracks (`origin/main`), if anything. Needs the tracked
+/// ref to exist: `None` too when the upstream is gone on the remote
+/// (`tracked_branch` still knows it then).
 pub fn upstream_of(repo_path: &Path, branch: &str) -> Option<String> {
     git(
         repo_path,
@@ -521,7 +567,8 @@ pub fn upstream_of(repo_path: &Path, branch: &str) -> Option<String> {
     .filter(|name| !name.is_empty())
 }
 
-/// Why `name` cannot be a new branch, or `None` when it can.
+/// Why `name` cannot be a new branch, or `None` when it can. The text is
+/// shown to the user as it is.
 pub fn branch_name_problem(repo_path: &Path, name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("Type a name.".into());
@@ -554,6 +601,9 @@ pub fn commits_only_on(repo_path: &Path, branch: &str) -> Result<usize> {
     Ok(out.trim().parse()?)
 }
 
+/// `git switch` with what the three kinds of switch below share. Without
+/// `discard` git refuses, changing nothing, when a local change would be
+/// overwritten.
 fn switch(repo_path: &Path, discard: bool, args: &[&str]) -> Result<()> {
     let mut all = vec!["switch"];
     if discard {
@@ -569,6 +619,8 @@ pub fn switch_branch(repo_path: &Path, name: &str, discard: bool) -> Result<()> 
     switch(repo_path, discard, &[name])
 }
 
+/// Check out `target` (a tag, a remote branch, a hash) without a branch:
+/// a detached HEAD. `discard` as in `switch_branch`.
 pub fn switch_detached(repo_path: &Path, target: &str, discard: bool) -> Result<()> {
     switch(repo_path, discard, &["--detach", target])
 }
@@ -583,11 +635,14 @@ pub fn switch_new_tracking(
     switch(repo_path, discard, &["-c", name, "--track", remote_branch])
 }
 
+/// New local branch `name` at `start`, not checked out and tracking
+/// nothing.
 pub fn create_branch(repo_path: &Path, name: &str, start: &str) -> Result<()> {
     // --no-track: a branch made from origin/x on purpose says so itself.
     git(repo_path, &["branch", "--no-track", name, start]).map(|_| ())
 }
 
+/// Rename a local branch; git refuses when `new` exists already.
 pub fn rename_branch(repo_path: &Path, old: &str, new: &str) -> Result<()> {
     git(repo_path, &["branch", "-m", old, new]).map(|_| ())
 }
@@ -617,6 +672,8 @@ pub fn tag_name_problem(repo_path: &Path, name: &str) -> Option<String> {
         return Some("Type a name.".into());
     }
     let full = format!("refs/tags/{name}");
+    // `check-ref-format` lets a leading `-` through, but `git tag` would
+    // read such a name as an option.
     if name.starts_with('-') || git(repo_path, &["check-ref-format", &full]).is_err() {
         return Some("Not a valid tag name.".into());
     }
@@ -659,6 +716,8 @@ pub fn restore_tag(repo_path: &Path, name: &str, object: &str) -> Result<()> {
     .map(|_| ())
 }
 
+/// Delete the tag here (not on a remote). The object stays in the
+/// repository until git collects it, so `restore_tag` can bring it back.
 pub fn delete_tag(repo_path: &Path, name: &str) -> Result<()> {
     git(repo_path, &["tag", "-d", name]).map(|_| ())
 }
@@ -666,6 +725,8 @@ pub fn delete_tag(repo_path: &Path, name: &str) -> Result<()> {
 /// Stash everything, untracked files included; the hash of the stash made,
 /// `None` when there was nothing to stash.
 pub fn stash_all(repo_path: &Path, message: &str) -> Result<Option<String>> {
+    // `git stash push` succeeds with nothing to stash too: only a new
+    // top of the stash list says that a stash was made.
     let before = ref_hash(repo_path, "refs/stash");
     git(repo_path, &["stash", "push", "-u", "-m", message])?;
     let after = ref_hash(repo_path, "refs/stash");
@@ -675,6 +736,8 @@ pub fn stash_all(repo_path: &Path, message: &str) -> Result<Option<String>> {
 /// Apply the stash with this hash and drop it; the stash stays when it
 /// does not apply cleanly.
 pub fn stash_pop_hash(repo_path: &Path, hash: &str) -> Result<()> {
+    // Found by hash, not by position: the list may have changed since
+    // the stash was made.
     let entry = super::list_stashes(repo_path)?
         .into_iter()
         .find(|entry| entry.hash == hash)
@@ -698,6 +761,8 @@ pub fn snapshot_changes(repo_path: &Path) -> Result<Option<String>> {
     Ok(Some(hash.trim().to_string()).filter(|hash| !hash.is_empty()))
 }
 
+/// Put the changes of a `snapshot_changes` commit back into the working
+/// tree, what was staged staged again (`--index`).
 pub fn apply_snapshot(repo_path: &Path, hash: &str) -> Result<()> {
     git(repo_path, &["stash", "apply", "--index", hash]).map(|_| ())
 }
@@ -759,6 +824,8 @@ pub fn keep_alive(repo_path: &Path, id: &str, hash: &str) -> Result<()> {
     .map(|_| ())
 }
 
+/// Remove the hidden ref of `keep_alive`: git may collect the object
+/// from now on. A ref that is not there is not an error.
 pub fn drop_keep_alive(repo_path: &Path, id: &str) {
     let _ = git(
         repo_path,
@@ -773,6 +840,7 @@ pub(crate) mod testing {
     use std::path::Path;
     use std::process::Command;
 
+    /// Run a git command that must succeed.
     pub(crate) fn run(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
             .arg("-C")
@@ -785,6 +853,7 @@ pub(crate) mod testing {
         assert!(ok, "git {args:?} failed");
     }
 
+    /// Commit `file` with the message as its only line of content.
     pub(crate) fn commit(dir: &Path, file: &str, message: &str) {
         std::fs::write(dir.join(file), format!("{message}\n")).unwrap();
         run(dir, &["add", file]);
@@ -793,7 +862,9 @@ pub(crate) mod testing {
 
     /// A repository with a bare `origin`:
     /// main (pushed), topic (2 commits, not merged, 1 pushed), done
-    /// (merged), tags v1 (lightweight) and v2 (annotated).
+    /// (merged), tags v1 (lightweight) and v2 (annotated). `main` is
+    /// checked out. Returns the work tree; the test removes its parent
+    /// directory (work tree and origin) when it ends.
     pub(crate) fn repo(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("ghh-refs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -828,6 +899,7 @@ mod tests {
     use super::testing::{commit, repo, run};
     use super::*;
 
+    /// The entry with this full name; panics when it is not listed.
     fn find<'a>(refs: &'a [RefEntry], full_name: &str) -> &'a RefEntry {
         refs.iter()
             .find(|entry| entry.full_name == full_name)
@@ -901,6 +973,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// A branch whose upstream was deleted on the remote is marked as
+    /// such and has no counts to push or pull.
     #[test]
     fn upstream_that_is_gone_is_said_so() {
         let dir = repo("gone");
@@ -932,6 +1006,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// The counted way (git 2.41 and later) and the plain way of an older
+    /// git agree on what is merged; only the first has counts.
     #[test]
     fn merge_info_counts_or_at_least_says_merged() {
         let dir = repo("merge");
@@ -998,6 +1074,7 @@ mod tests {
         assert_eq!(parse_track(""), (0, 0));
     }
 
+    /// Names of the local branches.
     fn branches(dir: &Path) -> Vec<String> {
         list_refs(dir)
             .unwrap()
@@ -1007,6 +1084,8 @@ mod tests {
             .collect()
     }
 
+    /// The local actions on a branch, one after another, each checked by
+    /// what git says afterwards; a checked-out branch is not deleted.
     #[test]
     fn switch_create_rename_delete_and_upstream() {
         let dir = repo("actions");
@@ -1079,6 +1158,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// The two ways uncommitted changes get past a switch: stashed and
+    /// popped again, or discarded with a snapshot that brings them back.
     #[test]
     fn changes_survive_a_switch_as_stash_or_snapshot() {
         let dir = repo("changes");
@@ -1179,6 +1260,230 @@ mod tests {
         assert_eq!(operation_in_progress(&dir), Some("rebase"));
         run(&dir, &["rebase", "--abort"]);
         assert_eq!(operation_in_progress(&dir), None);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Hash of the checked-out commit.
+    fn head(dir: &Path) -> String {
+        ref_hash(dir, "HEAD").unwrap()
+    }
+
+    /// A git command that is expected to stop on a conflict.
+    fn stops(dir: &Path, args: &[&str]) {
+        let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(!output.status.success(), "git {args:?}: conflict expected");
+    }
+
+    /// A commit as the questions and the undo list write it; a tag
+    /// object is followed to its commit; what is gone gives nothing.
+    #[test]
+    fn a_commit_is_summed_up_as_hash_subject_and_author() {
+        let dir = repo("summary");
+        let main = ref_hash(&dir, "refs/heads/main").unwrap();
+        let expected = format!("{} \"main two\" (Tester)", &main[..7]);
+        assert_eq!(commit_summary(&dir, "refs/heads/main").as_deref(), Some(expected.as_str()));
+        assert_eq!(commit_summary(&dir, &main).as_deref(), Some(expected.as_str()));
+        let object = tag_object(&dir, "v2").unwrap();
+        assert_ne!(object, main, "an annotated tag is its own object");
+        assert_eq!(commit_summary(&dir, &object).as_deref(), Some(expected.as_str()));
+        assert_eq!(commit_summary(&dir, &"0".repeat(40)), None);
+        assert_eq!(commit_summary(&dir, "refs/heads/no-such"), None);
+        // `ref_hash` peels the same way, and says no for what is not there.
+        assert_eq!(ref_hash(&dir, "refs/tags/v2"), Some(main));
+        assert_eq!(ref_hash(&dir, "refs/heads/no-such"), None);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The questions count with these: is a commit under another, how
+    /// many commits a range has, how far two branches are apart, which
+    /// files differ.
+    #[test]
+    fn commits_are_counted_and_compared() {
+        let dir = repo("counting");
+        let (main, topic) = ("refs/heads/main", "refs/heads/topic");
+        assert!(is_ancestor(&dir, "v1", main));
+        assert!(is_ancestor(&dir, main, main), "a commit is under itself");
+        assert!(!is_ancestor(&dir, main, "v1"));
+        assert!(!is_ancestor(&dir, topic, main), "not merged");
+        assert!(!is_ancestor(&dir, "no-such", main), "what is gone is under nothing");
+
+        assert_eq!(count_commits(&dir, &["refs/heads/main..refs/heads/topic"]), 2);
+        assert_eq!(count_commits(&dir, &[topic, "--not", "--remotes=origin"]), 1, "the unpushed one");
+        assert_eq!(count_commits(&dir, &[main]), 2);
+        assert_eq!(count_commits(&dir, &["no-such..refs/heads/main"]), 0, "an error counts nothing");
+
+        assert_eq!(ahead_behind(&dir, topic, main), Some((2, 1)));
+        assert_eq!(ahead_behind(&dir, main, topic), Some((1, 2)));
+        assert_eq!(ahead_behind(&dir, main, "refs/remotes/origin/main"), Some((0, 0)));
+        assert_eq!(ahead_behind(&dir, main, "no-such"), None);
+
+        let mut files = files_between(&dir, main, topic);
+        files.sort_unstable();
+        assert_eq!(files, ["b.txt", "t.txt"]);
+        assert!(files_between(&dir, main, main).is_empty());
+        assert!(files_between(&dir, main, "no-such").is_empty());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// What a branch is set to track comes from the configuration, so it
+    /// is still known when the remote branch is gone — where
+    /// `upstream_of`, which needs the ref, has no answer.
+    #[test]
+    fn what_a_branch_tracks_is_known_after_the_remote_branch_is_gone() {
+        let dir = repo("tracked");
+        let origin = dir.parent().unwrap().join("origin.git");
+        assert_eq!(tracked_branch(&dir, "topic"), Some(("origin".into(), "topic".into())));
+        assert_eq!(tracked_branch(&dir, "done"), None, "tracks nothing");
+        assert_eq!(tracked_branch(&dir, "no-such"), None);
+        // A local branch as upstream is not a remote to fetch.
+        run(&dir, &["branch", "-q", "-u", "main", "done"]);
+        assert_eq!(tracked_branch(&dir, "done"), None);
+        assert_eq!(upstream_of(&dir, "done").as_deref(), Some("main"));
+
+        run(&origin, &["branch", "-q", "-D", "topic"]);
+        run(&dir, &["fetch", "-q", "--prune", "origin"]);
+        assert_eq!(upstream_of(&dir, "topic"), None);
+        assert_eq!(tracked_branch(&dir, "topic"), Some(("origin".into(), "topic".into())));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The three ways the checked-out branch is moved by a pull, a reset
+    /// and their undo: forward only (refused when that is not possible),
+    /// keeping uncommitted changes (refused when they would be lost), and
+    /// softly (what the commits changed stays, staged).
+    #[test]
+    fn the_branch_moves_forward_back_and_softly_without_losing_changes() {
+        let dir = repo("moves");
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        let root = ref_hash(&dir, "refs/tags/v1").unwrap();
+        let pushed = ref_hash(&dir, "refs/remotes/origin/topic").unwrap();
+        run(&dir, &["checkout", "-q", "topic"]);
+        run(&dir, &["reset", "-q", "--hard", "v1"]);
+        // A change in a file none of the moves touches.
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+
+        fast_forward(&dir, "origin/topic").unwrap();
+        assert_eq!((head(&dir), read("a.txt").as_str()), (pushed.clone(), "mine\n"));
+        assert_eq!(read("t.txt"), "topic one\n");
+        assert!(fast_forward(&dir, "main").is_err(), "diverged: not a fast-forward");
+        assert_eq!(head(&dir), pushed);
+
+        // A change in a file the move would rewrite: refused, kept.
+        std::fs::write(dir.join("t.txt"), "edited\n").unwrap();
+        assert!(reset_keep(&dir, &root).is_err());
+        assert_eq!((head(&dir), read("t.txt").as_str()), (pushed.clone(), "edited\n"));
+        run(&dir, &["checkout", "-q", "--", "t.txt"]);
+        reset_keep(&dir, &root).unwrap();
+        assert_eq!((head(&dir), read("a.txt").as_str()), (root.clone(), "mine\n"));
+        assert!(!dir.join("t.txt").exists(), "the file of the commit left behind is gone");
+
+        // An untracked file where the incoming commit has one: refused.
+        std::fs::write(dir.join("t.txt"), "in the way\n").unwrap();
+        assert!(fast_forward(&dir, "origin/topic").is_err());
+        assert_eq!((head(&dir), read("t.txt").as_str()), (root.clone(), "in the way\n"));
+        std::fs::remove_file(dir.join("t.txt")).unwrap();
+        fast_forward(&dir, "origin/topic").unwrap();
+
+        reset_soft(&dir, &root).unwrap();
+        assert_eq!(head(&dir), root);
+        assert_eq!(read("t.txt"), "topic one\n", "the files stay");
+        let status = crate::git::load_status(&dir).unwrap();
+        let state = |path: &str| {
+            let file = status.iter().find(|file| file.path == path).unwrap();
+            (file.stage_state.clone(), file.status_char)
+        };
+        assert_eq!(state("t.txt"), (crate::git::StageState::Staged, 'A'), "what the commit added is staged");
+        assert_eq!(state("a.txt"), (crate::git::StageState::Unstaged, 'M'), "what was not staged is not");
+        assert_eq!(current_branch(&dir).as_deref(), Some("topic"), "still on the branch");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// What the Changes pane of the undo list reads: one commit with its
+    /// header, stat and patch (a tag object is followed), a stash, what
+    /// differs between two revisions — and an error for what is gone.
+    #[test]
+    fn changes_are_read_for_a_commit_a_stash_and_a_range() {
+        let dir = repo("changes-text");
+        let topic = ref_hash(&dir, "refs/heads/topic").unwrap();
+        let text = changes_text(&dir, &ChangesOf::Commit(topic.clone())).unwrap();
+        assert!(text.starts_with(&format!("commit {}  Tester  ", &topic[..7])), "{text}");
+        assert!(text.contains("\ntopic two\n"), "{text}");
+        assert!(text.contains("t.txt | 2 +-"), "the stat: {text}");
+        assert!(text.contains("-topic one\n+topic two"), "the patch: {text}");
+
+        let tagged = changes_text(&dir, &ChangesOf::Commit(tag_object(&dir, "v2").unwrap())).unwrap();
+        assert!(tagged.contains("\nmain two\n") && tagged.contains("+main two"), "{tagged}");
+
+        std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+        let stash = stash_all(&dir, "for the pane").unwrap().unwrap();
+        let stashed = changes_text(&dir, &ChangesOf::Stash(stash)).unwrap();
+        assert!(stashed.contains("-root\n+stashed"), "{stashed}");
+
+        let between =
+            changes_text(&dir, &ChangesOf::Between("refs/heads/main".into(), topic.clone())).unwrap();
+        assert!(between.contains("b.txt") && between.contains("t.txt"), "{between}");
+        assert!(between.contains("-main two") && between.contains("+topic two"), "{between}");
+        let same = changes_text(&dir, &ChangesOf::Between(topic.clone(), topic.clone())).unwrap();
+        assert!(same.trim().is_empty(), "nothing differs: {same}");
+
+        // (Not all digits: `git stash show` reads those as a position.)
+        let gone = "deadbeef".repeat(5);
+        assert!(changes_text(&dir, &ChangesOf::Commit(gone.clone())).is_err());
+        assert!(changes_text(&dir, &ChangesOf::Stash(gone.clone())).is_err());
+        assert!(changes_text(&dir, &ChangesOf::Between(gone, topic)).is_err());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A merge and a cherry-pick that stopped are named as what they are.
+    #[test]
+    fn a_merge_and_a_cherry_pick_in_progress_are_named() {
+        let dir = repo("progress-kinds");
+        run(&dir, &["checkout", "-q", "topic"]);
+        commit(&dir, "b.txt", "topic side");
+        stops(&dir, &["merge", "main"]);
+        assert_eq!(operation_in_progress(&dir), Some("merge"));
+        run(&dir, &["merge", "--abort"]);
+        assert_eq!(operation_in_progress(&dir), None);
+        stops(&dir, &["cherry-pick", "main"]);
+        assert_eq!(operation_in_progress(&dir), Some("cherry-pick"));
+        run(&dir, &["cherry-pick", "--abort"]);
+        assert_eq!(operation_in_progress(&dir), None);
+        // A directory that is no repository has nothing in progress.
+        assert_eq!(operation_in_progress(dir.parent().unwrap().parent().unwrap()), None);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A snapshot holds staged and unstaged changes without touching the
+    /// tree or the stash list; nothing changed, no snapshot. A stash
+    /// popped by its hash is the right one, wherever it is in the list.
+    #[test]
+    fn a_snapshot_leaves_the_tree_alone_and_a_stash_is_popped_by_its_hash() {
+        let dir = repo("snapshot");
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        assert_eq!(snapshot_changes(&dir).unwrap(), None, "clean tree");
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("b.txt"), "unstaged\n").unwrap();
+        let snapshot = snapshot_changes(&dir).unwrap().unwrap();
+        assert_eq!((read("a.txt").as_str(), read("b.txt").as_str()), ("staged\n", "unstaged\n"));
+        assert!(crate::git::list_stashes(&dir).unwrap().is_empty(), "not in the stash list");
+        run(&dir, &["reset", "-q", "--hard"]);
+        apply_snapshot(&dir, &snapshot).unwrap();
+        assert_eq!((read("a.txt").as_str(), read("b.txt").as_str()), ("staged\n", "unstaged\n"));
+        assert!(crate::git::has_staged_changes(&dir), "what was staged is staged again");
+
+        // Two stashes: the older one is asked for by its hash.
+        let older = stash_all(&dir, "older").unwrap().unwrap();
+        std::fs::write(dir.join("b.txt"), "newer\n").unwrap();
+        let newer = stash_all(&dir, "newer").unwrap().unwrap();
+        assert_ne!(older, newer);
+        stash_pop_hash(&dir, &older).unwrap();
+        assert_eq!(read("a.txt"), "staged\n");
+        let left = crate::git::list_stashes(&dir).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].hash, newer);
+        let gone = stash_pop_hash(&dir, &older).unwrap_err().to_string();
+        assert!(gone.contains("is no longer in the stash list"), "{gone}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

@@ -13,16 +13,24 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+/// What one text field shows in this frame. Built by the caller for each
+/// draw; holds no state of its own.
 pub struct TextInput<'a> {
     pub value: &'a str,
     /// Shown (White) when the value is empty and the field is NOT focused.
     pub placeholder: &'a str,
+    /// The field has the focus: it shows the cursor, never the placeholder.
     pub active: bool,
+    /// Cursor position in characters; one past the last is the end.
     pub cursor: usize,
+    /// The whole value is selected (drawn black on yellow). Only shown
+    /// while the field is active.
     pub select_all: bool,
     /// Color " OR " separators cyan (multi-value fields).
     pub color_or_separators: bool,
+    /// Leave room for and draw the `[ OR ]` button.
     pub show_or_button: bool,
+    /// Leave room for and draw the `[ clear ]` button.
     pub show_clear_button: bool,
     /// Cells the caller's label occupies before the text area.
     pub label_width: u16,
@@ -34,6 +42,8 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
     let chars: Vec<char> = input.value.chars().collect();
     let y = area.y;
 
+    // An empty field without focus shows only its placeholder: no
+    // cursor, no buttons.
     if chars.is_empty() && !input.active && !input.placeholder.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
@@ -68,6 +78,8 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
     let selected = input.active && input.select_all && !chars.is_empty();
     let cursor = input.active.then(|| input.cursor.min(chars.len()));
 
+    // ── The visible window of the value, with the cursor bar before
+    // the character it stands on ──
     let mut spans: Vec<Span> = Vec::new();
     for i in layout.window_start..layout.window_start + layout.window_len {
         if cursor == Some(i) {
@@ -104,6 +116,7 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
         },
     );
 
+    // ── Pagers and buttons, where the layout put them ──
     let more = |frame: &mut Frame, x: u16| {
         frame.render_widget(
             Paragraph::new(Span::styled(
@@ -165,6 +178,8 @@ mod tests {
     use super::{TextInput, render_text_input};
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
+    /// How many cursor bars a focused field with this value and cursor
+    /// position draws (60 cells wide, label 16, clear button shown).
     fn cursor_count(value: &str, cursor: usize) -> usize {
         let backend = TestBackend::new(60, 3);
         let mut terminal = Terminal::new(backend).unwrap();

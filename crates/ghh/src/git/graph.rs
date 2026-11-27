@@ -1,17 +1,40 @@
+//! The classic commit graph (`git log --graph` style, the `Graph` view):
+//! every open branch line keeps a column, a new line takes the first free
+//! one. Also the two questions about topology the commit list asks: which
+//! commits a merge brought in, and through which merge a commit reached the
+//! mainline.
+
 use crate::git::models::CommitInfo;
 use std::collections::HashMap;
 
+/// Parents as list positions; none while they are not resolved yet.
 fn parent_indices(commit: &CommitInfo) -> &[usize] {
     commit.parent_indices.as_deref().unwrap_or(&[])
 }
 
+// ── lanes of one row ─────────────────────────────────────────────────────────
+
+/// Working buffers of [`render_and_advance_lanes`], kept between rows so a
+/// row costs no allocation of its own. Nothing in them outlives a row.
 #[derive(Default)]
 struct LaneScratch {
+    /// Per lane: was a line running through it before this row.
     old_occupied: Vec<bool>,
+    /// Lanes that were waiting for this row's commit.
     expecting: Vec<usize>,
+    /// Lanes of the second and later parents of a merge, the commit's own
+    /// lane left out.
     merge_lanes: Vec<usize>,
 }
 
+/// Draws the graph cells of one row and moves the lane state past it.
+///
+/// `columns[lane]` is the list position of the commit that lane's line is
+/// going down to; `None` is a free lane. `resolved_parents` are the row's
+/// parents as list positions, first parent first.
+///
+/// Returns the cells (one char per lane, a space between lanes) and, per
+/// char, the lane number that picks its colour (255 = no colour).
 fn render_and_advance_lanes(
     columns: &mut Vec<Option<usize>>,
     commit_idx: usize,
@@ -30,6 +53,8 @@ fn render_and_advance_lanes(
         }
     }
 
+    // The commit sits on the leftmost lane waiting for it. Nobody waiting
+    // (no row above leads here): the first free lane, or a new one on the right.
     let commit_lane = if scratch.expecting.is_empty() {
         if let Some(pos) = columns.iter().position(|h| h.is_none()) {
             pos
@@ -41,6 +66,7 @@ fn render_and_advance_lanes(
         scratch.expecting[0]
     };
 
+    // Other lines waiting for the same commit end here.
     for &lane in scratch.expecting.get(1..).unwrap_or(&[]) {
         columns[lane] = None;
     }
@@ -48,8 +74,11 @@ fn render_and_advance_lanes(
     while columns.len() <= commit_lane {
         columns.push(None);
     }
+    // The line goes on to the first parent; a root commit frees the lane.
     columns[commit_lane] = resolved_parents.first().copied();
 
+    // Each further parent of a merge joins the lane already going to it,
+    // or opens one.
     scratch.merge_lanes.clear();
     for &parent in resolved_parents.iter().skip(1) {
         let lane = if let Some(pos) = columns.iter().position(|h| *h == Some(parent)) {
@@ -66,6 +95,8 @@ fn render_and_advance_lanes(
         }
     }
 
+    // Render. The connector of a merge runs from the commit to its
+    // farthest side lane on each side.
     let num_lanes = columns
         .len()
         .max(scratch.old_occupied.len())
@@ -114,6 +145,7 @@ fn render_and_advance_lanes(
             (' ', 255u8)
         };
 
+        // Lane numbers above 254 share a colour: 255 means no lane.
         prefix.push(ch);
         lanes.push(color_lane);
         if lane < num_lanes - 1 {
@@ -122,6 +154,7 @@ fn render_and_advance_lanes(
         }
     }
 
+    // Free lanes on the right would only widen the next rows.
     while columns.last() == Some(&None) {
         columns.pop();
     }
@@ -144,6 +177,9 @@ pub fn compute_graph_prefixes(commits: &mut [CommitInfo]) {
 /// full-width, so topology past the cap remains correct.
 pub(crate) const MAX_GRAPH_PREFIX_CHARS: usize = 64;
 
+/// Cuts a row's graph cells to [`MAX_GRAPH_PREFIX_CHARS`] and gives back
+/// the memory the buffers do not use. Every engine runs its rows through
+/// here before they are stored.
 pub(crate) fn cap_graph_prefix(prefix: &mut String, lanes: &mut Vec<u8>) {
     if lanes.len() > MAX_GRAPH_PREFIX_CHARS {
         lanes.truncate(MAX_GRAPH_PREFIX_CHARS);
@@ -155,6 +191,12 @@ pub(crate) fn cap_graph_prefix(prefix: &mut String, lanes: &mut Vec<u8>) {
     prefix.shrink_to_fit();
 }
 
+// ── whole list, and a list with hidden rows ──────────────────────────────────
+
+/// Writes the graph cells of the commits in `start..end` (clamped to the
+/// list). `columns` is the lane state left by the rows before `start`:
+/// empty for row 0, and the same vector on every later call, in order.
+/// Needs `parent_indices` filled for the range.
 pub fn extend_graph_prefixes(
     commits: &mut [CommitInfo],
     start: usize,
@@ -165,6 +207,7 @@ pub fn extend_graph_prefixes(
     extend_graph_prefixes_with_scratch(commits, start, end, columns, &mut scratch);
 }
 
+/// [`extend_graph_prefixes`] with the row buffers handed in.
 fn extend_graph_prefixes_with_scratch(
     commits: &mut [CommitInfo],
     start: usize,
@@ -188,19 +231,20 @@ fn extend_graph_prefixes_with_scratch(
     }
 }
 
-/// Returns indices of commits that form the side branch of a merge commit:
-/// ancestors of the secondary parent(s) that are NOT ancestors of the primary
-/// parent — i.e., commits unique to the merged branch.
+/// The commits a merge brought in: ancestors of its second parent (and
+/// further ones) that are not ancestors of its first parent.
 ///
-/// Uses an interleaved paint-down walk (like git merge-base): both ancestries
-/// advance together in ascending-index order and the walk stops once every
-/// unresolved commit is already reached from the primary side. Cost is
-/// proportional to the branch region, not repo history — the previous
-/// full-ancestry walk froze the UI on repos with 100k+ merges when the drill
-/// closure called this per sub-merge. Relies on the list being topologically
-/// ordered (parents after children), which `git log` guarantees for both
-/// --topo-order and --date-order.
+/// Both ancestries are walked together, in list order, and the walk stops
+/// once everything still open is known from the first-parent side (as
+/// `git merge-base` does). So the cost follows the size of the branch, not
+/// of the history — a merge view asks this for every merge inside it.
+/// Needs the list in topological order (parents after children), which
+/// `git log` gives with both `--topo-order` and `--date-order`.
+///
+/// Empty when `merge_idx` is not a merge, is outside the list, or the
+/// branch was already part of the mainline. The result is in list order.
 pub fn find_branch_commit_indices(commits: &[CommitInfo], merge_idx: usize) -> Vec<usize> {
+    // Per commit: from which side of the merge it has been reached so far.
     const PRIMARY: u8 = 1;
     const SECONDARY: u8 = 2;
 
@@ -215,10 +259,14 @@ pub fn find_branch_commit_indices(commits: &[CommitInfo], merge_idx: usize) -> V
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
     let mut flags: HashMap<usize, u8> = HashMap::new();
+    // Smallest index first = newest first: a commit is popped only after
+    // all its children in the walk.
     let mut heap: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
     // Unpopped commits reached only from the secondary side; 0 → done.
     let mut pending = 0usize;
 
+    // Marks `idx` as reached from the sides in `add`, queues it on first
+    // sight and keeps `pending` right.
     let bump = |flags: &mut HashMap<usize, u8>,
                 heap: &mut BinaryHeap<Reverse<usize>>,
                 pending: &mut usize,
@@ -252,6 +300,8 @@ pub fn find_branch_commit_indices(commits: &[CommitInfo], merge_idx: usize) -> V
             break;
         };
         let f = flags[&idx];
+        // Popped without the primary mark: no path from the first parent
+        // leads here, the commit belongs to the branch.
         if f & PRIMARY == 0 {
             pending -= 1;
             branch.push(idx);
@@ -266,6 +316,15 @@ pub fn find_branch_commit_indices(commits: &[CommitInfo], merge_idx: usize) -> V
     branch
 }
 
+/// Graph cells for a list with hidden rows (a collapsed merge, a view of
+/// part of the list). The lanes are laid out as if the hidden commits did
+/// not exist: an edge into a hidden commit goes on to its nearest visible
+/// first-parent ancestor.
+///
+/// Walks the visible rows from the top (the lanes of a row depend on all
+/// rows above it) and calls `on_visible(commit_idx, cells, colours)` for
+/// those whose position among the visible rows is in
+/// `visible_start..visible_end`. Keeps no state between calls.
 pub fn for_each_visible_prefix_in_window<F>(
     commits: &[CommitInfo],
     hidden_flags: &[bool],
@@ -275,8 +334,12 @@ pub fn for_each_visible_prefix_in_window<F>(
 ) where
     F: FnMut(usize, String, Vec<u8>),
 {
+    // Per commit: -2 = not asked yet, -1 = no visible ancestor, else the
+    // list position of the answer.
     let mut nearest_visible_cache: Vec<isize> = vec![-2; commits.len()];
 
+    /// The commit itself when it is visible, else its nearest visible
+    /// ancestor along first parents. `None` when the chain ends first.
     fn nearest_visible_idx(
         idx: usize,
         commits: &[CommitInfo],
@@ -284,6 +347,8 @@ pub fn for_each_visible_prefix_in_window<F>(
         cache: &mut [isize],
         depth: u32,
     ) -> Option<usize> {
+        // Recursion guard: past 500 hidden commits in a row the edge is
+        // dropped instead of risking the stack.
         if depth > 500 {
             return None;
         }
@@ -352,13 +417,19 @@ pub fn for_each_visible_prefix_in_window<F>(
     }
 }
 
-/// For every commit, the mainline commit that first "contains" it: walk the
-/// first-parent chain from `head_idx` (that is the mainline as merges see
-/// it), then flood-fill ancestors from each chain commit OLDEST-first through
-/// all parents, stamping unstamped commits. The stamp is the merge commit
-/// that brought the commit onto the mainline — for GitHub-style flows, the
-/// "Merge pull request #N" commit. `u32::MAX` = on the mainline itself
-/// (committed directly). O(commits + edges), one pass, cache the result.
+// ── merge points ─────────────────────────────────────────────────────────────
+
+/// For every commit, the merge that brought it to the mainline — in a
+/// GitHub-style flow, its "Merge pull request #N" commit.
+///
+/// The mainline is the first-parent chain from `head_idx`. From each
+/// commit of that chain, oldest first, all ancestors that have no stamp
+/// yet get that commit as their stamp. `u32::MAX` means: on the mainline
+/// itself, committed directly. One pass, O(commits + edges): compute it
+/// once and keep it.
+///
+/// Other values are list positions. A commit not reachable from `head_idx`
+/// keeps 0, and so does every commit when `head_idx` is outside the list.
 pub fn compute_merge_points(commits: &[crate::git::CommitInfo], head_idx: usize) -> Vec<u32> {
     const DIRECT: u32 = u32::MAX;
     let n = commits.len();
@@ -415,6 +486,8 @@ mod tests {
     };
     use crate::git::models::CommitInfo;
 
+    /// A commit that is only its place in the graph; `parents` are list
+    /// positions.
     fn commit(parents: Vec<usize>) -> CommitInfo {
         let is_merge = parents.len() > 1;
         CommitInfo {
@@ -432,6 +505,8 @@ mod tests {
         }
     }
 
+    /// The commits of a merge are those only its second parent leads to; a
+    /// row that is not a merge, or not in the list, has none.
     #[test]
     fn branch_indices_unique_to_merged_branch() {
         // 0 = merge(1, 2); branch: 2 -> 3, both off mainline 1 -> 4 -> 5.
@@ -472,6 +547,8 @@ mod tests {
         assert_eq!(find_branch_commit_indices(&commits, 0), Vec::<usize>::new());
     }
 
+    /// Hidden commits between two visible rows leave no lane behind: the
+    /// visible rows stay one line wide.
     #[test]
     fn hidden_gap_does_not_widen_visible_rows() {
         // Drill-like mask: 0 and 1 visible, a hidden linear run 2..=5, then 6
@@ -497,6 +574,10 @@ mod tests {
         }
     }
 
+    /// A commit is stamped with the merge that brought it to the mainline,
+    /// and an older merge keeps its commits when a newer one reaches them
+    /// too.
+    ///
     /// Topology (index = row, HEAD = 0, first parent listed first):
     ///   0 M3 -> [1]        mainline
     ///   1 M2 -> [4, 2]     merge of PR branch (2,3)

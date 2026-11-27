@@ -5,6 +5,10 @@ use crate::app::models::{Mode, TextSelection, VisibleRow};
 use ratatui::layout::Rect;
 
 impl App {
+    /// The inside of the pane under the mouse (its border left out), as
+    /// inclusive screen cells `(left, top, right, bottom)`: a selection cannot
+    /// leave these. Not over a pane: the inside of the whole screen. `None`
+    /// only when the screen size is unknown.
     pub(crate) fn text_selection_panel_bounds(
         &self,
         column: u16,
@@ -30,6 +34,8 @@ impl App {
             }
             _ => {}
         }
+        // Step inside the border on every side; a pane too small for that
+        // still gives one cell.
         let region = regions
             .into_iter()
             .find(|region| Self::rect_contains(*region, column, row))
@@ -41,6 +47,8 @@ impl App {
         Some((left, top, right, bottom))
     }
 
+    /// Whether the screen cell lies inside the current selection, read as
+    /// text is: row by row, whichever way it was dragged.
     pub(crate) fn selection_contains(&self, column: u16, row: u16) -> bool {
         self.text_selection.as_ref().is_some_and(|selection| {
             let start = (selection.start_row, selection.start_column);
@@ -54,12 +62,18 @@ impl App {
         })
     }
 
+    /// Drops the selection together with a drag in progress and the click
+    /// remembered for a double click.
     pub(crate) fn clear_text_selection(&mut self) {
         self.text_selection = None;
         self.text_selection_drag_start = None;
         self.last_left_click = None;
     }
 
+    /// Called after `pane` scrolled. A selection is kept in screen cells, so
+    /// one made in that pane no longer covers the text it was drawn over: it
+    /// is dropped. A selection in another pane stays. The direction and the
+    /// amount are not used.
     pub(crate) fn preserve_text_selection_on_scroll(
         &mut self,
         pane: Rect,
@@ -70,6 +84,8 @@ impl App {
         let pane_start_row = pane.y.saturating_add(1);
         let pane_end_column = pane.right().saturating_sub(2).max(pane_start_column);
         let pane_end_row = pane.bottom().saturating_sub(2).max(pane_start_row);
+        // A selection remembers the bounds of its pane; the same bounds
+        // mean the same pane.
         let selection_belongs_to_pane = self.text_selection.as_ref().is_some_and(|selection| {
             (selection.panel_start_column, selection.panel_start_row)
                 == (pane_start_column, pane_start_row)
@@ -81,6 +97,9 @@ impl App {
         }
     }
 
+    /// The whole text of the pane under the mouse, one line a row, as it
+    /// would be copied — not only the rows on screen. `None` outside every
+    /// pane, in modes without selectable panes, and for a patch not read yet.
     pub(crate) fn text_selection_panel_text(&self, column: u16, row: u16) -> Option<String> {
         match self.mode() {
             Mode::Normal => {
@@ -183,6 +202,9 @@ impl App {
         }
     }
 
+    /// Which line of the pane's text (see `text_selection_panel_text`) the
+    /// screen row is: the pane's scroll position plus the row inside it.
+    /// 0 outside every pane.
     pub(crate) fn text_selection_panel_line_index(&self, column: u16, row: u16) -> usize {
         match self.mode() {
             Mode::Normal => {
@@ -224,6 +246,9 @@ impl App {
         }
     }
 
+    /// The pane's text from where the selection starts to the end of the
+    /// pane's text: the first line cut at the start column, every later line
+    /// whole. The end of the selection is not looked at here.
     pub(crate) fn text_selection_panel_text_from(
         &self,
         selection: &TextSelection,
@@ -248,6 +273,8 @@ impl App {
         Some(lines.join("\n"))
     }
 
+    /// Copies the selected text (trailing blanks cut) to the clipboard and
+    /// says how it went. Does nothing without a selection.
     pub(crate) fn copy_selected_text(&mut self) {
         let Some(text) = self
             .text_selection
@@ -266,5 +293,206 @@ impl App {
         } else {
             self.status_message = Some("Clipboard copy unavailable.".into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{
+        app_with, dirty_files, merge_chain, press, set_screen,
+    };
+    use crate::app::models::{CommitListFocus, TextSelection};
+    use crossterm::event::KeyCode;
+
+    /// The merge chain on a 100x30 terminal with the diff pane shown.
+    fn app(name: &str) -> App {
+        let mut app = app_with(merge_chain(), name);
+        set_screen(100, 30);
+        app.show_commit_diff = true;
+        app.select_commit_idx(2);
+        app
+    }
+
+    /// A selection between two `(column, row)` cells.
+    fn selection(start: (u16, u16), end: (u16, u16)) -> TextSelection {
+        TextSelection {
+            start_column: start.0,
+            start_row: start.1,
+            end_column: end.0,
+            end_row: end.1,
+            text: "picked".into(),
+            ..Default::default()
+        }
+    }
+
+    /// A selection lives inside the border of the pane it started in.
+    #[test]
+    fn selection_bounds_are_the_inside_of_the_pane_under_the_mouse() {
+        let app = app("sel-bounds");
+        let (list, _) = app.commit_list_regions().unwrap();
+        let (info, patch) = app.commit_diff_regions().unwrap();
+        let details = app.commit_details_region().unwrap();
+        for pane in [list, info, patch, details] {
+            assert_eq!(
+                app.text_selection_panel_bounds(pane.x + 3, pane.y + 2),
+                Some((pane.x + 1, pane.y + 1, pane.right() - 2, pane.bottom() - 2)),
+                "{pane:?}"
+            );
+        }
+        // Not over a pane (the title, the status line): the whole screen.
+        assert_eq!(
+            app.text_selection_panel_bounds(5, 0),
+            Some((1, 1, 98, 28))
+        );
+    }
+
+    /// A point is in the selection when it lies between its ends, read as
+    /// text is: row by row. Dragged backwards is the same selection.
+    #[test]
+    fn selection_contains_what_lies_between_its_ends_in_reading_order() {
+        let mut app = app("sel-contains");
+        assert!(!app.selection_contains(5, 5), "nothing selected");
+        for (start, end) in [((10, 4), (20, 6)), ((20, 6), (10, 4))] {
+            app.text_selection = Some(selection(start, end));
+            assert!(app.selection_contains(10, 4) && app.selection_contains(20, 6));
+            assert!(app.selection_contains(99, 4), "the rest of the first row");
+            assert!(app.selection_contains(0, 5), "a whole middle row");
+            assert!(app.selection_contains(0, 6), "the last row up to its end");
+            assert!(!app.selection_contains(9, 4), "before the start");
+            assert!(!app.selection_contains(21, 6), "after the end");
+            assert!(!app.selection_contains(15, 3) && !app.selection_contains(15, 7));
+        }
+    }
+
+    /// "The whole pane" of the list is one line a row, also for the rows
+    /// that are no commit.
+    #[test]
+    fn text_of_the_list_pane_has_one_line_a_row() {
+        let mut app = app("sel-list-text");
+        app.set_working_tree(dirty_files());
+        app.select_commit_idx(1);
+        app.toggle_collapse();
+        let text = app.text_selection_panel_text(5, 5).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(
+            lines[0],
+            "Uncommitted changes: 1 staged, 1 unstaged, 1 untracked"
+        );
+        assert!(lines[1].starts_with("hash0 ") && lines[1].ends_with("Author 0 subject-0"));
+        assert_eq!(lines[3], "... 2 commits hidden");
+        assert!(lines[5].ends_with("subject-5"));
+    }
+
+    /// The info pane gives the full message and file list, the Details
+    /// pane the short form; the patch pane its lines once they are read.
+    #[test]
+    fn text_of_the_info_and_details_panes_is_the_commit() {
+        let mut app = app("sel-pane-text");
+        let (info, patch) = app.commit_diff_regions().unwrap();
+        let details = app.commit_details_region().unwrap();
+        let text = app
+            .text_selection_panel_text(info.x + 2, info.y + 2)
+            .unwrap();
+        assert!(text.starts_with("Hash: hash2\nAuthor: Author 2 <a2@example.com>\nDate: "));
+        assert!(text.contains("\n\nMessage:\nsubject-2\n\nbody of 2\n\nFiles:\n"));
+
+        let text = app
+            .text_selection_panel_text(details.x + 2, details.y + 2)
+            .unwrap();
+        assert!(text.starts_with("Hash: hash2\nAuthor: Author 2 <a2@example.com>\nDate: "));
+        assert!(text.contains("\nMessage: subject-2\nChanges: +0 -0 (0 files)"));
+
+        // The patch pane: the lines shown, nothing while they are not read.
+        assert_eq!(app.text_selection_panel_text(patch.x + 2, patch.y + 2), None);
+        app.commit_diff_cache
+            .insert("hash2".into(), vec!["line one".into(), "line two".into()]);
+        assert_eq!(
+            app.text_selection_panel_text(patch.x + 2, patch.y + 2).as_deref(),
+            Some("line one\nline two")
+        );
+        // Outside every pane there is no pane text.
+        assert_eq!(app.text_selection_panel_text(5, 0), None);
+    }
+
+    /// The line a click is on, counted from the first line of the pane's
+    /// text: the scroll position and the row under the mouse.
+    #[test]
+    fn line_under_the_mouse_counts_the_scroll_of_its_pane() {
+        let mut app = app("sel-line-index");
+        let (list, _) = app.commit_list_regions().unwrap();
+        let (info, patch) = app.commit_diff_regions().unwrap();
+        let details = app.commit_details_region().unwrap();
+        app.commit_diff_scroll = 10;
+        app.commit_diff_info_scroll = 4;
+        *app.list_state.offset_mut() = 2;
+        assert_eq!(app.text_selection_panel_line_index(patch.x + 2, patch.y + 1 + 3), 13);
+        assert_eq!(app.text_selection_panel_line_index(info.x + 2, info.y + 1), 4);
+        assert_eq!(app.text_selection_panel_line_index(list.x + 2, list.y + 1 + 1), 3);
+        assert_eq!(app.text_selection_panel_line_index(details.x + 2, details.y + 1 + 2), 2);
+        assert_eq!(app.text_selection_panel_line_index(5, 0), 0);
+    }
+
+    /// Scrolling a pane moves the text under a selection made in it: the
+    /// selection is dropped. One made in another pane stays.
+    #[test]
+    fn scrolling_a_pane_drops_the_selection_made_in_it() {
+        let mut app = app("sel-scroll");
+        let (list, _) = app.commit_list_regions().unwrap();
+        let (_, patch) = app.commit_diff_regions().unwrap();
+        let in_pane = |app: &App, pane: ratatui::layout::Rect| {
+            let (left, top, right, bottom) = app
+                .text_selection_panel_bounds(pane.x + 2, pane.y + 2)
+                .unwrap();
+            TextSelection {
+                panel_start_column: left,
+                panel_start_row: top,
+                panel_end_column: right,
+                panel_end_row: bottom,
+                ..selection((left, top), (left + 3, top))
+            }
+        };
+        app.commit_list_focus = CommitListFocus::Diff;
+        app.text_selection = Some(in_pane(&app, list));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.commit_diff_scroll, 1);
+        assert!(app.text_selection.is_some(), "the list did not scroll");
+
+        app.text_selection = Some(in_pane(&app, patch));
+        app.text_selection_drag_start = Some((1, 1));
+        press(&mut app, KeyCode::Char('j'));
+        assert!(app.text_selection.is_none());
+        assert!(app.text_selection_drag_start.is_none() && app.last_left_click.is_none());
+    }
+
+    /// Ctrl+C with only blanks selected is not a copy: it is the quit key.
+    #[test]
+    fn ctrl_c_quits_when_nothing_real_is_selected() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let mut app = app("sel-ctrl-c");
+        app.text_selection = Some(TextSelection {
+            text: "   ".into(),
+            ..Default::default()
+        });
+        assert!(app.process_key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
+        )));
+    }
+
+    /// Without a selection the copy is silent; one of only blanks gets
+    /// "No text selected.".
+    #[test]
+    fn copying_an_empty_selection_says_so() {
+        let mut app = app("sel-copy-empty");
+        app.copy_selected_text();
+        assert_eq!(app.status_message, None, "nothing selected: nothing said");
+        app.text_selection = Some(TextSelection {
+            text: " \n ".into(),
+            ..Default::default()
+        });
+        app.copy_selected_text();
+        assert_eq!(app.status_message.as_deref(), Some("No text selected."));
     }
 }

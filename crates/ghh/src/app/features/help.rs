@@ -4,6 +4,10 @@ use crate::app::App;
 use crate::app::models::Mode;
 
 impl App {
+    /// May `h` / `?` open the help now? Not where those keys are text: the
+    /// search popup (it has a Help button), the edit form, the message
+    /// editors (F1 there), a name popup, the refs filter, an option being
+    /// typed.
     pub fn can_open_help(&self) -> bool {
         !matches!(
             self.mode(),
@@ -46,6 +50,8 @@ impl App {
         let max = crate::app::layout::help_max_scroll(self.help_lines().len(), popup);
         self.help_scroll = crate::app::layout::wheel_target(
             self.help_scroll,
+            // What is on screen, not `help_scroll`: several wheel events can
+            // arrive before the next draw.
             self.drawn_scroll.help,
             up,
             crate::app::layout::help_text_pane(popup),
@@ -53,6 +59,7 @@ impl App {
         .min(max);
     }
 
+    /// Title of the help popup for the mode it was opened from.
     pub fn help_title(&self) -> &'static str {
         match self.mode() {
             Mode::Normal => "Commit List Help",
@@ -74,6 +81,10 @@ impl App {
         }
     }
 
+    /// The help text of the current mode, one entry per row of the popup.
+    /// Rows are written to fit the popup's width; a row starting with `─`
+    /// is a section divider. This is the in-app copy of what README.md
+    /// says about keys: change both together.
     pub fn help_lines(&self) -> Vec<String> {
         match self.mode() {
             Mode::Normal => {
@@ -104,6 +115,7 @@ impl App {
                     "── View ──".into(),
                     "v          toggle diff pane".into(),
                 ];
+                // These keys exist only while the diff pane is shown.
                 if self.show_commit_diff {
                     lines.push("Tab        switch focus list/info/files/diff".into());
                     lines.push("           in Files: j/k p/P g/G pick a file (only its".into());
@@ -128,7 +140,8 @@ impl App {
                         "S          browse stashes (view / apply / pop / drop)",
                         "B / T      branches / tags: list, switch, create, rename, delete",
                         "-          switch to the branch checked out before",
-                        "U          undo the last branch change (switch, delete, ...)",
+                        "U          undo the last change made through ghh: a switch, a delete,",
+                        "           a squash, an edit, a move, a dropped stash, ...",
                         "u          the undo list (view 0): any change, in any order",
                         "O          options (view 7): every setting, changed there",
                         "── Views ──",
@@ -183,6 +196,9 @@ impl App {
                 "           listed first; Space marks it resolved. No commit from".into(),
                 "           here while the operation is open — F continues a pull".into(),
                 "g / G      first / last file, top / end of diff".into(),
+                "mouse      a click on a file selects it and shows its diff (it".into(),
+                "           stages nothing); the wheel moves the selection or".into(),
+                "           scrolls the diff; drag the border to resize".into(),
                 "── Stage and commit ──".into(),
                 "Space      stage / unstage selected file, move to the next".into(),
                 "           list order: staged, unstaged, untracked".into(),
@@ -284,7 +300,8 @@ impl App {
                 "g / G      first / last (stash or line)".into(),
                 "Tab        switch focus: stash list / changes".into(),
                 "PgUp/PgDn  page the pane that has the focus".into(),
-                "mouse      drag a border between panes to resize; saved on quit".into(),
+                "mouse      a click selects a stash; the wheel moves or scrolls;".into(),
+                "           drag a border between panes to resize; saved on quit".into(),
                 "── Stash ──".into(),
                 "a          apply to working tree (stash is kept)".into(),
                 "p          pop: apply, then remove from stash list".into(),
@@ -524,15 +541,16 @@ impl App {
                 "           The kept line lives while the editor is open; it is",
                 "           not the system clipboard (Ctrl+V pastes that).",
                 "           Save changes nothing yet: the commit, edit or squash",
-                "           asks in its own confirm popup afterwards.",
+                "           asks in its own confirm popup afterwards; edit and",
+                "           squash open on No (DANGER): y, or ← and Enter.",
                 "           A click on a button executes it; a click outside the",
-                "           popup is Esc.",
+                "           popup is Esc. The wheel moves the cursor a line.",
             ]
             .map(String::from)
             .to_vec(),
             Mode::Confirm(..) => vec![
                 "←→, Tab     switch Yes / No".into(),
-                "Enter      confirm selected choice".into(),
+                "Enter      confirm selected choice (a DANGER question opens on No)".into(),
                 "y / n      quick confirm / cancel".into(),
                 "Esc        cancel".into(),
                 "h / ?      open help".into(),
@@ -598,6 +616,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ghh-help-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         let divider = |line: &String| line.starts_with('─');
         for mode in [
             Mode::Normal,
@@ -643,5 +664,397 @@ mod tests {
     fn help_that_fits_does_not_scroll() {
         let popup = help_popup_rect_in(5, Rect::new(0, 0, 80, 24));
         assert_eq!(help_scroll_target(0, 5, popup, 1, 1), 0);
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{app_with, linear};
+    use crate::app::models::{ConfirmAction, Mode};
+
+    /// Every mode there is. The match makes a new mode a compile error
+    /// here, so it cannot be left without a help.
+    fn all_modes() -> Vec<Mode> {
+        let modes = vec![
+            Mode::Normal,
+            Mode::Search,
+            Mode::Edit,
+            Mode::Staging,
+            Mode::Squash,
+            Mode::SquashMessage,
+            Mode::Move,
+            Mode::Stash,
+            Mode::Refs,
+            Mode::UndoList,
+            Mode::Options,
+            Mode::RefChoice,
+            Mode::EditCommitMessage,
+            Mode::EditCommitField,
+            Mode::Debugger,
+            Mode::Confirm(ConfirmAction::Quit, true),
+        ];
+        for mode in &modes {
+            match mode {
+                Mode::Normal
+                | Mode::Search
+                | Mode::Edit
+                | Mode::Staging
+                | Mode::Squash
+                | Mode::SquashMessage
+                | Mode::Move
+                | Mode::Stash
+                | Mode::Refs
+                | Mode::UndoList
+                | Mode::Options
+                | Mode::RefChoice
+                | Mode::EditCommitMessage
+                | Mode::EditCommitField
+                | Mode::Debugger
+                | Mode::Confirm(..) => {}
+            }
+        }
+        modes
+    }
+
+    /// The app in `mode`: the mode alone decides title and text of the help.
+    fn app_in(mode: &Mode, name: &str) -> App {
+        let mut app = app_with(linear(3), name);
+        if !matches!(mode, Mode::Normal) {
+            app.nav.push(mode.clone());
+        }
+        app
+    }
+
+    fn divider(line: &str) -> bool {
+        line.starts_with('─')
+    }
+
+    /// The key column of a help line: what stands before the first run of
+    /// two spaces. `None` for a divider and for a continuation line.
+    fn key_of(line: &str) -> Option<&str> {
+        if divider(line) || line.starts_with(' ') {
+            return None;
+        }
+        Some(line.split("  ").next().unwrap_or(line).trim())
+    }
+
+    /// The first line that starts with `key` and a blank.
+    fn line_of<'a>(lines: &'a [String], key: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|line| !divider(line) && line.starts_with(&format!("{key} ")))
+            .unwrap_or_else(|| panic!("no help line for {key:?}"))
+    }
+
+    #[test]
+    fn every_mode_has_a_title_and_text() {
+        let mut titles = std::collections::HashMap::new();
+        for mode in all_modes() {
+            let app = app_in(&mode, "help-every-mode");
+            let title = app.help_title();
+            assert!(title.ends_with("Help"), "{mode:?}: {title:?}");
+            let lines = app.help_lines();
+            assert!(!lines.is_empty(), "{title}: no text");
+            for line in &lines {
+                assert!(!line.trim().is_empty(), "{title}: an empty line");
+                assert_eq!(line.trim_end(), line, "{title}: trailing blanks");
+            }
+            titles.entry(title).or_insert_with(Vec::new).push(mode);
+        }
+        // One help for the three message editors; every other mode its own.
+        for (title, modes) in titles {
+            match title {
+                "Message Editor Help" => assert_eq!(modes.len(), 3),
+                _ => assert_eq!(modes.len(), 1, "{title} is shared by {modes:?}"),
+            }
+        }
+    }
+
+    /// Every help longer than a handful of lines is cut into sections; a
+    /// section has a name and lines under it. (All modes: the older test
+    /// above leaves the editors of staging and of the edit form out.)
+    #[test]
+    fn every_longer_help_is_cut_into_named_sections() {
+        for mode in all_modes() {
+            let app = app_in(&mode, "help-sections");
+            let (title, lines) = (app.help_title(), app.help_lines());
+            let sections: Vec<&String> = lines.iter().filter(|line| divider(line)).collect();
+            if lines.len() <= 7 {
+                assert!(sections.is_empty(), "{title}: too short for sections");
+                continue;
+            }
+            assert!(divider(&lines[0]), "{title}: opens with a section");
+            assert!(sections.len() >= 2, "{title}: one section is no section");
+            assert!(!divider(lines.last().unwrap()), "{title}: empty section");
+            assert!(
+                !lines.windows(2).any(|pair| divider(&pair[0]) && divider(&pair[1])),
+                "{title}: an empty section"
+            );
+            let mut names = std::collections::HashSet::new();
+            for section in sections {
+                let name = section.trim_matches(|c| c == '─' || c == ' ');
+                assert!(!name.is_empty(), "{title}: a section without a name");
+                assert!(
+                    section.starts_with("── ") && section.ends_with(" ──"),
+                    "{title}: {section:?} is not drawn like the others"
+                );
+                assert!(names.insert(name), "{title}: section {name:?} twice");
+            }
+        }
+    }
+
+    /// Lines of the help of `mode` that are cut off at the right edge of
+    /// the popup on a terminal of 120 columns (the popup takes 64 % of the
+    /// width, the text is not wrapped).
+    fn lines_cut_off(mode: &Mode) -> Vec<String> {
+        use ratatui::layout::Rect;
+        let app = app_in(mode, "help-width");
+        let lines = app.help_lines();
+        let popup =
+            crate::app::layout::help_popup_rect_in(lines.len(), Rect::new(0, 0, 120, 40));
+        // Two borders and the two blanks every line starts with.
+        let room = usize::from(popup.width) - 4;
+        lines
+            .into_iter()
+            .filter(|line| line.chars().count() > room)
+            .collect()
+    }
+
+    #[test]
+    fn help_lines_fit_the_popup_on_a_wide_terminal() {
+        for mode in all_modes() {
+            assert_eq!(lines_cut_off(&mode), Vec::<String>::new(), "{mode:?}");
+        }
+    }
+
+    /// Wherever `h` / `?` open the help, the help says so; the editors,
+    /// where letters are text, name F1.
+    #[test]
+    fn every_help_names_the_key_that_opens_it() {
+        for mode in all_modes() {
+            let app = app_in(&mode, "help-own-key");
+            let text = app.help_lines().join("\n");
+            match mode {
+                Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage => {
+                    assert!(text.contains("F1         this help"), "{mode:?}");
+                    assert!(text.contains("? , F1     this help"), "{mode:?}");
+                }
+                // No help is opened by key where a line of text is typed.
+                Mode::Search | Mode::Edit | Mode::RefChoice => {
+                    assert!(!text.contains("open help"), "{mode:?}");
+                }
+                _ => assert!(text.contains("h / ?      open help"), "{mode:?}"),
+            }
+        }
+    }
+
+    /// The commit list help names every key of the list, with what the key
+    /// does today.
+    #[test]
+    fn commit_list_help_names_the_current_keys() {
+        let mut app = app_with(linear(3), "help-list-keys");
+        app.show_commit_diff = true;
+        let lines = app.help_lines();
+        for (key, says) in [
+            ("j/k, ↑/↓", "navigate commits"),
+            ("PgUp/PgDn", "P / p"),
+            ("g / G", "top / bottom"),
+            ("C-M-d/u", "halfway"),
+            ("{ / }", "labeled commit"),
+            ("[ / ]", "first parent / nearest child"),
+            ("m", "jump to the merge"),
+            ("M", "back to the commit m jumped from"),
+            ("\\, S-Enter", "containing merge"),
+            ("b / t", "new branch / new tag"),
+            ("Enter", "drill into merge"),
+            ("Esc, Bksp", "back to outer commit list"),
+            ("Space", "collapse/expand"),
+            ("/", "search commits"),
+            ("n / N", "next / previous search match"),
+            ("z", "only the search matches"),
+            ("Z", "clear search"),
+            ("v", "toggle diff pane"),
+            ("Tab", "list/info/files/diff"),
+            ("Esc", "focus back to the list"),
+            ("l / L", "focused (gitk) / graph / simple"),
+            ("o", "commit order"),
+            (".", "context menu"),
+            ("e", "edit selected commit"),
+            ("E", "move commit"),
+            ("C", "squash picker"),
+            ("s", "staging (also Enter on row 0"),
+            ("S", "stashes"),
+            ("B / T", "branches / tags"),
+            ("-", "branch checked out before"),
+            ("U", "undo the last change"),
+            ("u", "undo list"),
+            ("O", "options"),
+            ("1 … 7, 0", "1 this list"),
+            ("←→", "previous / next view"),
+            ("f", "fetch"),
+            ("F", "pull"),
+            ("w", "push the current branch up to the selected commit"),
+            ("r, F5", "reload the list"),
+            ("h / ?", "open help"),
+            ("Ctrl+L", "repaint"),
+            ("q", "quit"),
+        ] {
+            let line = line_of(&lines, key);
+            assert!(line.contains(says), "{key:?} should say {says:?}: {line:?}");
+        }
+    }
+
+    /// The debugger (`D`, FAQ 5.5) is a tool for diagnosing ghh itself and
+    /// is left out of the help of the list on purpose.
+    #[test]
+    fn commit_list_help_does_not_name_the_debugger_key() {
+        let app = app_with(linear(3), "help-list-debugger");
+        let lines = app.help_lines();
+        assert!(
+            !lines
+                .iter()
+                .any(|line| key_of(line).is_some_and(|key| key.split([',', '/', ' ']).any(|k| k == "D"))),
+            "D is listed"
+        );
+    }
+
+    /// Keys that changed their meaning must not come back with the old one:
+    /// `F` cleared the search (now `Z`), `f` filtered (now `z`), `p` was
+    /// the previous match (now `N`), `b` went back from `m` (now `M`) and
+    /// `M` opened the merge view (now `\`).
+    #[test]
+    fn commit_list_help_has_no_stale_keys() {
+        let mut app = app_with(linear(3), "help-list-stale");
+        app.show_commit_diff = true;
+        let lines = app.help_lines();
+        assert!(!line_of(&lines, "F").contains("search"));
+        assert!(!line_of(&lines, "f").contains("filter"));
+        assert!(!line_of(&lines, "M").contains("drill"));
+        assert!(!line_of(&lines, "b / t").contains("back"));
+        assert!(!lines.iter().any(|line| key_of(line) == Some("p")));
+        assert!(!lines.iter().any(|line| key_of(line) == Some("b")));
+        // A letter is explained once.
+        let mut seen = std::collections::HashSet::new();
+        for key in lines.iter().filter_map(|line| key_of(line)) {
+            if key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic()) {
+                assert!(seen.insert(key), "{key:?} is explained twice");
+            }
+        }
+    }
+
+    /// The lines about the panes beside the list are there only while the
+    /// diff pane is shown.
+    #[test]
+    fn commit_list_help_lists_pane_keys_only_with_the_diff_pane() {
+        let mut app = app_with(linear(3), "help-list-panes");
+        let without = app.help_lines();
+        assert!(!without.iter().any(|line| key_of(line) == Some("Tab")));
+        app.show_commit_diff = true;
+        let with = app.help_lines();
+        assert_eq!(with.len(), without.len() + 5);
+        assert!(line_of(&with, "Tab").contains("switch focus"));
+        // In the View section, right under `v`.
+        let v = with.iter().position(|line| key_of(line) == Some("v")).unwrap();
+        assert_eq!(key_of(&with[v + 1]), Some("Tab"));
+    }
+
+    #[test]
+    fn debugger_help_names_the_keys_of_the_debugger() {
+        let app = app_in(&Mode::Debugger, "help-debugger-keys");
+        assert_eq!(app.help_title(), "Debugger Help");
+        let lines = app.help_lines();
+        for (key, says) in [
+            ("j/k, ↑/↓", "scroll log"),
+            ("PgUp/PgDn", "page (also P / p)"),
+            ("g / G", "oldest / latest"),
+            ("c", "clear log"),
+            ("D, Esc, Backspace", "close debugger"),
+            ("h / ?", "open help"),
+            ("q", "quit"),
+        ] {
+            assert!(line_of(&lines, key).contains(says), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn squash_and_move_helps_name_their_keys() {
+        let app = app_in(&Mode::Squash, "help-squash-keys");
+        assert_eq!(app.help_title(), "Squash Help");
+        let lines = app.help_lines();
+        for (key, says) in [
+            ("j/k, ↑/↓", "navigate"),
+            ("PgUp/PgDn", "g / G first / last"),
+            ("Space", "mark/unmark"),
+            ("v", "diff pane"),
+            ("Enter", "squash message"),
+            ("Esc", "cancel squash mode"),
+        ] {
+            assert!(line_of(&lines, key).contains(says), "{key:?}");
+        }
+        let app = app_in(&Mode::Move, "help-move-keys");
+        assert_eq!(app.help_title(), "Move Commit Help");
+        let lines = app.help_lines();
+        for (key, says) in [
+            ("j/k, ↑/↓", "move the commit down / up"),
+            ("Enter", "asks to confirm"),
+            ("Esc", "cancel"),
+            ("v", "diff pane"),
+        ] {
+            assert!(line_of(&lines, key).contains(says), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn confirm_and_edit_helps_name_their_keys() {
+        let app = app_in(&Mode::Confirm(ConfirmAction::Quit, true), "help-confirm");
+        assert_eq!(app.help_title(), "Confirm Help");
+        let text = app.help_lines().join("\n");
+        for says in ["switch Yes / No", "Enter", "y / n", "Esc"] {
+            assert!(text.contains(says), "{says:?}");
+        }
+        let app = app_in(&Mode::Edit, "help-edit");
+        assert_eq!(app.help_title(), "Edit Help");
+        let text = app.help_lines().join("\n");
+        for says in ["Tab, ↑/↓   move between fields", "open message editor", "Esc        cancel edit"] {
+            assert!(text.contains(says), "{says:?}");
+        }
+    }
+
+    /// Help is not opened by `h` / `?` where they are letters of a text.
+    #[test]
+    fn help_cannot_be_opened_where_text_is_typed() {
+        for mode in all_modes() {
+            let app = app_in(&mode, "help-can-open");
+            let typing = matches!(
+                mode,
+                Mode::Search
+                    | Mode::Edit
+                    | Mode::EditCommitMessage
+                    | Mode::EditCommitField
+                    | Mode::SquashMessage
+                    | Mode::RefChoice
+            );
+            assert_eq!(app.can_open_help(), !typing, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn opening_help_starts_at_its_first_line() {
+        let mut app = app_with(linear(3), "help-open-top");
+        app.help_scroll = 12;
+        app.open_help();
+        assert!(app.show_help);
+        assert_eq!(app.help_scroll, 0);
+    }
+
+    /// Without a known terminal size there is nothing to scroll in.
+    #[test]
+    fn scrolling_needs_the_help_to_be_open() {
+        let mut app = app_with(linear(3), "help-scroll-closed");
+        crate::app::features::commit_list::testing::set_screen(80, 24);
+        app.scroll_help(3, 0);
+        app.wheel_help(false);
+        assert_eq!(app.help_scroll, 0);
     }
 }

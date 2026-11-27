@@ -612,7 +612,9 @@ commits are still in this repository.
 ## Undo
 
 `U` takes back the last change made through ghh: a deleted branch comes
-back, a rename is reversed, a switch goes back. It asks first and says
+back, a rename is reversed, a switch goes back; a squash, an edit of a
+commit or a move is taken back (the branch returns to the commit it was
+at), and a dropped stash returns to the stash list. It asks first and says
 exactly what will happen; pressing it again takes back the change before.
 
 View `0` (key `u`, from every view) shows everything that is recorded, newest first, and any line
@@ -648,6 +650,8 @@ about (on a terminal of 100 columns or more; `v` hides it):
 | switch with a clean tree | what differs between the two branches (stat and diff) |
 | branch or tag deleted / created, deleted on the remote | the commit it pointed at: header, stat, diff |
 | rename, upstream | `No file changes: only the name or the upstream changed.` |
+| squash, edit of a commit, move | what differs between the branch before and after the rewrite — often nothing: a squash or a new message changes no file |
+| dropped stash | the changes of the stash |
 
 It is read in the background, so moving through the list stays quick. A
 commit that is no longer in the repository is said so in the pane.
@@ -674,6 +678,21 @@ it can be undone now.
 
 Mouse: a click selects a line, a second click on it right away is `Enter`
 (it opens the confirm), the wheel moves the selection.
+
+A rewrite of history — "Squashed 3 commits on main", "Edited commit
+a1b2c3d on main", "Moved a1b2c3d 2 positions down on main" — is undone
+by moving the branch back to the commit it was at before (`git reset
+--keep`): uncommitted changes stay, and git refuses when they would be
+overwritten. It can be undone while the branch is still where the
+rewrite left it; with a commit made on top since, the line is blocked
+rather than leaving that commit behind. When the rewritten history was
+already pushed, the undo is local: the confirm says the remote keeps
+the rewritten history, and a push then asks about a force-push. A move
+that stopped on a conflict is recorded when the rebase has ended; an
+aborted one is not.
+
+A dropped stash is put back with `git stash store`: the same stash,
+its changes and message, as the newest in the list.
 
 Each line is checked on its own, so an old "Deleted branch" can come back
 while newer changes stay as they are. A line that depends on where you

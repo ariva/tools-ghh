@@ -28,9 +28,12 @@ pub fn about_lines() -> Vec<(&'static str, String)> {
     lines
 }
 
+/// Draws the About popup in the middle of `area`, as wide as its longest
+/// line needs and never larger than `area`.
 pub fn render_about_popup(frame: &mut Frame, area: Rect) {
     let lines = about_lines();
     let description = env!("CARGO_PKG_DESCRIPTION");
+    // 12: the label column (two spaces, label padded to 9, one space).
     let longest = (lines.iter())
         .map(|(_, value)| value.chars().count() + 12)
         .max()
@@ -92,6 +95,8 @@ pub fn render_about_popup(frame: &mut Frame, area: Rect) {
 mod tests {
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
+    /// Every line of the popup is on screen with its value, and a
+    /// terminal smaller than the popup does not make it panic.
     #[test]
     fn about_names_the_program_its_version_and_build() {
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();

@@ -1,3 +1,6 @@
+//! The application layer: state, keys and mouse, one module per feature.
+//! No drawing (that is `ui/`) and no git plumbing (that is `git/`).
+
 pub mod editor;
 pub mod features;
 pub mod input;

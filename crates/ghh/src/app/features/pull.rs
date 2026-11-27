@@ -23,6 +23,7 @@ use crate::git;
 /// A rebase or merge of a pull that has started and is not finished.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PullState {
+    /// The branch being pulled into: the one that was checked out.
     pub branch: String,
     /// `origin/main`.
     pub upstream: String,
@@ -35,11 +36,14 @@ pub struct PullState {
 }
 
 impl PullState {
+    /// `.git/ghh/pull.json`; `None` outside a repository.
     fn file(repo: &std::path::Path) -> Option<std::path::PathBuf> {
         let repository = git2::Repository::discover(repo).ok()?;
         Some(repository.path().join("ghh").join("pull.json"))
     }
 
+    /// Written when the rebase / merge starts, so the stash and the way
+    /// back survive ghh being closed. A failure is only logged.
     fn save(&self, repo: &std::path::Path) {
         let Some(file) = Self::file(repo) else {
             return;
@@ -56,16 +60,19 @@ impl PullState {
         }
     }
 
+    /// The unfinished pull an earlier ghh left, if any.
     fn load(repo: &std::path::Path) -> Option<Self> {
         serde_json::from_str(&std::fs::read_to_string(Self::file(repo)?).ok()?).ok()
     }
 
+    /// The pull ended: remove the file.
     fn forget(repo: &std::path::Path) {
         if let Some(file) = Self::file(repo) {
             let _ = std::fs::remove_file(file);
         }
     }
 
+    /// "rebase" or "merge", for messages.
     fn way(&self) -> &'static str {
         if self.rebase { "rebase" } else { "merge" }
     }
@@ -80,16 +87,21 @@ pub(crate) fn unfinished_notice(state: &PullState) -> String {
     )
 }
 
+/// The first 7 characters of a hash, as shown in messages.
 fn short(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
 
+/// "1 commit", "3 commits".
 fn commits(n: usize) -> String {
     format!("{n} commit{}", if n == 1 { "" } else { "s" })
 }
 
 impl App {
-    /// `F`: pull into the checked-out branch.
+    /// `F`: pull into the checked-out branch. Goes on with an unfinished
+    /// pull when there is one; otherwise fetches the remote of the tracked
+    /// branch in the background — `pull_after_fetch` takes over when the
+    /// fetch is in.
     pub(crate) fn pull(&mut self) {
         let repo = self.repo_path.clone();
         // A pull that stopped on a conflict: F is how to go on with it.
@@ -155,6 +167,7 @@ impl App {
     /// The confirm of `pull_without_upstream` was answered Yes.
     pub(crate) fn track_and_pull(&mut self, branch: String, upstream: String) {
         let repo = self.repo_path.clone();
+        // What the branch tracked before, for the undo entry.
         let before = git::upstream_of(&repo, &branch);
         if let Err(e) = git::set_upstream(&repo, &branch, Some(&upstream)) {
             self.status_message = Some(format!("Upstream not set, nothing pulled: {e}"));
@@ -236,6 +249,8 @@ impl App {
             .collect()
     }
 
+    /// A fast-forward would rewrite files that have uncommitted changes:
+    /// offer to stash them around the pull. Names up to three of the files.
     fn ask_stash_for_pull(&mut self, branch: String, upstream: String, behind: usize, touched: &[String]) {
         let shown: Vec<&str> = touched.iter().take(3).map(String::as_str).collect();
         let more = match touched.len().saturating_sub(shown.len()) {
@@ -246,6 +261,7 @@ impl App {
         self.open_choice(RefChoice {
             title: format!("Pull {branch}"),
             lines: vec![
+                // "3 commits" becomes "3 new commits".
                 format!("{upstream} has {} (fast-forward).", commits(behind).replace(' ', " new ")),
                 format!("{} of your uncommitted files {are} changed by them:", touched.len()),
                 format!("{}{more}", shown.join(", ")),
@@ -272,6 +288,8 @@ impl App {
         let Some(before) = git::ref_hash(&repo, &format!("refs/heads/{branch}")) else {
             return;
         };
+        // The hash of the stash made; `None` when none was asked for or there
+        // was nothing to stash.
         let stashed = if stash {
             match git::stash_all(&repo, &format!("ghh: before pull of {branch}")) {
                 Ok(hash) => hash,
@@ -331,6 +349,8 @@ impl App {
         let merges = git::count_commits(&repo, &["--merges", &mine]);
         let unshared = git::count_commits(&repo, &[&head, "--not", "--remotes"]);
         let shared = ahead.saturating_sub(unshared);
+        // What git's configuration says, with the key that says it: the
+        // branch's own setting wins over `pull.rebase`.
         let configured = git::config_value(&repo, &format!("branch.{branch}.rebase"))
             .map(|value| (value, format!("branch.{branch}.rebase")))
             .or_else(|| git::config_value(&repo, "pull.rebase").map(|v| (v, "pull.rebase".into())));
@@ -348,6 +368,9 @@ impl App {
             }
             _ => {}
         }
+        // Which answer is preselected, and the line that says why: git's
+        // configuration first, then ghh's setting, then what the local
+        // commits are (a merge or shared commits speak for merging).
         let (rebase_first, why) = match &configured {
             Some((value, key)) if value == "false" => {
                 (false, format!("Merge is preselected: {key} = false in git's config."))
@@ -378,6 +401,7 @@ impl App {
             ),
             None => (true, "Rebase is preselected: your commits are not shared yet.".into()),
         };
+        // The first two incoming subjects, so the user sees what is coming.
         let incoming: Vec<String> = git::subjects(&repo, &format!("{head}..{upstream_ref}"), 2)
             .iter()
             .map(|subject| format!("\"{}\"", crate::ui::helpers::truncate(subject, 22)))
@@ -452,6 +476,8 @@ impl App {
         let Some(before) = git::ref_hash(&repo, &format!("refs/heads/{branch}")) else {
             return;
         };
+        // Whatever is uncommitted is set aside first: git does not start a
+        // rebase over uncommitted changes.
         let stash = match git::stash_all(&repo, &format!("ghh: before pull of {branch}")) {
             Ok(stash) => stash,
             Err(e) => {
@@ -466,6 +492,8 @@ impl App {
             before,
             stash,
         };
+        // Saved before the job starts: if ghh dies in the middle, the next
+        // one still knows about the stash and where the branch was.
         state.save(&repo);
         self.pull_state = Some(state);
         let upstream_ref = format!("refs/remotes/{upstream}");
@@ -494,10 +522,14 @@ impl App {
             ));
             return self.open_conflict_popup(None);
         }
+        // No operation in progress: it is over. The branch moved: pulled.
+        // It did not: git refused, and its last line says why.
         let now = git::ref_hash(&repo, &format!("refs/heads/{}", state.branch));
         let back = self.end_pull_state(&state);
         match now {
             Some(after) if after != state.before => {
+                // The commits that came in: those of the upstream the branch did
+                // not have before.
                 let behind = git::count_commits(
                     &repo,
                     &[&format!("{}..refs/remotes/{}", state.before, state.upstream)],
@@ -1177,6 +1209,81 @@ mod tests {
             pull(&mut app);
             assert_eq!(status(&app), "Already up to date with origin/main.", "view {view}");
         }
+        cleanup(&dir);
+    }
+
+    /// Refused before anything runs while a rebase is open; and when the
+    /// world moved during the fetch — another branch checked out — the
+    /// fetch is kept and nothing is pulled.
+    #[test]
+    fn pull_is_refused_during_a_rebase_and_after_a_switch_in_between() {
+        use crate::git::refs::testing::commit;
+        let (mut app, dir) = app("pull-in-progress");
+        let main = local(&dir, "refs/heads/main");
+        // The fetch was started on topic; main is checked out when it ends.
+        app.pull_after_fetch("topic".into(), "origin".into(), "topic".into());
+        assert_eq!(
+            status(&app),
+            "Fetched origin. Not pulled: topic is no longer the checked-out branch."
+        );
+        assert!(matches!(app.mode(), Mode::Normal));
+
+        run(&dir, &["checkout", "-q", "topic"]);
+        commit(&dir, "b.txt", "topic side");
+        let rebase = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rebase", "main"])
+            .output()
+            .unwrap();
+        assert!(!rebase.status.success(), "conflict expected");
+        press(&mut app, KeyCode::Char('F'));
+        assert!(app.net_job.is_none(), "nothing fetched");
+        assert_eq!(
+            status(&app),
+            "Cannot pull: a rebase is in progress. Finish or abort it first."
+        );
+        assert!(app.pull_state.is_none(), "not a pull of ghh: nothing to continue");
+        assert_eq!(local(&dir, "refs/heads/main"), main);
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// The upstream a pull set ("track it and pull?") is a change of its
+    /// own in the undo list: `U` removes it again.
+    #[test]
+    fn the_upstream_set_for_a_pull_can_be_undone() {
+        let (mut app, dir) = app("pull-track-undo");
+        run(&dir, &["checkout", "-q", "done"]);
+        run(&dir, &["push", "-q", "origin", "done"]);
+        press(&mut app, KeyCode::Char('F'));
+        assert!(
+            matches!(app.mode(), Mode::Confirm(ConfirmAction::RefOp { danger: false, .. }, true)),
+            "a plain question, Yes preselected"
+        );
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert_eq!(git::upstream_of(&dir, "done").as_deref(), Some("origin/done"));
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(
+            entry.action,
+            UndoAction::UpstreamSet {
+                branch: "done".into(),
+                before: None,
+                after: Some("origin/done".into()),
+            }
+        );
+        press(&mut app, KeyCode::Char('U'));
+        match app.mode() {
+            Mode::Confirm(action, true) => {
+                let text = action.prompt_lines().join("\n");
+                assert!(text.contains("Removes the upstream again."), "{text}");
+            }
+            _ => panic!("no question: {}", status(&app)),
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(git::upstream_of(&dir, "done"), None);
+        assert_eq!(status(&app), "Undone: done tracks nothing again.");
         cleanup(&dir);
     }
 }

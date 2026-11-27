@@ -1,13 +1,17 @@
+//! The working tree and the index: which files are changed and how
+//! (`load_status`), their counts and patches, staging and unstaging,
+//! committing what is staged and amending the last commit with it.
+
 use crate::git::error::{Error, Result};
 use crate::git::models::{CommitStats, FileStatus, StageState};
 use git2::Repository;
 use std::path::Path;
 use std::process::Command;
 
-/// `git` for the readings of the working tree. libgit2 walks and stats
-/// every file on its own for each of them (0.7 s per call on a repository
-/// of 100k files); `git` preloads the index on several threads and keeps
-/// its caches, and is three to twenty times faster there.
+/// `git` for reading the working tree. It is three to twenty times faster
+/// there than libgit2, which walks and stats every file on its own for
+/// each reading (0.7 s per call on a repository of 100k files); `git`
+/// preloads the index on several threads and keeps its caches.
 ///
 /// `--no-optional-locks`: a reading never takes `index.lock`, so a `git`
 /// command running next to ghh is not disturbed.
@@ -84,6 +88,8 @@ fn parse_status(out: &str) -> Vec<FileStatus> {
         let (Some(xy), Some(path)) = (fields.next(), fields.nth(6)) else {
             continue;
         };
+        // A file changed on both sides gives two entries, one per side.
+        // Other letters (`T`, a type change) are not listed.
         let mut xy = xy.chars();
         if let Some(index @ ('A' | 'M' | 'D')) = xy.next() {
             push(path, StageState::Staged, index);
@@ -98,12 +104,14 @@ fn parse_status(out: &str) -> Vec<FileStatus> {
     files
 }
 
+/// `change_stats_of` on a status list read here; the tests call this one.
 #[cfg(test)]
 fn change_stats(repo_path: &Path) -> Result<(CommitStats, CommitStats)> {
     change_stats_of(repo_path, &load_status(repo_path)?)
 }
 
-/// Order of the groups in every list of uncommitted files.
+/// Order of the groups in every list of uncommitted files: files in
+/// conflict, staged, unstaged, untracked.
 pub fn status_rank(file: &FileStatus) -> u8 {
     match (&file.stage_state, file.status_char) {
         (StageState::Unstaged, 'U') => 0,
@@ -123,6 +131,8 @@ pub fn change_stats_of(
 ) -> Result<(CommitStats, CommitStats)> {
     // An untracked file larger than this is counted as a file, not by line.
     const MAX_COUNTED_BYTES: u64 = 1024 * 1024;
+    // One side of the tracked changes: the index against HEAD (`cached`)
+    // or the working tree against the index.
     let side = |cached: bool| -> Result<CommitStats> {
         let mut args = vec!["diff", "--no-renames", "--no-ext-diff", "--raw", "--numstat"];
         if cached {
@@ -131,6 +141,9 @@ pub fn change_stats_of(
         Ok(parse_raw_numstat(&cli(repo_path, &args)?))
     };
     let (staged, mut unstaged) = (side(true)?, side(false)?);
+    // `git diff` does not know untracked files: they are added here, each
+    // as a new file. A binary one (a NUL byte) or one that cannot be read
+    // adds no lines.
     let workdir = Repository::discover(repo_path)?
         .workdir()
         .ok_or(Error::NoWorkdir)?
@@ -157,12 +170,14 @@ fn parse_raw_numstat(out: &str) -> CommitStats {
     let mut stats = CommitStats::default();
     for line in out.lines() {
         if let Some(raw) = line.strip_prefix(':') {
+            // The status letter is the last character before the tab.
             match raw.split('\t').next().and_then(|meta| meta.chars().last()) {
                 Some('A' | 'C') => stats.files_added += 1,
                 Some('D') => stats.files_deleted += 1,
                 _ => stats.files_modified += 1,
             }
         } else {
+            // `-` (a binary file) does not parse and counts as 0 lines.
             let mut counts = line.split('\t').map(|count| count.parse::<usize>().unwrap_or(0));
             stats.lines_inserted += counts.next().unwrap_or(0);
             stats.lines_deleted += counts.next().unwrap_or(0);
@@ -177,9 +192,12 @@ pub fn has_staged_changes(repo_path: &Path) -> bool {
         .is_ok_and(|names| !names.trim().is_empty())
 }
 
+/// Stage the whole file as it is in the working tree (`git add <path>`).
 pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
     let mut index = repo.index()?;
+    // A deleted file cannot be added: staging it means taking it out of
+    // the index.
     if file.stage_state == StageState::Unstaged && file.status_char == 'D' {
         index.remove_path(std::path::Path::new(&file.path))?;
     } else {
@@ -189,6 +207,8 @@ pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
     Ok(())
 }
 
+/// Take the file out of what is staged: its index entry is put back to
+/// what HEAD has (`git reset -- <path>`). The working tree is not touched.
 pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
     match repo.head() {
@@ -199,6 +219,8 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
                 std::iter::once(file.path.as_str()),
             )?;
         }
+        // No commit yet, so nothing to reset to: every staged file is a
+        // new one, and unstaging it is removing it from the index.
         Err(_) => {
             let mut index = repo.index()?;
             index.remove_path(std::path::Path::new(&file.path))?;
@@ -208,6 +230,8 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
     Ok(())
 }
 
+/// Stage every changed, deleted and new file (`git add -A`; ignored
+/// files stay out).
 pub fn stage_all(repo_path: &Path) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
     let mut index = repo.index()?;
@@ -216,6 +240,8 @@ pub fn stage_all(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Unstage everything: the index goes back to what HEAD has, the working
+/// tree is not touched. Nothing staged: nothing is done.
 pub fn unstage_all(repo_path: &Path) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
 
@@ -234,6 +260,7 @@ pub fn unstage_all(repo_path: &Path) -> Result<()> {
             let commit = head.peel_to_commit()?;
             repo.reset_default(Some(commit.as_object()), staged_paths.iter())?;
         }
+        // No commit yet: everything in the index is a staged new file.
         Err(_) => {
             let mut index = repo.index()?;
             index.clear()?;
@@ -287,19 +314,25 @@ pub fn last_commit(repo_path: &Path) -> Option<LastCommit> {
     })
 }
 
-/// Put what is staged into the commit HEAD is at: its message, author
-/// and author date stay, its hash is new. What a commit followed by a
-/// fixup of it in `git rebase -i HEAD~2` gives, in one step that cannot
-/// stop half-way. Through the git CLI, so hooks and signing run.
-/// Returns the hash before and after.
-/// (`git commit --amend --no-edit`)
+/// Puts what is staged into the commit HEAD is at
+/// (`git commit --amend --no-edit`): message, author and author date stay,
+/// the hash is new. The same result as a commit followed by a fixup in
+/// `git rebase -i HEAD~2`, in one step that cannot stop half-way. Through
+/// the git CLI, so hooks and signing run. Returns the hash before and
+/// after.
 pub fn amend_staged(repo_path: &Path) -> Result<(String, String)> {
+    // The hash is read before and after: the caller needs both to say
+    // what happened and to take the amend back.
     let head = |repo: &Path| cli(repo, &["rev-parse", "HEAD"]).map(|out| out.trim().to_string());
     let before = head(repo_path)?;
     cli(repo_path, &["commit", "--quiet", "--amend", "--no-edit"])?;
     Ok((before, head(repo_path)?))
 }
 
+/// A new commit on HEAD holding what is staged, with `message` as it is
+/// given; author and committer are the configured identity. The first
+/// commit of a repository has no parent. Through libgit2, unlike
+/// `amend_staged`: no hook runs and the commit is not signed.
 pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
     let mut index = repo.index()?;
@@ -307,6 +340,7 @@ pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
     let tree = repo.find_tree(tree_oid)?;
     let sig = repo.signature()?;
 
+    // No HEAD commit yet (a new repository): a commit without parents.
     let parent_commits: Vec<git2::Commit<'_>> = match repo.head() {
         Ok(head) => vec![head.peel_to_commit()?],
         Err(_) => vec![],
@@ -317,6 +351,11 @@ pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
+/// The diff of one entry of the status list, for the side the entry is
+/// on: staged (index against HEAD), unstaged (working tree against the
+/// index), or the whole content of an untracked file as added lines.
+/// An entry with nothing to show gives `(no diff for <path>)`, not an
+/// error.
 pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
     // A file in conflict: git's combined diff, with the conflict markers —
     // what has to be resolved. (libgit2's diff of it is two mode lines.)
@@ -351,6 +390,7 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
     diff_opts.pathspec(&file.path);
 
     let diff = if file.stage_state == StageState::Staged {
+        // No HEAD yet: diffed against an empty tree, all of it is new.
         let head_tree = repo
             .head()
             .and_then(|h| h.peel_to_commit())
@@ -367,6 +407,7 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
         output = format!("(no diff for {})", file.path);
     }
 
+    // A binary file gets its kind, size and where its two versions are.
     let sides = match file.stage_state {
         StageState::Staged => super::binary::BinarySides::Staged,
         _ => super::binary::BinarySides::Unstaged,
@@ -380,8 +421,10 @@ fn patch_text(diff: &git2::Diff) -> Result<String> {
     let mut output = String::new();
     diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
         let origin = line.origin();
+        // A line that is not UTF-8 is left out.
         if let Ok(content) = std::str::from_utf8(line.content()) {
             let content = content.trim_end_matches('\n').trim_end_matches('\r');
+            // Header lines (file, hunk) carry no marker of their own.
             if matches!(origin, '+' | '-' | ' ') {
                 output.push(origin);
             }
@@ -429,6 +472,7 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
         cli(repo_path, &args)
     };
     let mut lines: Vec<String> = Vec::new();
+    // A part with nothing in it gets no title line either.
     let section = |lines: &mut Vec<String>, title: &str, body: &str| {
         if !body.is_empty() {
             lines.push(format!(
@@ -446,6 +490,8 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
     section(&mut lines, "Unstaged", &unstaged);
     let untracked_from = lines.len();
 
+    // Untracked files: git has no diff for them, so each gets a header
+    // like git's and its content as added lines.
     let workdir = repo.workdir().ok_or(Error::NoWorkdir)?;
     let mut untracked = String::new();
     for file in files
@@ -604,8 +650,10 @@ mod tests {
     }
 
     /// The status records git prints, as the lists of the app: a file
-    /// changed on both sides is two entries, a path may hold spaces, an
-    /// unmerged or unknown record is left out, groups come in order.
+    /// changed on both sides is two entries, a path may hold spaces, a
+    /// file in conflict comes first, marked U; a type change, a nested
+    /// repository and a header are left out, groups come in order. And
+    /// the counts read from `git diff --raw --numstat`.
     #[test]
     fn status_records_become_the_file_list() {
         let hashes = "N... 100644 100644 100644 1111111 2222222";
@@ -774,5 +822,165 @@ mod tests {
         assert!(patch.lines.contains(&"-one".to_string()));
         assert!(patch.lines.contains(&"+fresh".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (path, state, status letter) of every uncommitted file.
+    fn listed(dir: &Path) -> Vec<(String, StageState, char)> {
+        let files = load_status(dir).unwrap();
+        files.into_iter().map(|f| (f.path, f.stage_state, f.status_char)).collect()
+    }
+
+    /// An empty repository with an identity to commit with.
+    fn empty_repo(name: &str) -> std::path::PathBuf {
+        use crate::git::refs::testing::run;
+        let dir = std::env::temp_dir().join(format!("ghh-staging-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run(&dir, &["init", "-q", "-b", "main"]);
+        run(&dir, &["config", "user.name", "Tester"]);
+        run(&dir, &["config", "user.email", "t@t"]);
+        run(&dir, &["config", "commit.gpgsign", "false"]);
+        dir
+    }
+
+    /// Stage all takes changed, deleted and new files; unstage all puts
+    /// every one of them back where it was, and the files are untouched.
+    #[test]
+    fn everything_is_staged_and_unstaged_at_once() {
+        use StageState::{Staged, Unstaged, Untracked};
+        use crate::git::refs::testing::repo;
+        let dir = repo("stage-all");
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+        let unstaged = [
+            ("a.txt".to_string(), Unstaged, 'M'),
+            ("b.txt".to_string(), Unstaged, 'D'),
+            ("n.txt".to_string(), Untracked, '?'),
+        ];
+        assert_eq!(listed(&dir), unstaged);
+        assert!(!has_staged_changes(&dir));
+        unstage_all(&dir).unwrap();
+        assert_eq!(listed(&dir), unstaged, "nothing staged: nothing to do");
+
+        stage_all(&dir).unwrap();
+        assert_eq!(
+            listed(&dir),
+            [
+                ("a.txt".to_string(), Staged, 'M'),
+                ("b.txt".to_string(), Staged, 'D'),
+                ("n.txt".to_string(), Staged, 'A'),
+            ]
+        );
+        assert!(has_staged_changes(&dir));
+
+        unstage_all(&dir).unwrap();
+        assert_eq!(listed(&dir), unstaged);
+        assert!(!has_staged_changes(&dir));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(std::fs::read_to_string(dir.join("n.txt")).unwrap(), "new\n");
+        assert!(!dir.join("b.txt").exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Before the first commit there is no HEAD to reset to: staging and
+    /// unstaging, of one file and of all, work all the same.
+    #[test]
+    fn files_are_staged_and_unstaged_before_the_first_commit() {
+        use StageState::{Staged, Untracked};
+        let dir = empty_repo("unborn");
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        assert_eq!(last_commit(&dir), None, "no commit yet");
+        let untracked = [("a.txt".to_string(), Untracked, '?'), ("b.txt".to_string(), Untracked, '?')];
+        assert_eq!(listed(&dir), untracked);
+
+        let file = load_status(&dir).unwrap().remove(0);
+        stage_file(&dir, &file).unwrap();
+        assert_eq!(
+            listed(&dir),
+            [("a.txt".to_string(), Staged, 'A'), ("b.txt".to_string(), Untracked, '?')]
+        );
+        assert!(has_staged_changes(&dir));
+        let staged = load_status(&dir).unwrap().remove(0);
+        unstage_file(&dir, &staged).unwrap();
+        assert_eq!(listed(&dir), untracked);
+
+        stage_all(&dir).unwrap();
+        assert!(listed(&dir).iter().all(|(_, state, letter)| *state == Staged && *letter == 'A'));
+        unstage_all(&dir).unwrap();
+        assert_eq!(listed(&dir), untracked);
+        assert!(!has_staged_changes(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A commit holds what is staged and nothing else: the first one has
+    /// no parent, the next one the commit before; what was not staged is
+    /// still uncommitted afterwards. The message is kept whole.
+    #[test]
+    fn a_commit_takes_what_is_staged_and_nothing_else() {
+        use crate::git::refs::testing::run;
+        let dir = empty_repo("commit");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("left.txt"), "not staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        commit_staged(&dir, "first").unwrap();
+        let first = last_commit(&dir).unwrap();
+        assert_eq!((first.subject.as_str(), first.author.as_str(), first.parents), ("first", "Tester", 0));
+        assert!(first.mine && first.date.len() == 16, "{first:?}");
+        assert_eq!(listed(&dir), [("left.txt".to_string(), StageState::Untracked, '?')]);
+        assert_eq!(cli(&dir, &["ls-tree", "--name-only", "HEAD"]).unwrap(), "a.txt\n");
+
+        // A staged change, and a later edit of the same file that is not.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+        commit_staged(&dir, "second\n\nwith a body").unwrap();
+        let second = last_commit(&dir).unwrap();
+        assert_eq!((second.subject.as_str(), second.parents), ("second", 1));
+        assert_eq!(cli(&dir, &["log", "-1", "--format=%B"]).unwrap().trim_end(), "second\n\nwith a body");
+        assert_eq!(cli(&dir, &["rev-parse", "HEAD~1"]).unwrap().trim(), first.hash);
+        assert_eq!(cli(&dir, &["show", "HEAD:a.txt"]).unwrap(), "two\n", "the staged content");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "three\n");
+        assert!(!has_staged_changes(&dir));
+        assert!(listed(&dir).contains(&("a.txt".to_string(), StageState::Unstaged, 'M')));
+
+        // Somebody else's commit is said so, for the fixup question.
+        run(&dir, &["commit", "-q", "--allow-empty", "--author=Other <o@o>", "-m", "theirs"]);
+        let theirs = last_commit(&dir).unwrap();
+        assert_eq!((theirs.author.as_str(), theirs.mine), ("Other", false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The diff pane of staging shows the side the selected entry is on:
+    /// what is staged, what is not yet, or the whole of a new file.
+    #[test]
+    fn the_diff_of_a_file_is_the_side_its_entry_is_on() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("file-diff");
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "edited again\n").unwrap();
+        std::fs::write(dir.join("n.txt"), "fresh\nfile\n").unwrap();
+        let files = load_status(&dir).unwrap();
+        let diff = |state: StageState, path: &str| {
+            let file = files.iter().find(|f| f.path == path && f.stage_state == state).unwrap();
+            get_file_diff(&dir, file).unwrap()
+        };
+        let staged = diff(StageState::Staged, "a.txt");
+        assert!(staged.contains("-root") && staged.contains("+staged"), "{staged}");
+        assert!(!staged.contains("edited again"), "{staged}");
+        let unstaged = diff(StageState::Unstaged, "a.txt");
+        assert!(unstaged.contains("-staged") && unstaged.contains("+edited again"), "{unstaged}");
+        assert!(!unstaged.contains("root"), "{unstaged}");
+        assert_eq!(diff(StageState::Untracked, "n.txt"), "+++ new file: n.txt\n+fresh\n+file\n");
+        // An entry of the list that is no longer true: said, not an error.
+        let stale = FileStatus {
+            path: "b.txt".into(),
+            stage_state: StageState::Unstaged,
+            status_char: 'M',
+        };
+        assert_eq!(get_file_diff(&dir, &stale).unwrap(), "(no diff for b.txt)");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

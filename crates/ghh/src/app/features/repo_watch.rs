@@ -1,5 +1,5 @@
-//! Follows the repository while the commit list or the staging screen is
-//! shown: every few seconds one background reading (`git::repo_snapshot`) is
+//! Follows the repository while the commit list, the staging screen or the
+//! Refs screen is shown: every few seconds one background reading (`git::repo_snapshot`) is
 //! compared with what is on screen. Working tree and label changes are
 //! applied; a moved HEAD only raises a notice, the list is reloaded when the
 //! user asks (`r`).
@@ -18,6 +18,7 @@ const DEFAULT_WATCH_SECS: u64 = 2;
 /// one is at least this many times as long as the reading took.
 const SCAN_BACKOFF: u32 = 10;
 
+/// What the watch remembers between two readings.
 #[derive(Default)]
 pub struct RepoWatchState {
     /// A reading in flight; `None` inside = it failed.
@@ -29,6 +30,7 @@ pub struct RepoWatchState {
     /// `RepoSnapshot::stamp` of the reading the row 0 diff belongs to.
     stamp: u64,
     /// Branch of the previous reading, to tell a switch from a new commit.
+    /// Outer `None` = no reading yet; inner `None` = detached HEAD.
     branch: Option<Option<String>>,
     /// HEAD is not the commit the list was loaded for. Stays on the status
     /// line until the list is reloaded or HEAD is back.
@@ -51,6 +53,8 @@ fn refs_fingerprint(snapshot: &git::RepoSnapshot) -> u64 {
                 .map(move |label| (hash, label.name.as_str(), label.kind as u8, label.is_head))
         })
         .collect();
+    // The labels come out of a HashMap: sort, so the same refs always
+    // give the same number.
     labels.sort_unstable();
     let mut hasher = DefaultHasher::new();
     (&snapshot.head, &snapshot.branch, labels).hash(&mut hasher);
@@ -63,7 +67,8 @@ impl RepoWatchState {
         self.rx = None;
     }
 
-    /// `watch_secs` from the settings: missing = default, 0 = off.
+    /// `watch_secs` from the settings: missing = default, 0 = off, more
+    /// than 60 counts as 60.
     pub(crate) fn new(watch_secs: Option<u64>) -> Self {
         let secs = watch_secs.unwrap_or(DEFAULT_WATCH_SECS);
         Self {
@@ -77,6 +82,7 @@ impl RepoWatchState {
     /// `watch_secs` changed while running.
     pub(crate) fn set_interval(&mut self, watch_secs: Option<u64>) {
         let interval = Self::new(watch_secs).interval;
+        // A new interval starts now, not after the old wait.
         if interval != self.interval {
             self.interval = interval;
             self.next_due = None;
@@ -88,6 +94,8 @@ impl RepoWatchState {
 fn next_wait(interval: Duration, took: Duration) -> Duration {
     interval.max(took.saturating_mul(SCAN_BACKOFF))
 }
+
+// ── App impl: reading, applying ────────────────
 
 impl App {
     /// Read the repository again, off the UI thread. A newer call replaces
@@ -108,6 +116,7 @@ impl App {
                 .ok();
             let _ = tx.send(snapshot);
         });
+        // Dropping the old receiver is what discards a reading in flight.
         self.repo_watch.rx = Some(rx);
     }
 
@@ -115,12 +124,13 @@ impl App {
     /// when it is due. Costs one channel poll and one clock read when
     /// nothing happened.
     pub(crate) fn maybe_poll_repo(&mut self) {
-        // The commit list and staging follow the repository. Not the
-        // others: squash and move hold row indices, and nothing may change
+        // The commit list, staging and the Refs screen follow the
+        // repository. Not the others: squash and move hold row indices, and nothing may change
         // under a popup or the message editor.
         if !matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Refs) {
             return;
         }
+        // One reading at a time: while one is out, no new one starts.
         if let Some(rx) = self.repo_watch.rx.take() {
             match rx.try_recv() {
                 Ok(Some(snapshot)) => self.apply_repo_snapshot(snapshot),
@@ -133,11 +143,15 @@ impl App {
             .repo_watch
             .next_due
             .is_none_or(|due| Instant::now() >= due);
+        // No timed reading while the history loads; `reload_history` starts
+        // one itself.
         if self.repo_watch.interval.is_some() && due && !self.history_loading {
             self.refresh_working_tree();
         }
     }
 
+    /// Set the time of the next timed reading. `took` = how long the last
+    /// one ran (`None` after a failed one: the plain interval).
     fn schedule_next_scan(&mut self, took: Option<Duration>) {
         let interval = self.repo_watch.interval.unwrap_or_default();
         self.repo_watch.next_due =
@@ -162,6 +176,7 @@ impl App {
             self.repo_watch.refs_seen = None;
         }
 
+        // Working tree: the file list, and (by the stamp) the content of the files.
         let content_changed = snapshot.stamp != self.repo_watch.stamp;
         self.repo_watch.stamp = snapshot.stamp;
         if content_changed {
@@ -184,6 +199,7 @@ impl App {
             self.schedule_selected_stats_load();
         }
 
+        // HEAD and labels.
         let switched = self
             .repo_watch
             .branch
@@ -230,7 +246,10 @@ mod tests {
     fn app(name: &str) -> App {
         let dir = std::env::temp_dir().join(format!("ghh-watch-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir, true);
+        let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
         app.head_hash = Some("head1".into());
@@ -257,6 +276,8 @@ mod tests {
         }
     }
 
+    /// A reading equal to the one before keeps scroll, cached patch and
+    /// status line as they are.
     #[test]
     fn unchanged_reading_touches_nothing() {
         let mut app = app("same");
@@ -325,6 +346,8 @@ mod tests {
         assert!(app.repo_watch.notice.is_none(), "HEAD back: notice gone");
     }
 
+    /// Another branch on the same commit (switched to outside ghh): the
+    /// labels are applied at once and no reload is asked for.
     #[test]
     fn labels_follow_when_head_did_not_move() {
         let mut app = app("labels");
@@ -344,8 +367,10 @@ mod tests {
         assert_eq!(app.status_message.as_deref(), Some("Now on branch other."));
     }
 
-    /// With the Refs screen open, a reading that shows other refs than the
-    /// one before reloads the lists; the first one only sets the baseline.
+    /// The fingerprint changes with HEAD, the branch and the labels, and
+    /// not with the files. (With the Refs screen open, a reading whose
+    /// fingerprint differs from the one before reloads the lists; the
+    /// first one only sets the baseline.)
     #[test]
     fn refs_fingerprint_follows_head_branch_and_labels() {
         let base = snapshot(Vec::new(), 1, "head1", "main");
@@ -376,6 +401,8 @@ mod tests {
         assert_ne!(refs_fingerprint(&base), refs_fingerprint(&tagged));
     }
 
+    /// The wait is ten times what the reading took, and never less than the
+    /// interval.
     #[test]
     fn slow_reading_stretches_the_wait() {
         let two = Duration::from_secs(2);

@@ -1,3 +1,7 @@
+//! Staging view (5): the changed files with their state, the diff of the
+//! selected one, a row saying what a commit would hold and the keys that
+//! commit, and the status row.
+
 use super::diff::{render_diff_window, scroll_label};
 use crate::app::App;
 use crate::app::features::staging::StagingFocus;
@@ -11,6 +15,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
+/// The whole Staging screen.
 pub fn render_staging(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
 
@@ -46,6 +51,7 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             .files
             .iter()
             .map(|f| {
+                // A conflict is an unstaged file with status `U`.
                 let (ch_color, label) = match f.stage_state {
                     StageState::Staged => (Color::Green, " staged"),
                     StageState::Unstaged if f.status_char == 'U' => (Color::Magenta, " conflict"),
@@ -133,7 +139,6 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     super::diff::overlay_pictures(frame, &staging.diff_lines, staging.diff_scroll, rect);
 }
 
-/// What Enter does, shown only while there is something to commit.
 /// `+1 ~2 -0 (3 files)   +120 -14 lines` — the wording and colours of the
 /// `Changes:` line of a commit in the Details pane.
 fn stats_spans(stats: &crate::git::CommitStats) -> Vec<Span<'static>> {
@@ -250,6 +255,8 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
 /// Status line while the working tree is read again in the background.
 const REFRESHING: &str = "Refreshing\u{2026}  (the list is the last known one)";
 
+/// Status row: the message of this screen, else the note of a background
+/// refresh, else an unfinished pull, else the message of the last action.
 fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
     let staging = match app.staging.as_ref() {
         Some(s) => s,
@@ -290,7 +297,10 @@ mod tests {
     fn staging_screen_draws_all_blocks() {
         let dir = std::env::temp_dir().join(format!("ghh-staging-render-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Staging);
         let mut list_state = ratatui::widgets::ListState::default();
         list_state.select(Some(0));
@@ -402,7 +412,10 @@ mod tests {
     fn long_paths_keep_the_file_name() {
         let dir = std::env::temp_dir().join(format!("ghh-staging-paths-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Staging);
         app.staging = Some(crate::app::features::staging::StagingState {
             files: vec![crate::git::FileStatus {

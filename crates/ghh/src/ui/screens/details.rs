@@ -1,3 +1,6 @@
+//! The Details pane under the commit list (a commit, or the files of the
+//! uncommitted changes) and the status row at the bottom of every view.
+
 use crate::app::{App, VisibleRow};
 use crate::git::{CommitInfo, CommitStats};
 use ratatui::{
@@ -61,6 +64,10 @@ pub fn render_working_tree_details(
     );
 }
 
+/// Bottom pane for a commit: hash, author, date, subject, the merge that
+/// brought it in (`merged_via`, when there is one) and the counts of its
+/// changes — "loading..." until `stats` is read. With `search_terms` the
+/// parts the search hit are marked.
 pub fn render_details(
     frame: &mut Frame,
     commit: Option<&CommitInfo>,
@@ -90,6 +97,7 @@ pub fn render_details(
     let content = match commit {
         None => Paragraph::new("No commit selected").block(block),
         Some(c) => {
+            // The e-mail is read later than the name: no empty `<>` until then.
             let author_text = if c.author_email.is_empty() {
                 c.author_name.clone()
             } else {
@@ -191,6 +199,7 @@ pub fn render_details(
     frame.render_widget(content, area);
 }
 
+/// Status row of the commit list.
 pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(status_line_content(app)), area);
 }
@@ -209,6 +218,10 @@ pub fn status_line_content(app: &App) -> Line<'static> {
     status_line(app, true)
 }
 
+/// The status row: the messages, with the notices that stay put in front
+/// of them. Each notice is inserted at the start, so the last one handled
+/// here comes first on screen: outside change, unfinished pull, network
+/// command, then the messages.
 fn status_line(app: &App, commit_list: bool) -> Line<'static> {
     let mut line = status_line_messages(app, commit_list);
     // First and always there while it is true: every other segment is
@@ -252,6 +265,7 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
             ),
         );
     }
+    // Something changed outside ghh: said until the list is read again.
     if let Some(notice) = &app.repo_watch.notice {
         if !line.spans.is_empty() {
             line.spans.insert(
@@ -272,6 +286,10 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
     line
 }
 
+/// The part of the status row the next action replaces: search position,
+/// the message of the last action, loading progress. With `commit_list`
+/// false only the message is shown. On a "… hidden" row the line is the
+/// hint of that row and nothing else.
 fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
     let loading_line = || {
         Line::from(vec![
@@ -337,6 +355,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
         ));
     }
 
+    // Messages carry no kind: an error is known by how its text starts.
     if let Some(msg) = &app.status_message {
         let style = if msg.starts_with("Error") || msg.starts_with("Commit error") {
             Style::default().fg(Color::Red)
@@ -369,4 +388,262 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{render_details, render_working_tree_details, status_line_content};
+    use crate::app::features::commit_list::testing::{
+        app_with, commit, dirty_files, linear, merge_chain,
+    };
+    use crate::git::CommitStats;
+    use ratatui::style::Color;
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+    const MUTED: Color = crate::ui::helpers::MUTED;
+
+    /// The rows of an 80x8 pane drawn by `draw`.
+    fn pane(draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, Rect::new(0, 0, 80, 8)))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..8u16)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn stats(added: usize, modified: usize, deleted: usize) -> CommitStats {
+        CommitStats {
+            files_added: added,
+            files_modified: modified,
+            files_deleted: deleted,
+            lines_inserted: 40,
+            lines_deleted: 5,
+        }
+    }
+
+    /// One fact a line under fixed labels; the message line is the subject.
+    #[test]
+    fn details_show_the_facts_of_the_commit() {
+        let c = commit(3, vec![]);
+        let rows = pane(|frame, area| {
+            render_details(frame, Some(&c), Some(&stats(1, 2, 3)), None, None, area)
+        });
+        assert!(rows[0].starts_with("┌ Details ─"));
+        assert!(rows[1].starts_with("│Hash:    hash3 "));
+        assert!(rows[2].starts_with("│Author:  Author 3 <a3@example.com> "));
+        assert!(rows[3].starts_with("│Date:    2023-11-14 19:13 "));
+        assert!(rows[4].starts_with("│Message: subject-3 "), "the subject only");
+        assert!(
+            rows[5].starts_with("│Changes: +1 ~2 -3  (6 files)   +40 -5 lines "),
+            "{:?}",
+            rows[5]
+        );
+        assert!(rows[6].trim_matches(|c| c == '│' || c == ' ').is_empty());
+    }
+
+    /// The numbers are read after the row is selected: until then the pane
+    /// says so. One file is a file.
+    #[test]
+    fn changes_line_says_loading_until_the_numbers_are_read() {
+        let c = commit(3, vec![]);
+        let rows = pane(|frame, area| render_details(frame, Some(&c), None, None, None, area));
+        assert!(rows[5].starts_with("│Changes: loading... "), "{:?}", rows[5]);
+        let rows = pane(|frame, area| {
+            render_details(frame, Some(&c), Some(&stats(0, 1, 0)), None, None, area)
+        });
+        assert!(rows[5].starts_with("│Changes: +0 ~1 -0  (1 file)   +40 -5 lines "));
+    }
+
+    /// A commit that came in through a merge names that merge, above the
+    /// numbers.
+    #[test]
+    fn merged_line_names_the_merge_that_brought_the_commit_in() {
+        let c = commit(3, vec![]);
+        let rows = pane(|frame, area| {
+            render_details(frame, Some(&c), None, Some("hash1 subject-1"), None, area)
+        });
+        assert!(rows[5].starts_with("│Merged:  hash1 subject-1 "), "{:?}", rows[5]);
+        assert!(rows[6].starts_with("│Changes: loading... "));
+    }
+
+    /// The e-mail is read later than the name: the name alone, no empty <>.
+    #[test]
+    fn author_without_an_email_is_the_name_alone() {
+        let mut c = commit(3, vec![]);
+        c.author_email.clear();
+        let rows = pane(|frame, area| render_details(frame, Some(&c), None, None, None, area));
+        assert!(rows[2].starts_with("│Author:  Author 3 "), "{:?}", rows[2]);
+        assert!(!rows[2].contains('<'));
+    }
+
+    #[test]
+    fn details_without_a_commit_say_so() {
+        let rows = pane(|frame, area| render_details(frame, None, None, None, None, area));
+        assert!(rows[0].starts_with("┌ Details ─"));
+        assert!(rows[1].starts_with("│No commit selected "));
+    }
+
+    /// The merge that brought the selected commit in is looked up when the
+    /// screen is drawn: mainline commits have no such line.
+    #[test]
+    fn screen_shows_the_merged_line_for_commits_of_a_merged_branch() {
+        use crate::app::features::commit_list::testing::screen;
+        let mut app = app_with(merge_chain(), "details-merged");
+        app.select_commit_idx(3);
+        assert!(screen(&mut app, 100, 24).join("\n").contains("Merged:  hash1 subject-1"));
+        app.select_commit_idx(4);
+        assert!(!screen(&mut app, 100, 24).join("\n").contains("Merged:"));
+        // Not known while the history loads.
+        app.select_commit_idx(3);
+        app.history_loading = true;
+        assert!(!screen(&mut app, 100, 24).join("\n").contains("Merged:"));
+    }
+
+    /// The details of row 0: the counts with the keys, then a file a line
+    /// with its state; the title says where in the list the pane is.
+    #[test]
+    fn working_tree_details_list_a_file_a_line() {
+        let mut working_tree = crate::app::features::working_tree::WorkingTreeState {
+            files: dirty_files(),
+            ..Default::default()
+        };
+        let rows = pane(|frame, area| render_working_tree_details(frame, &working_tree, false, area));
+        assert!(rows[0].starts_with("┌ Details ["), "{:?}", rows[0]);
+        assert!(rows[1].starts_with(
+            "│Uncommitted: 1 staged, 1 unstaged, 1 untracked   Enter / s: staging   v: "
+        ));
+        assert!(rows[2].starts_with("│M staged    a.rs "));
+        assert!(rows[3].starts_with("│M unstaged  b.rs "));
+        assert!(rows[4].starts_with("│? untracked c.rs "));
+
+        // Scrolled: the first lines are above the pane.
+        working_tree.details_scroll = 2;
+        let rows = pane(|frame, area| render_working_tree_details(frame, &working_tree, true, area));
+        assert!(rows[1].starts_with("│M unstaged  b.rs "), "{:?}", rows[1]);
+        assert!(rows[2].starts_with("│? untracked c.rs "));
+    }
+
+    /// Staged green, unstaged red, untracked muted; the border is yellow
+    /// only with the focus.
+    #[test]
+    fn working_tree_details_colour_files_by_their_state() {
+        let working_tree = crate::app::features::working_tree::WorkingTreeState {
+            files: dirty_files(),
+            ..Default::default()
+        };
+        for (focused, border) in [(false, MUTED), (true, Color::Yellow)] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_working_tree_details(
+                        frame,
+                        &working_tree,
+                        focused,
+                        Rect::new(0, 0, 80, 8),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(0, 0)].fg, border, "focused: {focused}");
+            assert_eq!(buffer[(1, 2)].fg, Color::Green, "staged");
+            assert_eq!(buffer[(1, 3)].fg, Color::Red, "unstaged");
+            assert_eq!(buffer[(1, 4)].fg, MUTED, "untracked");
+        }
+    }
+
+    /// The status row of the commit list as plain text.
+    fn status_text(app: &crate::app::App) -> String {
+        status_line_content(app)
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    /// The last line while the history is read: how far it is, alone or
+    /// behind the message of the last action.
+    #[test]
+    fn status_line_says_how_far_the_loading_is() {
+        let mut app = app_with(linear(3), "status-loading");
+        assert_eq!(status_text(&app), "", "loaded, nothing to say");
+        app.history_loading = true;
+        assert_eq!(
+            status_text(&app),
+            "Loading 3 commits shown  /  full history still reading..."
+        );
+        app.status_message = Some("Loaded 3 commits, loading more...".into());
+        assert_eq!(
+            status_text(&app),
+            "Loaded 3 commits, loading more...  |  loading full history... 3 commits"
+        );
+        app.history_total_count = Some(500);
+        assert!(status_text(&app).ends_with("  |  loading full history... 3 / 500 commits"));
+        app.history_loading = false;
+        assert_eq!(status_text(&app), "Loaded 3 commits, loading more...");
+    }
+
+    /// An error is red, everything else green.
+    #[test]
+    fn status_message_is_red_when_it_is_an_error() {
+        let mut app = app_with(linear(3), "status-colour");
+        for (message, colour) in [
+            ("Error loading history: gone", Color::Red),
+            ("Commit error: nothing staged", Color::Red),
+            ("Branch expanded.", Color::Green),
+            ("Move error: dirty", Color::Green),
+        ] {
+            app.status_message = Some(message.into());
+            let line = status_line_content(&app);
+            assert_eq!(line.spans.len(), 1);
+            assert_eq!(line.spans[0].style.fg, Some(colour), "{message}");
+        }
+    }
+
+    /// While there are search matches the line starts with the position
+    /// among them and the keys; a message follows behind a bar.
+    #[test]
+    fn status_line_starts_with_the_search_position() {
+        let mut app = app_with(linear(6), "status-search");
+        app.search.matches = vec![1, 3, 5];
+        app.search.match_pos = 1;
+        assert_eq!(
+            status_text(&app),
+            "Search 2/3  n/N: next/prev match  z: only matches  Z: clear search"
+        );
+        app.status_message = Some("Branch expanded.".into());
+        assert!(status_text(&app).ends_with("Z: clear search  |  Branch expanded."));
+        app.search.filter_active = true;
+        assert!(status_text(&app).starts_with("Search 2/3 [filtered]  n/N:"));
+    }
+
+    /// The cursor on the "… hidden" row: the line is about that row, and
+    /// nothing else.
+    #[test]
+    fn status_line_of_a_hidden_commits_row_is_its_hint() {
+        let mut app = app_with(merge_chain(), "status-hidden-row");
+        app.select_commit_idx(1);
+        app.toggle_collapse();
+        app.list_state.select(Some(2));
+        app.search.matches = vec![0];
+        assert_eq!(status_text(&app), "► 2 commits hidden  —  Space to expand");
+    }
+
+    /// Something changed outside ghh: said first, in yellow, until the
+    /// list is read again — the message of the last action stays behind it.
+    #[test]
+    fn notice_of_an_outside_change_comes_first() {
+        let mut app = app_with(linear(3), "status-notice");
+        app.repo_watch.notice = Some("HEAD moved outside ghh — r reloads".into());
+        let line = status_line_content(&app);
+        assert_eq!(line.spans.len(), 1);
+        assert_eq!(line.spans[0].style.fg, Some(Color::Yellow));
+        app.status_message = Some("Branch expanded.".into());
+        assert_eq!(
+            status_text(&app),
+            "HEAD moved outside ghh — r reloads  |  Branch expanded."
+        );
+    }
 }

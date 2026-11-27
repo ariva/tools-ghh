@@ -1,3 +1,5 @@
+//! Popups: what is drawn over a screen. One file per popup.
+
 mod about;
 mod choice;
 mod confirm;

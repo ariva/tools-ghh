@@ -2,6 +2,11 @@
 //! (local, remote, previous, detached), create, rename, delete, upstream.
 //! Every action re-reads the ref first, asks where something can be lost,
 //! and records its reverse in the undo journal (ticket G-0013, phase 2).
+//! Tags are created, renamed and deleted here too.
+//!
+//! Also here: the popup with more than two answers (`RefChoice`,
+//! `Mode::RefChoice`) and what waits behind a confirm (`RefOp`). Pull,
+//! reset, the remote commands and the quit question use both.
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
@@ -21,6 +26,7 @@ pub enum Changes {
     Discard,
 }
 
+/// Where a switch goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SwitchTarget {
     /// A local branch.
@@ -32,6 +38,7 @@ pub enum SwitchTarget {
 }
 
 impl SwitchTarget {
+    /// The name the messages use for the target.
     fn label(&self) -> &str {
         match self {
             Self::Branch(name) | Self::NewTracking { name, .. } | Self::Detached { name, .. } => {
@@ -67,11 +74,15 @@ pub struct PendingSwitch {
 /// An action waiting behind the two-button confirm popup.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RefOp {
+    /// A switch that needed a confirm (detached HEAD, discarding changes):
+    /// goes on with the next question, or switches.
     Switch(PendingSwitch),
+    /// Delete the local branch `name`, while it is still at `hash`.
     Delete {
         name: String,
         hash: String,
     },
+    /// Delete the local tag `name`, while it still holds `object`.
     DeleteTag {
         name: String,
         object: String,
@@ -84,6 +95,7 @@ pub enum RefOp {
     Forget {
         id: String,
     },
+    /// A push that is not forced.
     Push(crate::app::features::remote_actions::PushWhat),
     /// Force `full_ref` on `remote` from `expect` to `source` (DANGER);
     /// `label` is "feature/x" / "tag v1" for the messages.
@@ -120,6 +132,7 @@ pub enum RefOp {
 /// What an option of the choice popup does when accepted.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChoiceAction {
+    /// Close the popup; nothing happens.
     Cancel,
     /// Pull: stash the uncommitted changes, fast-forward, put them back.
     PullStash {
@@ -142,6 +155,7 @@ pub enum ChoiceAction {
     /// Conflict popup of a pull.
     PullContinue,
     PullAbort,
+    /// A switch, with what to do about uncommitted changes decided.
     Switch(PendingSwitch),
     /// Remote proposal: local branch named by the input, tracking `remote`.
     SwitchNewTracking {
@@ -178,9 +192,11 @@ pub enum ChoiceAction {
     },
 }
 
+/// One answer of the choice popup.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceOption {
     pub label: String,
+    /// Drawn as DANGER: accepting it can lose something.
     pub danger: bool,
     pub action: ChoiceAction,
 }
@@ -189,7 +205,10 @@ pub struct ChoiceOption {
 /// need one (`Mode::RefChoice`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefChoice {
+    /// Title of the popup. Also tells the name popups apart (`kind_of` in
+    /// `input_history.rs` reads "New branch", "New tag", "Rename …").
     pub title: String,
+    /// The text above the input and the options.
     pub lines: Vec<String>,
     /// Label and text of the one-line input, when the popup has one.
     pub input: Option<(String, String)>,
@@ -198,10 +217,12 @@ pub struct RefChoice {
     pub cursor: usize,
     /// Why the input was not accepted.
     pub error: Option<String>,
+    /// The answers, top to bottom, and the one the cursor is on.
     pub options: Vec<ChoiceOption>,
     pub selected: usize,
 }
 
+/// An answer that is not DANGER.
 pub(crate) fn option(label: impl Into<String>, action: ChoiceAction) -> ChoiceOption {
     ChoiceOption {
         label: label.into(),
@@ -210,6 +231,7 @@ pub(crate) fn option(label: impl Into<String>, action: ChoiceAction) -> ChoiceOp
     }
 }
 
+/// The first 7 characters of a hash, as shown in messages.
 fn short(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
@@ -220,6 +242,8 @@ fn fit(text: &str) -> String {
 }
 
 impl App {
+    /// Open the choice popup, the cursor at the end of its input. A walk
+    /// through the input history left from another popup is dropped.
     pub(crate) fn open_choice(&mut self, mut choice: RefChoice) {
         choice.cursor = choice.input.as_ref().map_or(0, |(_, text)| text.chars().count());
         self.input_walk = None;
@@ -227,6 +251,7 @@ impl App {
         self.nav.push(Mode::RefChoice);
     }
 
+    /// Ask with the two-button confirm; `yes`: Yes is the selected answer.
     fn confirm_ref_op(&mut self, op: RefOp, lines: Vec<String>, danger: bool, yes: bool) {
         self.nav.push(Mode::Confirm(
             ConfirmAction::RefOp { op, lines, danger },
@@ -284,6 +309,7 @@ impl App {
         let Some(entry) = refs.selected().cloned() else {
             return;
         };
+        // A switch nothing was asked about yet.
         let pending = |target| PendingSwitch {
             target,
             hash: entry.hash.clone(),
@@ -307,6 +333,8 @@ impl App {
                 name: entry.name,
                 rev: entry.full_name,
             })),
+            // A remote branch: the local branch that tracks it is what is
+            // switched to; without one, a local branch is proposed.
             RefGroup::Remote => match refs.tracking_local(&entry.name).cloned() {
                 Some(local) if local.is_head => {
                     self.status_message =
@@ -398,6 +426,8 @@ impl App {
             return;
         }
         let label = pending.target.label().to_string();
+        // The list may be old: the target must still be at the commit the
+        // user saw.
         if git::ref_hash(&self.repo_path, &pending.target.rev()).as_deref() != Some(&pending.hash) {
             self.after_ref_change(format!(
                 "{label} changed since the list was read. Nothing done; list reloaded."
@@ -410,6 +440,7 @@ impl App {
                 "HEAD will be on no branch: commits made there".into(),
                 "belong to no branch until you create one.".into(),
             ];
+            // Marked as answered: a Yes comes back here and goes on.
             pending.detached_ok = true;
             self.confirm_ref_op(RefOp::Switch(pending), lines, false, true);
             return;
@@ -429,6 +460,7 @@ impl App {
                 "Staged and unstaged changes are thrown away.".into(),
                 "Untracked files stay. U can bring them back.".into(),
             ];
+            // Marked as answered: a Yes comes back here and goes on.
             pending.discard_ok = true;
             self.confirm_ref_op(RefOp::Switch(pending), lines, true, false);
             return;
@@ -436,6 +468,8 @@ impl App {
         self.execute_switch(pending);
     }
 
+    /// The working tree is not clean: stash, take along or discard. Each
+    /// answer comes back to `continue_switch` with the decision set.
     fn ask_about_changes(&mut self, pending: PendingSwitch, files: &[git::FileStatus]) {
         let count =
             |state: git::StageState| files.iter().filter(|f| f.stage_state == state).count();
@@ -483,14 +517,21 @@ impl App {
         });
     }
 
+    /// Every question is answered: set the changes aside as decided, switch,
+    /// record the undo. A switch git refuses changes nothing: what was
+    /// stashed for it is put back.
     fn execute_switch(&mut self, pending: PendingSwitch) {
         let repo = self.repo_path.clone();
         let label = pending.target.label().to_string();
         let from_branch = git::current_branch(&repo);
+        // Where the undo goes back to: the branch, or the commit of a
+        // detached HEAD.
         let Some(from) = from_branch.clone().or_else(|| git::head_commit_hash(&repo)) else {
             self.status_message = Some("Cannot switch: no commit is checked out.".into());
             return;
         };
+        // A stash of the changes (they come back with the undo), or a snapshot
+        // of what is discarded (kept only so the undo can restore it).
         let (mut stash, mut snapshot) = (None, None);
         let prepared = match pending.changes {
             Some(Changes::Stash) => {
@@ -525,10 +566,13 @@ impl App {
             self.refresh_working_tree();
             return;
         }
+        // What the undo entry names as the place switched to.
         let to = match &pending.target {
             SwitchTarget::Detached { .. } => pending.hash.clone(),
             other => other.label().to_string(),
         };
+        // Two entries, the switch last: U goes back first, and a second U
+        // deletes the branch that was created.
         if let SwitchTarget::NewTracking { name, .. } = &pending.target {
             self.undo.record(
                 &repo,
@@ -570,7 +614,7 @@ impl App {
 
     // ── Create, rename, upstream ─────────────────────────────────────────
 
-    /// `n`: new branch at the selected ref.
+    /// `n` in the Refs screen: new branch at the selected ref.
     pub(crate) fn ask_new_branch(&mut self) {
         if let Some(entry) = self.refs.as_ref().and_then(|refs| refs.selected()).cloned() {
             self.ask_new_branch_at(
@@ -580,7 +624,8 @@ impl App {
         }
     }
 
-    /// Context menu of the commit list: a branch or a tag at that commit.
+    /// `b` / `t` in the commit list, and its context menu: a new branch or
+    /// a new tag at the selected commit.
     pub(crate) fn ask_new_ref_at_selected_commit(&mut self, tag: bool) {
         let Some(commit) = self.selected_commit() else {
             return;
@@ -596,6 +641,8 @@ impl App {
         }
     }
 
+    /// The "New branch" popup. `place` is how the popup names the starting
+    /// point, `start` the ref or hash the branch is created at.
     fn ask_new_branch_at(&mut self, place: String, start: String) {
         self.open_choice(RefChoice {
             title: "New branch".into(),
@@ -624,7 +671,7 @@ impl App {
         });
     }
 
-    /// `t`: new tag at the selected ref.
+    /// `t` in the Refs screen: new tag at the selected ref.
     pub(crate) fn ask_new_tag(&mut self) {
         if let Some(entry) = self.refs.as_ref().and_then(|refs| refs.selected()).cloned() {
             self.ask_new_tag_at(
@@ -634,6 +681,8 @@ impl App {
         }
     }
 
+    /// The "New tag" popup: lightweight, or annotated with a message asked
+    /// for next. `place` is how the popup names `target`.
     fn ask_new_tag_at(&mut self, place: String, target: String) {
         let create = |annotated| ChoiceAction::CreateTag {
             target: target.clone(),
@@ -705,6 +754,8 @@ impl App {
             self.status_message = Some("Only a local branch has an upstream.".into());
             return;
         }
+        // The input starts with what it tracks now, or the branch of the same
+        // name on origin.
         let proposal = entry
             .upstream
             .clone()
@@ -731,8 +782,9 @@ impl App {
 
     // ── Delete ───────────────────────────────────────────────────────────
 
-    /// `d`: delete the selected local branch, after the confirm that fits
-    /// what would be lost.
+    /// `d`: delete the selected local branch or tag, after the confirm that
+    /// fits what would be lost. A branch whose commits are nowhere else,
+    /// and the main branch, ask as DANGER.
     pub(crate) fn ask_delete_branch(&mut self) {
         let Some(refs) = self.refs.as_ref() else {
             return;
@@ -822,6 +874,8 @@ impl App {
         );
     }
 
+    /// The delete confirm was answered Yes. Nothing is deleted when the
+    /// branch moved since the list was read.
     fn execute_delete_branch(&mut self, name: String, hash: String) {
         let repo = self.repo_path.clone();
         if git::ref_hash(&repo, &format!("refs/heads/{name}")).as_deref() != Some(&hash) {
@@ -830,6 +884,7 @@ impl App {
             ));
             return;
         }
+        // Read before the delete: the undo sets it again.
         let upstream = git::upstream_of(&repo, &name);
         match git::delete_branch(&repo, &name) {
             Ok(()) => {
@@ -859,7 +914,7 @@ impl App {
 
     // ── Popups ───────────────────────────────────────────────────────────
 
-    /// The confirm popup was answered Yes.
+    /// The confirm popup was answered Yes: carry out what waited behind it.
     pub(crate) fn execute_ref_op(&mut self, op: RefOp) {
         match op {
             RefOp::Switch(pending) => self.continue_switch(pending),
@@ -887,6 +942,7 @@ impl App {
         }
     }
 
+    /// Keys of the choice popup. `true`: quit ghh.
     pub(crate) fn handle_ref_choice(&mut self, key: KeyEvent) -> bool {
         // Tab completes what is typed from the history, when there is
         // something to complete; else it moves between the options.
@@ -898,7 +954,9 @@ impl App {
             return false;
         };
         let last = choice.options.len().saturating_sub(1);
+        // With an input, letters are text: j / k do not move the options.
         let typing = choice.input.is_some();
+        // The input has a history (a branch or tag name, a tag message).
         let history = crate::app::features::input_history::kind_of(choice).is_some();
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
@@ -938,6 +996,7 @@ impl App {
                     });
                 let title = choice.title.clone();
                 self.accept_choice();
+                // Still the same popup: the name was refused, nothing to remember.
                 let taken = self.ref_choice.as_ref().is_none_or(|open| open.title != title);
                 if taken {
                     self.input_walk = None;
@@ -960,6 +1019,7 @@ impl App {
         false
     }
 
+    /// Close the popup; nothing is done.
     fn close_choice(&mut self) {
         self.input_walk = None;
         self.ref_choice = None;
@@ -981,6 +1041,7 @@ impl App {
             .map(|(_, text)| text.trim().to_string())
             .unwrap_or_default();
         let repo = self.repo_path.clone();
+        // Keeps the popup open and says why under the input.
         let reject = |app: &mut App, reason: String| {
             if let Some(choice) = app.ref_choice.as_mut() {
                 choice.error = Some(reason);
@@ -1060,6 +1121,7 @@ impl App {
                     "Created branch {text} at {}. U: undo",
                     short(&hash)
                 ));
+                // "Create and switch": the usual switch, questions included.
                 if switch {
                     self.continue_switch(PendingSwitch {
                         target: SwitchTarget::Branch(text),
@@ -1071,6 +1133,7 @@ impl App {
                 }
             }
             ChoiceAction::Rename { old } => {
+                // The same name: nothing to rename.
                 if text == old {
                     return self.close_choice();
                 }
@@ -1093,6 +1156,7 @@ impl App {
             ChoiceAction::SetUpstream { branch } => {
                 let before = git::upstream_of(&repo, &branch);
                 let after = (!text.is_empty()).then(|| text.clone());
+                // Tracks that already: nothing to set.
                 if after == before {
                     return self.close_choice();
                 }
@@ -1171,6 +1235,8 @@ impl App {
         }
     }
 
+    /// Create the tag and record it for undo. `message`: an annotated tag
+    /// with this message; `None`: a lightweight one.
     fn create_tag(&mut self, name: &str, target: &str, message: Option<&str>) {
         let repo = self.repo_path.clone();
         match git::create_tag(&repo, name, target, message) {
@@ -1190,6 +1256,8 @@ impl App {
         }
     }
 
+    /// The delete confirm of a tag was answered Yes. Nothing is deleted when
+    /// the tag holds something else than when the list was read.
     fn execute_delete_tag(&mut self, name: String, object: String) {
         let repo = self.repo_path.clone();
         if git::tag_object(&repo, &name).as_deref() != Some(&object) {
@@ -1291,6 +1359,7 @@ mod tests {
         refs.select_by(row as isize - current as isize);
     }
 
+    /// The checked-out branch; `None` on a detached HEAD.
     fn on(dir: &Path) -> Option<String> {
         git::current_branch(dir)
     }
@@ -1299,6 +1368,7 @@ mod tests {
         app.status_message.as_deref().unwrap_or("")
     }
 
+    /// A confirm is open, with this DANGER flag and this answer selected.
     fn confirm_is(app: &App, danger: bool, yes: bool) -> bool {
         matches!(app.mode(), Mode::Confirm(ConfirmAction::RefOp { danger: d, .. }, y)
             if *d == danger && *y == yes)
@@ -1770,6 +1840,675 @@ mod tests {
         press(&mut app, KeyCode::Char('U'));
         press(&mut app, KeyCode::Enter);
         assert_eq!(git::upstream_of(&dir, "done"), None);
+        cleanup(&dir);
+    }
+
+    /// The Refs screen on a repository prepared by the test.
+    fn open(dir: &Path) -> App {
+        let mut app = App::new(dir.to_path_buf(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.enter_refs(RefGroup::Local);
+        app
+    }
+
+    /// The text of the open confirm.
+    fn question(app: &App) -> String {
+        match app.mode() {
+            Mode::Confirm(action, _) => action.prompt_lines().join("\n"),
+            other => panic!("no question asked: {other:?} {:?}", app.status_message),
+        }
+    }
+
+    /// The open choice popup.
+    fn popup(app: &App) -> &RefChoice {
+        app.ref_choice.as_ref().unwrap_or_else(|| panic!("no popup: {:?}", app.status_message))
+    }
+
+    /// Empty the input of the popup with Backspace.
+    fn clear_input(app: &mut App) {
+        let typed = popup(app).input.as_ref().unwrap().1.chars().count();
+        for _ in 0..typed {
+            press(app, KeyCode::Backspace);
+        }
+    }
+
+    /// A rebase stopped on a conflict, HEAD on no branch.
+    fn rebase_in_progress(dir: &Path) {
+        use crate::git::refs::testing::commit;
+        run(dir, &["checkout", "-q", "topic"]);
+        commit(dir, "b.txt", "topic side");
+        let rebase = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["rebase", "main"])
+            .output()
+            .unwrap();
+        assert!(!rebase.status.success(), "conflict expected");
+    }
+
+    /// While a rebase is open no ref is switched to or deleted: the
+    /// status line says why and nothing is asked.
+    #[test]
+    fn switch_and_delete_are_refused_while_a_rebase_is_in_progress() {
+        let dir = repo("act-in-progress");
+        rebase_in_progress(&dir);
+        let head = git::head_commit_hash(&dir);
+        let mut app = open(&dir);
+
+        select(&mut app, RefGroup::Local, "done");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs), "nothing asked");
+        assert_eq!(
+            status(&app),
+            "Cannot switch: a rebase is in progress. Finish or abort it first."
+        );
+        press(&mut app, KeyCode::Char('-'));
+        assert!(status(&app).starts_with("Cannot switch: a rebase"), "{}", status(&app));
+        select(&mut app, RefGroup::Tag, "v1");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs), "no detached question either");
+        assert!(status(&app).starts_with("Cannot switch: a rebase"), "{}", status(&app));
+
+        select(&mut app, RefGroup::Local, "done");
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!(
+            status(&app),
+            "Cannot delete a branch: a rebase is in progress. Finish or abort it first."
+        );
+        assert!(git::ref_hash(&dir, "refs/heads/done").is_some());
+        assert_eq!(git::head_commit_hash(&dir), head, "HEAD did not move");
+        assert_eq!(git::operation_in_progress(&dir), Some("rebase"));
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// Before acting the ref is read again: one that moved or vanished
+    /// since the list was drawn is not switched to and not deleted, also
+    /// when it moved while the question was open; the list is reloaded.
+    #[test]
+    fn a_ref_that_changed_since_the_list_was_read_is_left_alone() {
+        let (mut app, dir) = app("act-stale");
+        let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
+        let listed = |app: &App, name: &str| {
+            let refs = app.refs.as_ref().unwrap();
+            let entry = refs.entries.iter().find(|entry| entry.name == name);
+            entry.map(|entry| entry.hash.clone())
+        };
+
+        // Moved in another terminal: no switch.
+        run(&dir, &["branch", "-f", "done", "topic"]);
+        assert_ne!(listed(&app, "done"), branch("done"), "the list is stale");
+        select(&mut app, RefGroup::Local, "done");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        assert_eq!(
+            status(&app),
+            "done changed since the list was read. Nothing done; list reloaded."
+        );
+        assert_eq!(listed(&app, "done"), branch("done"), "read again");
+
+        // Moved while the delete question was open: not deleted.
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.mode(), Mode::Confirm(..)));
+        run(&dir, &["branch", "-f", "topic", "main"]);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(branch("topic").is_some());
+        assert_eq!(
+            status(&app),
+            "topic changed since the list was read. Nothing deleted; list reloaded."
+        );
+        assert_eq!(app.undo.len(), 0);
+
+        // A tag moved while its question was open; a tag that is gone.
+        select(&mut app, RefGroup::Tag, "v1");
+        press(&mut app, KeyCode::Char('d'));
+        run(&dir, &["tag", "-f", "v1", "main"]);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(git::tag_object(&dir, "v1").is_some());
+        assert_eq!(
+            status(&app),
+            "Tag v1 changed since the list was read. Nothing deleted."
+        );
+        run(&dir, &["tag", "-d", "v2"]);
+        select(&mut app, RefGroup::Tag, "v2");
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.mode(), Mode::Refs), "nothing to ask about");
+        assert_eq!(status(&app), "Tag v2 is gone; list reloaded.");
+        assert_eq!(listed(&app, "v2"), None);
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// "Take them along": the changes are still there on the other
+    /// branch and nothing is stashed. Its undo waits until they are
+    /// committed or stashed. When git refuses because they clash,
+    /// nothing has changed.
+    #[test]
+    fn take_them_along_carries_the_changes_or_changes_nothing() {
+        let (mut app, dir) = app("act-carry");
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        // a.txt is the same on both branches: it can go along.
+        std::fs::write(dir.join("a.txt"), "carried\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(popup(&app).lines[0], "You have uncommitted changes: 1 staged, 1 untracked.");
+        // No name to type in this popup: j/k move as the arrows do.
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('k'));
+        assert!(popup(&app).options[popup(&app).selected].label.starts_with("Take them along"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("topic"));
+        assert_eq!((read("a.txt").as_str(), read("new.txt").as_str()), ("carried\n", "untracked\n"));
+        assert!(git::list_stashes(&dir).unwrap().is_empty(), "nothing stashed");
+        assert!(status(&app).starts_with("On topic.") && !status(&app).contains("stash"), "{}", status(&app));
+
+        // Back needs a clean tree: said, nothing asked.
+        press(&mut app, KeyCode::Char('U'));
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!(
+            status(&app),
+            "Cannot undo \"Switched to topic\": there are uncommitted changes: commit or stash them first."
+        );
+        assert_eq!(app.undo.len(), 1, "the entry stays");
+
+        // t.txt is on topic only: its change cannot go to main.
+        run(&dir, &["reset", "-q", "--hard"]);
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        std::fs::write(dir.join("t.txt"), "clashes\n").unwrap();
+        select(&mut app, RefGroup::Local, "main");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("topic"), "{}", status(&app));
+        assert!(status(&app).starts_with("Nothing changed:"), "{}", status(&app));
+        assert_eq!(read("t.txt"), "clashes\n");
+        assert_eq!(app.undo.len(), 1, "no switch recorded");
+        cleanup(&dir);
+    }
+
+    /// git refuses the switch after ghh stashed for it: the stash is put
+    /// back, the changes are in the files again, nothing is recorded.
+    #[test]
+    fn a_refused_switch_puts_the_stash_back() {
+        let (mut app, dir) = app("act-refused");
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+        // Checked out elsewhere after the list was read: git will refuse.
+        let other = dir.parent().unwrap().join("other");
+        run(&dir, &["worktree", "add", "-q", other.to_str().unwrap(), "topic"]);
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        press(&mut app, KeyCode::Enter); // "Stash them, switch"
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        assert!(status(&app).starts_with("Nothing changed:"), "{}", status(&app));
+        assert!(status(&app).ends_with("Your changes are back in place."), "{}", status(&app));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "mine\n");
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "untracked\n");
+        assert!(git::list_stashes(&dir).unwrap().is_empty(), "the stash was popped");
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// Cancel is an answer of every popup, and it changes nothing.
+    #[test]
+    fn cancel_in_a_popup_changes_nothing() {
+        let (mut app, dir) = app("act-cancel");
+        let refs_before = git::list_refs(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        let last = |app: &mut App| {
+            for _ in 0..popup(app).options.len() {
+                press(app, KeyCode::Tab);
+            }
+            assert_eq!(popup(app).options[popup(app).selected].action, ChoiceAction::Cancel);
+        };
+
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Enter);
+        last(&mut app);
+        // The selection stops at both ends.
+        press(&mut app, KeyCode::Down);
+        assert_eq!(popup(&app).selected, 3);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(popup(&app).selected, 2);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs) && app.ref_choice.is_none());
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+
+        // With a name typed: new branch, new tag, rename, upstream.
+        for (key, name) in [('n', "never"), ('t', "v-never"), ('R', "-never"), ('^', "x")] {
+            press(&mut app, KeyCode::Char(key));
+            assert!(matches!(app.mode(), Mode::RefChoice), "{key} opens a popup");
+            type_text(&mut app, name);
+            last(&mut app);
+            press(&mut app, KeyCode::Enter);
+            assert!(matches!(app.mode(), Mode::Refs) && app.ref_choice.is_none(), "{key}");
+        }
+        assert_eq!(git::list_refs(&dir).unwrap(), refs_before, "no ref changed");
+        assert_eq!(git::upstream_of(&dir, "topic").as_deref(), Some("origin/topic"));
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// A remote branch nobody tracks, checked out detached from its
+    /// proposal: asked first (a plain question that says what detached
+    /// means), No changes nothing, and `U` goes back to the branch. A
+    /// switch away from a detached HEAD is undone back to that commit.
+    #[test]
+    fn detached_checkout_is_asked_about_and_undone() {
+        let (mut app, dir) = app("act-detached");
+        run(&dir, &["push", "-q", "origin", "done:shared"]);
+        run(&dir, &["fetch", "-q", "origin"]);
+        app.reload_refs();
+        let shared = git::ref_hash(&dir, "refs/remotes/origin/shared").unwrap();
+        let head = || git::head_commit_hash(&dir).unwrap();
+
+        select(&mut app, RefGroup::Remote, "origin/shared");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(popup(&app).title, "Check out origin/shared");
+        assert_eq!(popup(&app).lines, ["No local branch tracks it yet."]);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter); // "Check out detached (no branch)"
+        assert!(confirm_is(&app, false, true), "plain question, Yes preselected");
+        let text = question(&app);
+        assert!(text.contains("Check out origin/shared, detached?"), "{text}");
+        assert!(text.contains("HEAD will be on no branch"), "{text}");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(on(&dir).as_deref(), Some("main"), "No changes nothing");
+        assert!(git::ref_hash(&dir, "refs/heads/shared").is_none(), "no branch made");
+
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!((on(&dir), head()), (None, shared.clone()));
+        assert_eq!(
+            status(&app),
+            format!("Detached at origin/shared ({}). Previous: main (-). U: undo", &shared[..7])
+        );
+        // From no branch to a branch: nothing "previous" to name, and the
+        // undo goes back to the commit.
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(status(&app), "On topic. U: undo");
+        press(&mut app, KeyCode::Char('U'));
+        let text = question(&app);
+        assert!(text.contains(&format!("Switches back to {}.", &shared[..7])), "{text}");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((on(&dir), head()), (None, shared.clone()), "{}", status(&app));
+        assert!(status(&app).contains("U: undo the newest change left"), "{}", status(&app));
+        // And the checkout itself.
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        assert_eq!(app.undo.len(), 0);
+
+        // A tag: No leaves HEAD where it is.
+        select(&mut app, RefGroup::Tag, "v2");
+        press(&mut app, KeyCode::Enter);
+        assert!(confirm_is(&app, false, true));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        cleanup(&dir);
+    }
+
+    /// The proposal for a remote branch whose name is taken here by a
+    /// branch that tracks something else: the next free name, and the
+    /// popup says why. Its undo is two steps: back, then the branch.
+    #[test]
+    fn a_taken_name_gets_a_numbered_proposal_and_the_new_branch_is_undone() {
+        let (mut app, dir) = app("act-proposal");
+        run(&dir, &["push", "-q", "origin", "topic:done"]);
+        run(&dir, &["fetch", "-q", "origin"]);
+        app.reload_refs();
+        let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
+
+        // The remote branch main tracks, while on main: nothing to do.
+        select(&mut app, RefGroup::Remote, "origin/main");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!(status(&app), "Already on main, which tracks it.");
+
+        select(&mut app, RefGroup::Remote, "origin/done");
+        press(&mut app, KeyCode::Enter);
+        let choice = popup(&app).clone();
+        assert_eq!(choice.input, Some(("Local branch".into(), "done-2".into())));
+        assert_eq!(choice.cursor, 6, "the cursor is after the name");
+        assert_eq!(choice.lines[1], "done exists and tracks something else.");
+        assert_eq!(choice.options[0].label, "Create it, tracking origin/done, and switch");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("done-2"));
+        assert_eq!(git::upstream_of(&dir, "done-2").as_deref(), Some("origin/done"));
+        assert_eq!(branch("done-2"), git::ref_hash(&dir, "refs/remotes/origin/done"));
+        assert_eq!(
+            status(&app),
+            "On new branch done-2, tracking origin/done. Previous: main (-). U: undo"
+        );
+        let titles: Vec<String> = (app.undo.entries().iter()).map(|e| e.action.title()).collect();
+        assert_eq!(titles, ["Created branch done-2", "Switched to done-2"]);
+
+        // The branch cannot go while it is checked out; the switch can.
+        let created = app.undo.entries()[0].action.clone();
+        assert_eq!(created.blocked(&dir).as_deref(), Some("done-2 is checked out"));
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        press(&mut app, KeyCode::Char('U'));
+        assert!(question(&app).contains("Deletes done-2 again."), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(branch("done-2"), None);
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// `-` with no other branch that was checked out and still exists.
+    #[test]
+    fn minus_says_when_there_is_no_previous_branch() {
+        let (mut app, dir) = app("act-no-previous");
+        run(&dir, &["branch", "-q", "-D", "topic", "done"]);
+        press(&mut app, KeyCode::Char('-'));
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        assert_eq!(status(&app), "No previous branch to go back to.");
+        assert!(matches!(app.mode(), Mode::Refs));
+        cleanup(&dir);
+    }
+
+    /// The main branch is deleted only after a DANGER question, also when
+    /// all its commits are on the remote; undo brings it back, tracking.
+    #[test]
+    fn deleting_the_main_branch_is_a_danger_question() {
+        let dir = repo("act-delete-main");
+        run(&dir, &["checkout", "-q", "topic"]);
+        let mut app = open(&dir);
+        let main = || git::ref_hash(&dir, "refs/heads/main");
+        let tip = main();
+
+        select(&mut app, RefGroup::Local, "main");
+        press(&mut app, KeyCode::Char('d'));
+        assert!(confirm_is(&app, true, false), "DANGER, No preselected");
+        let text = question(&app);
+        assert!(text.contains("Delete branch main?"), "{text}");
+        assert!(text.contains("This is the main branch."), "{text}");
+        assert!(text.contains("Its commits are on other branches or tags too."), "{text}");
+        assert!(text.contains("\"main two\""), "the tip is named: {text}");
+        for no in [KeyCode::Enter, KeyCode::Char('n'), KeyCode::Esc] {
+            press(&mut app, no);
+            assert_eq!(main(), tip, "{no:?} deletes nothing");
+            press(&mut app, KeyCode::Char('d'));
+        }
+        // The other button, chosen with the arrow, then Enter.
+        press(&mut app, KeyCode::Left);
+        assert!(confirm_is(&app, true, true));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(main(), None);
+        let said = status(&app).to_string();
+        assert!(said.starts_with("Deleted branch main (was "), "{said}");
+        assert!(said.ends_with("origin/main still exists. U: undo"), "{said}");
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(main(), tip);
+        assert_eq!(git::upstream_of(&dir, "main").as_deref(), Some("origin/main"));
+        cleanup(&dir);
+    }
+
+    /// A branch whose commits are all on its remote branch is deleted
+    /// with the plain question: nothing becomes unreachable.
+    #[test]
+    fn a_pushed_branch_is_deleted_with_the_plain_question() {
+        let (mut app, dir) = app("act-delete-pushed");
+        run(&dir, &["push", "-q", "origin", "topic"]);
+        app.reload_refs();
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Char('d'));
+        assert!(confirm_is(&app, false, true), "plain, Yes preselected");
+        assert!(question(&app).contains("Its commits are on other branches or tags too."));
+        press(&mut app, KeyCode::Char('n'));
+        assert!(git::ref_hash(&dir, "refs/heads/topic").is_some());
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(git::ref_hash(&dir, "refs/heads/topic"), None);
+        cleanup(&dir);
+    }
+
+    /// Keys that do not act on the list shown say so on the status line
+    /// and open nothing.
+    #[test]
+    fn keys_that_do_not_fit_the_list_say_so() {
+        let (mut app, dir) = app("act-wrong-list");
+        let refs_before = git::list_refs(&dir).unwrap();
+        select(&mut app, RefGroup::Remote, "origin/topic");
+        for (key, said) in [
+            ('d', "d deletes local branches and tags; X deletes this one on the remote."),
+            ('R', "A remote branch cannot be renamed here."),
+            ('^', "Only a local branch has an upstream."),
+        ] {
+            app.status_message = None;
+            press(&mut app, KeyCode::Char(key));
+            assert!(matches!(app.mode(), Mode::Refs), "{key} asks nothing");
+            assert_eq!(status(&app), said, "{key}");
+        }
+        select(&mut app, RefGroup::Tag, "v1");
+        press(&mut app, KeyCode::Char('^'));
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!(status(&app), "Only a local branch has an upstream.");
+        assert_eq!(git::list_refs(&dir).unwrap(), refs_before);
+        cleanup(&dir);
+    }
+
+    /// Rename: the name it has closes the popup with nothing done; a
+    /// taken name is refused with the reason and the popup stays; the
+    /// checked-out branch can be renamed, and the popup says the remote
+    /// branch keeps its name.
+    #[test]
+    fn rename_refuses_a_taken_name_and_takes_the_checked_out_branch() {
+        let (mut app, dir) = app("act-rename");
+        let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
+        select(&mut app, RefGroup::Local, "done");
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(popup(&app).title, "Rename branch done");
+        assert!(popup(&app).lines.is_empty(), "done tracks nothing");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs), "same name: closed");
+        assert_eq!(app.undo.len(), 0);
+
+        press(&mut app, KeyCode::Char('R'));
+        clear_input(&mut app);
+        type_text(&mut app, "topic");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        assert_eq!(popup(&app).error.as_deref(), Some("A branch named topic exists already."));
+        // Typing takes the reason away; a name git does not accept.
+        type_text(&mut app, "..x");
+        assert_eq!(popup(&app).error, None);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(popup(&app).error.as_deref(), Some("Not a valid branch name."));
+        press(&mut app, KeyCode::Esc);
+        assert!(branch("done").is_some() && app.undo.len() == 0);
+
+        select(&mut app, RefGroup::Local, "main");
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(popup(&app).lines, ["origin/main keeps its name on the remote."]);
+        clear_input(&mut app);
+        type_text(&mut app, "trunk");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("trunk"));
+        assert_eq!(status(&app), "Renamed main to trunk. U: undo");
+        assert_eq!(git::upstream_of(&dir, "trunk").as_deref(), Some("origin/main"));
+        press(&mut app, KeyCode::Char('U'));
+        assert!(question(&app).contains("Renames it back to main."), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        assert!(branch("trunk").is_none());
+        cleanup(&dir);
+    }
+
+    /// `^`: the popup says what is tracked now; the same name changes
+    /// nothing; an empty name removes the upstream and undo sets it back.
+    #[test]
+    fn an_empty_upstream_removes_it_and_undo_sets_it_back() {
+        let (mut app, dir) = app("act-upstream");
+        let upstream = || git::upstream_of(&dir, "topic");
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Char('^'));
+        assert_eq!(popup(&app).title, "Upstream of topic");
+        assert_eq!(popup(&app).lines[0], "Tracks origin/topic now.");
+        assert_eq!(popup(&app).input, Some(("Track".into(), "origin/topic".into())));
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs), "unchanged: closed");
+        assert_eq!(app.undo.len(), 0);
+
+        press(&mut app, KeyCode::Char('^'));
+        clear_input(&mut app);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(upstream(), None);
+        assert_eq!(status(&app), "topic tracks nothing. U: undo");
+        // Nothing tracked: the proposal is origin/<name>.
+        press(&mut app, KeyCode::Char('^'));
+        assert_eq!(popup(&app).lines[0], "Tracks nothing now.");
+        assert_eq!(popup(&app).input, Some(("Track".into(), "origin/topic".into())));
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('U'));
+        assert!(question(&app).contains("Tracks origin/topic again."), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(upstream().as_deref(), Some("origin/topic"));
+        assert_eq!(status(&app), "Undone: topic tracks origin/topic again.");
+        cleanup(&dir);
+    }
+
+    /// `n`: a branch at the selected ref — a tag, a remote branch — made
+    /// without leaving the branch one is on; `U` deletes it again. With
+    /// "Create and switch" and uncommitted changes the branch is made
+    /// and the switch asks about the changes.
+    #[test]
+    fn n_makes_a_branch_at_any_ref_and_u_deletes_it() {
+        let (mut app, dir) = app("act-create");
+        let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
+        let v1 = git::ref_hash(&dir, "refs/tags/v1").unwrap();
+
+        select(&mut app, RefGroup::Tag, "v1");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(popup(&app).title, "New branch");
+        assert_eq!(popup(&app).lines, [format!("At v1 ({}).", &v1[..7])]);
+        assert_eq!(popup(&app).input, Some(("Name".into(), String::new())));
+        type_text(&mut app, "from-tag");
+        press(&mut app, KeyCode::Enter); // "Create"
+        assert_eq!(branch("from-tag"), Some(v1.clone()));
+        assert_eq!(on(&dir).as_deref(), Some("main"), "not switched");
+        assert_eq!(status(&app), format!("Created branch from-tag at {}. U: undo", &v1[..7]));
+        let refs = app.refs.as_ref().unwrap();
+        assert!(refs.entries.iter().any(|entry| entry.name == "from-tag"), "list reloaded");
+        press(&mut app, KeyCode::Char('U'));
+        assert!(question(&app).contains("Undo \"Created branch from-tag\"?"), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(branch("from-tag"), None);
+        assert_eq!(status(&app), "Undone: Deleted from-tag again.");
+
+        select(&mut app, RefGroup::Remote, "origin/topic");
+        press(&mut app, KeyCode::Char('n'));
+        type_text(&mut app, "from-remote");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(branch("from-remote"), git::ref_hash(&dir, "refs/remotes/origin/topic"));
+        assert_eq!(git::upstream_of(&dir, "from-remote"), None, "a branch, not a tracking one");
+
+        // Create and switch, with a change in the way of nothing.
+        std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Char('n'));
+        type_text(&mut app, "feature/dirty");
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(branch("feature/dirty"), branch("topic"), "made");
+        assert_eq!(popup(&app).title, "Switch to feature/dirty", "and asked about the changes");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(on(&dir).as_deref(), Some("main"));
+        cleanup(&dir);
+    }
+
+    /// `t` works on every list; a tag made here is deleted again by `U`,
+    /// unless it was moved since. An annotated tag that gets no message
+    /// is not made. A rename to the same or a taken name changes nothing.
+    #[test]
+    fn tag_names_are_checked_and_a_new_tag_is_undone() {
+        let (mut app, dir) = app("act-tag-edges");
+        let tag = |name: &str| git::tag_object(&dir, name);
+        let v1 = tag("v1").unwrap();
+
+        // On a tag: the new one points at the same commit.
+        select(&mut app, RefGroup::Tag, "v1");
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(popup(&app).title, "New tag");
+        assert_eq!(popup(&app).lines, [format!("At v1 ({}).", &v1[..7])]);
+        type_text(&mut app, "-x");
+        press(&mut app, KeyCode::Enter);
+        assert!(popup(&app).error.is_some(), "a name git does not accept");
+        clear_input(&mut app);
+        type_text(&mut app, "v1.1");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(tag("v1.1"), Some(v1.clone()));
+        assert_eq!(status(&app), "Created tag v1.1. U: undo");
+        press(&mut app, KeyCode::Char('U'));
+        assert!(question(&app).contains("Deletes tag v1.1 again."), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(tag("v1.1"), None);
+
+        // On a remote branch; moved outside afterwards: not deleted.
+        select(&mut app, RefGroup::Remote, "origin/topic");
+        press(&mut app, KeyCode::Char('t'));
+        type_text(&mut app, "v0.9");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(tag("v0.9"), git::ref_hash(&dir, "refs/remotes/origin/topic"));
+        run(&dir, &["tag", "-f", "v0.9", "main"]);
+        press(&mut app, KeyCode::Char('U'));
+        assert!(matches!(app.mode(), Mode::Refs), "nothing asked");
+        assert_eq!(status(&app), "Cannot undo \"Created tag v0.9\": tag v0.9 was moved since.");
+        assert!(tag("v0.9").is_some());
+
+        // Annotated, given up at the message.
+        press(&mut app, KeyCode::Char('t'));
+        type_text(&mut app, "v5");
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(popup(&app).title, "Annotated tag v5");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(popup(&app).error.as_deref(), Some("An annotated tag needs a message."));
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Refs));
+        assert_eq!(tag("v5"), None);
+
+        // Rename: same name, then a taken one.
+        let recorded = app.undo.len();
+        select(&mut app, RefGroup::Tag, "v2");
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(popup(&app).title, "Rename tag v2");
+        assert_eq!(popup(&app).lines, ["Local only: a pushed tag keeps its name on the remote."]);
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Refs), "same name: closed");
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Backspace);
+        type_text(&mut app, "1");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(popup(&app).error.as_deref(), Some("A tag named v1 exists already."));
+        press(&mut app, KeyCode::Esc);
+        assert!(tag("v2").is_some());
+        assert_eq!(app.undo.len(), recorded);
+
+        // The delete question of a tag says where it points and that the
+        // remote keeps it.
+        press(&mut app, KeyCode::Char('d'));
+        let text = question(&app);
+        assert!(text.contains("Delete tag v2?"), "{text}");
+        assert!(text.contains("Local only: a pushed tag stays on the remote."), "{text}");
+        press(&mut app, KeyCode::Esc);
+        assert!(tag("v2").is_some());
         cleanup(&dir);
     }
 }

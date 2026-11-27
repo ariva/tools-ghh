@@ -1,3 +1,9 @@
+//! `ghh` entry point. Reads the command line, then does one of three
+//! things: prints (`faq`, `features`), modifies one commit without a UI
+//! (`--hash`), or runs the TUI. For the TUI this file owns the terminal
+//! (raw mode, alternate screen, restore on every way out), the event
+//! loop, the hang watchdog and the wiring of the trace log.
+
 mod app;
 mod automation;
 mod events;
@@ -50,6 +56,8 @@ const HANG_THRESHOLD_MS: u64 = 2_000;
 /// to spin at 100% CPU forever — instances were found 17 h deep.
 const HANG_SELF_EXIT_MS: u64 = 5 * 60 * 1_000;
 
+/// The fixed part of the `--version` text; `version_text` adds the
+/// settings path, which is known only when the program runs.
 const VERSION_INFO: &str = concat!(
     "— ",
     "GIT Handy Helper",
@@ -65,6 +73,7 @@ const VERSION_INFO: &str = concat!(
     "\nBuild date: ",
     env!("GIT_HELPER_BUILD_DATE"),
 );
+/// Printed above the `--help` text.
 const HELP_INFO: &str = concat!(
     env!("CARGO_BIN_NAME"),
     " — ",
@@ -224,6 +233,7 @@ enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Prints the error of `run`, if any, and sets the exit code.
 fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -234,6 +244,9 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// Parses the command line and picks what to do: `faq` and `features`
+/// print and return, `--hash` modifies one commit without a UI, anything
+/// else starts the TUI.
 fn run() -> Result<()> {
     let process_start = Instant::now();
     // libgit2's global object cache defaults to 256 MB; walking 568k commits
@@ -269,6 +282,7 @@ fn run() -> Result<()> {
         features::run(words, *markdown, *list_markdown, *scenes, *demo_scenes);
         return Ok(());
     }
+    // `--ascii`, or GHH_ASCII set to anything but 0.
     if cli.ascii || std::env::var_os("GHH_ASCII").is_some_and(|v| v != "0") {
         ui::helpers::ASCII_SYMBOLS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -336,7 +350,7 @@ fn run() -> Result<()> {
     )
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
+// ── TUI mode: setup, event loop, teardown ───────────────────────────────────
 
 /// Command-line switches of an interactive start.
 struct StartOptions {
@@ -350,6 +364,11 @@ struct StartOptions {
     previous_session: bool,
 }
 
+/// Runs the interactive program. In order: reads the settings, starts
+/// the trace log, builds the `App`, takes over the terminal, runs the
+/// event loop; then gives the terminal back and saves settings and
+/// session. The result is the event loop's, returned only after the
+/// terminal is restored.
 fn run_tui(
     repo_path: PathBuf,
     automation_delay: u64,
@@ -386,6 +405,8 @@ fn run_tui(
         .map(str::to_string)
         .or(logs_config.path)
         .unwrap_or_else(|| settings::DEFAULT_LOG_PATH.into());
+    // `--logs` on the command line turns the file on even when the
+    // settings say `enabled: false`.
     let enabled = log_path.is_some() || logs_config.enabled.unwrap_or(true);
     let log_file = (enabled && !log_spec.is_empty() && log_spec != "off").then(|| {
         let canonical = repo_path
@@ -426,6 +447,9 @@ fn run_tui(
         record_app_stats(&mut app, perf);
     }
 
+    // A signal only sets this flag. The event loop sees it and leaves
+    // through the normal restore; the watchdog acts on it when the loop
+    // is stuck.
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     for signal in [SIGINT, SIGTERM, SIGQUIT, SIGHUP] {
         signal_flag::register(signal, shutdown_requested.clone())?;
@@ -465,13 +489,19 @@ fn run_tui(
     if automation_cmds.is_empty() {
         enable_keyboard_enhancement(&mut stdout);
     }
+    // 512 KiB buffer: large enough that a frame normally leaves in one
+    // write (see `Tui`).
     let backend = CrosstermBackend::new(io::BufWriter::with_capacity(1 << 19, stdout));
     let mut terminal = Terminal::new(backend)?;
+    // From here on an early return (`?`) still gives the terminal back:
+    // the guard does it when dropped.
     let restore_guard = TerminalRestoreGuard::new();
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_terminal_init(terminal_init_started.elapsed());
     }
 
+    // The loop stores the milliseconds since `watchdog_epoch` in
+    // `heartbeat` on every turn; the watchdog compares that with the clock.
     let watchdog_epoch = Instant::now();
     let heartbeat = Arc::new(AtomicU64::new(0));
     spawn_hang_watchdog(
@@ -492,6 +522,8 @@ fn run_tui(
         perf.as_deref_mut(),
     );
 
+    // Terminal first: what is printed after this (the `--stats` report, an
+    // error) must land on the normal screen.
     let terminal_restore_started = Instant::now();
     restore_guard.restore(&mut terminal)?;
     app.save_settings();
@@ -521,8 +553,9 @@ fn run_tui(
 
 /// One line per trace level at startup: shows in the debugger (and log file)
 /// what each level looks like and which levels the active filters let
-/// through. DEBUG only passes with RUST_LOG=debug; display is additionally
-/// gated by the settings `debug` field.
+/// through. With RUST_LOG set, only what it allows is captured at all;
+/// without it everything is, and the settings decide what is shown
+/// (`debug`) and written (`logs`).
 fn log_startup_traces() {
     let app = settings::AppInfo::current();
     tracing::error!("trace-check: ERROR level visible");
@@ -538,6 +571,10 @@ fn log_startup_traces() {
     tracing::trace!("trace-check: TRACE level visible (RUST_LOG=trace)");
 }
 
+/// Replays the `--auto` commands first, then runs the interactive loop
+/// until a quit key or a shutdown signal. A replay that does not quit
+/// goes on into the interactive loop. One turn: take in the traces,
+/// finish background loads, draw, then wait up to 50 ms for input.
 // Main-loop plumbing: the args are the loop's whole world; a struct would
 // only rename them.
 #[allow(clippy::too_many_arguments)]
@@ -594,6 +631,8 @@ fn event_loop(
                     }
                     return Ok(());
                 }
+                // With a delay, the result of the key is drawn before the
+                // pause, so a person (or a recording) sees each step.
                 if current_delay > 0 {
                     let screen = app.current_screen();
                     let draw_started = Instant::now();
@@ -675,6 +714,8 @@ fn event_loop(
                 perf.record_custom("loop.stall_over_50ms", compute);
             }
         }
+        // Wait at most 50 ms: without input the loop still turns, so
+        // traces and a finished background load show up.
         let poll_started = Instant::now();
         let has_event = event::poll(std::time::Duration::from_millis(50))?;
         if let Some(perf) = perf.as_deref_mut() {
@@ -706,6 +747,8 @@ fn event_loop(
                         if should_quit {
                             break 'main_loop;
                         }
+                        // `--auto-delay` applies to typed keys too: draw
+                        // the result, pause, and handle one key per turn.
                         if automation_delay > 0 {
                             let screen = app.current_screen();
                             let draw_started = Instant::now();
@@ -754,6 +797,7 @@ fn event_loop(
 /// [`HANG_THRESHOLD_MS`], an external shutdown signal or a buffered q/Ctrl+C
 /// keypress force-restores the terminal and exits. Never touches input while
 /// the main loop is healthy. Other keys typed at a frozen UI are dropped.
+/// After [`HANG_SELF_EXIT_MS`] of silence it exits without being asked.
 fn spawn_hang_watchdog(
     heartbeat: Arc<AtomicU64>,
     epoch: Instant,
@@ -806,8 +850,8 @@ fn spawn_hang_watchdog(
 static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
 /// Ask the terminal to report modified keys unambiguously, when it can:
-/// only then are Ctrl+Shift+Enter (message editor) and Shift+Enter (`\\`
-/// drill) different from Enter. A terminal without the protocol is left
+/// only then are Ctrl+Shift+Enter (message editor) and Shift+Enter (the
+/// `\` drill into a merge) different from Enter. A terminal without the protocol is left
 /// alone. The support
 /// question is answered at once by a real terminal; crossterm gives up
 /// after two seconds when nothing answers.
@@ -821,6 +865,8 @@ fn enable_keyboard_enhancement(out: &mut impl Write) {
     }
 }
 
+/// Turns the protocol off if this run turned it on. Every exit path calls
+/// it; a second call does nothing.
 fn disable_keyboard_enhancement(out: &mut impl Write) {
     if KEYBOARD_ENHANCED.swap(false, Ordering::Relaxed) {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
@@ -845,6 +891,8 @@ fn force_restore_and_exit(reason: &str) -> ! {
     std::process::exit(130);
 }
 
+/// Hands the `--stats` collector the commit counts and the timings the
+/// app gathered since the last call.
 fn record_app_stats(app: &mut app::App, stats: &mut stats::StatsCollector) {
     stats.mark_commit_counts(app.commits.len(), app.visible.len());
     for (name, duration) in app.drain_perf_metrics() {
@@ -852,7 +900,11 @@ fn record_app_stats(app: &mut app::App, stats: &mut stats::StatsCollector) {
     }
 }
 
+/// Gives the terminal back exactly once: raw mode off, the normal screen,
+/// mouse and paste reporting off, cursor shown. `restore` is the normal
+/// way out; dropping the guard does the same when an error returns early.
 struct TerminalRestoreGuard {
+    /// False once the terminal was given back, so it is not done twice.
     active: Cell<bool>,
 }
 
@@ -863,6 +915,7 @@ impl TerminalRestoreGuard {
         }
     }
 
+    /// The normal way out: a failure is reported. A second call does nothing.
     fn restore(&self, terminal: &mut Tui) -> Result<()> {
         if !self.active.replace(false) {
             return Ok(());
@@ -886,6 +939,8 @@ impl Drop for TerminalRestoreGuard {
         if !self.active.replace(false) {
             return;
         }
+        // Same steps as `restore`, errors ignored: this runs on an early
+        // return, where there is nothing better to do with them.
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
         disable_keyboard_enhancement(&mut stdout);
@@ -908,6 +963,8 @@ fn file_trace_level(
     file_level: Option<events::TraceLevel>,
 ) -> events::TraceLevel {
     let cap = debug_cap.unwrap_or(events::TraceLevel::Info);
+    // Levels are ordered from Trace (most) to Error (least): `max` is the
+    // quieter of the two.
     file_level.unwrap_or(cap).max(cap)
 }
 
@@ -1007,6 +1064,8 @@ mod cli_tests {
     use super::Cli;
     use clap::Parser;
 
+    /// The repository is the positional argument, `--path`, or the
+    /// current directory.
     #[test]
     fn repo_path_positional_flag_or_default() {
         let cli = Cli::try_parse_from(["ghh"]).unwrap();
@@ -1028,8 +1087,6 @@ mod cli_tests {
         assert!(Cli::try_parse_from(["ghh", "/a", "--path", "/b"]).is_err());
     }
 
-    /// `faq` is a subcommand; a directory of that name is still reachable
-    /// as `./faq` or `--path faq`.
     /// `--version` names the program, its version and build, and the
     /// settings file it reads.
     #[test]
@@ -1048,6 +1105,8 @@ mod cli_tests {
         assert!(last.contains(&crate::settings::global_settings_path().display().to_string()));
     }
 
+    /// `faq` is a subcommand; a directory of that name is still reachable
+    /// as `./faq` or `--path faq`.
     #[test]
     fn faq_is_a_subcommand_beside_the_repo_argument() {
         use super::Command;

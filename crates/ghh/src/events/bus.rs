@@ -1,3 +1,7 @@
+//! The event bus: every key press, screen change, action and trace line goes
+//! through it. It keeps the last ones in memory for the debugger screen and
+//! copies each to the log file through `tracing`.
+
 use crate::events::models::{AppEvent, EventTime, TraceLevel};
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -10,16 +14,22 @@ pub trait EventHandler {
 
 /// Central event bus: dispatches to handlers and keeps an in-memory ring-buffer log.
 pub struct EventBus {
+    /// The newest `capacity` events, oldest first.
     log: VecDeque<AppEvent>,
+    /// How many events are kept; one more pushes the oldest out.
     capacity: usize,
     handlers: Vec<Box<dyn EventHandler>>,
+    /// When the bus was made: the zero of `elapsed_ms`.
     #[allow(dead_code)]
     started_at: Instant,
-    /// First visible row index (used by the debugger screen).
+    /// Rows the debugger screen is scrolled back from the newest event
+    /// (0: the newest is at the bottom). May be larger than the log; the
+    /// renderer stops at the oldest row.
     pub scroll: usize,
 }
 
 impl EventBus {
+    /// An empty bus that keeps the newest `capacity` events.
     pub fn new(capacity: usize) -> Self {
         Self {
             log: VecDeque::with_capacity(capacity),
@@ -61,6 +71,8 @@ impl EventBus {
         for h in &mut self.handlers {
             h.handle(&event);
         }
+        // Full: the oldest event goes. A view scrolled back is counted from
+        // the newest row, so one step less keeps the same rows on screen.
         if self.log.len() == self.capacity {
             self.log.pop_front();
             self.scroll = self.scroll.saturating_sub(1);
@@ -78,6 +90,7 @@ impl EventBus {
         });
     }
 
+    /// Emit a Trace event at the given level.
     #[allow(dead_code)]
     pub fn trace_level(&mut self, level: TraceLevel, msg: impl Into<String>) {
         self.emit(AppEvent::Trace {
@@ -87,16 +100,19 @@ impl EventBus {
         });
     }
 
+    /// The events kept in memory, oldest first.
     pub fn events(&self) -> &VecDeque<AppEvent> {
         &self.log
     }
 
-    /// Milliseconds elapsed since the bus was created.
+    /// Milliseconds from the creation of the bus to the event time `at`.
     #[allow(dead_code)]
     pub fn elapsed_ms(&self, at: &EventTime) -> u64 {
         at.instant.duration_since(self.started_at).as_millis() as u64
     }
 
+    /// Forget every kept event (`c` in the debugger). The log file is not
+    /// touched.
     pub fn clear(&mut self) {
         self.log.clear();
         self.scroll = 0;
@@ -129,12 +145,117 @@ impl EventBus {
     }
 
     pub fn scroll_to_start(&mut self) {
-        // Jump to oldest events (top). Use a large sentinel; renderer clamps.
+        // Jump to oldest events (top). A large sentinel: the next frame
+        // brings it back to the oldest row.
         self.scroll = usize::MAX / 2;
     }
 
     /// Jump to the newest events (bottom).
     pub fn jump_to_end(&mut self) {
         self.scroll = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EventBus, EventHandler};
+    use crate::events::models::{AppEvent, TraceLevel};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// The description of every kept event, oldest first.
+    fn messages(bus: &EventBus) -> Vec<String> {
+        bus.events().iter().map(AppEvent::description).collect()
+    }
+
+    #[test]
+    fn emitted_events_are_kept_in_order() {
+        let mut bus = EventBus::new(10);
+        bus.trace("one");
+        bus.trace_level(TraceLevel::Error, "two");
+        assert_eq!(messages(&bus), vec!["[DBG] one", "[ERR] two"]);
+    }
+
+    /// The log is a ring: at capacity the oldest event goes, and a scrolled
+    /// view moves with it so it keeps showing the same rows.
+    #[test]
+    fn full_log_drops_the_oldest_event_and_keeps_the_scrolled_rows() {
+        let mut bus = EventBus::new(3);
+        for i in 0..3 {
+            bus.trace(format!("m{i}"));
+        }
+        bus.scroll = 2;
+        bus.trace("m3");
+        assert_eq!(messages(&bus), vec!["[DBG] m1", "[DBG] m2", "[DBG] m3"]);
+        assert_eq!(bus.scroll, 1, "one row went away under the view");
+        bus.scroll = 0;
+        bus.trace("m4");
+        assert_eq!(bus.events().len(), 3);
+        assert_eq!(bus.scroll, 0, "at the newest row: stays there");
+    }
+
+    /// Every scroll helper: down stops at 0, up and page-up never overflow,
+    /// "to start" is a number far past any log.
+    #[test]
+    fn scroll_is_rows_back_from_the_newest_event() {
+        let mut bus = EventBus::new(10);
+        assert_eq!(bus.scroll, 0);
+        bus.scroll_down();
+        assert_eq!(bus.scroll, 0, "already at the newest");
+        bus.scroll_up();
+        bus.scroll_up();
+        assert_eq!(bus.scroll, 2);
+        bus.scroll_down();
+        assert_eq!(bus.scroll, 1);
+        bus.scroll_page(7, true);
+        assert_eq!(bus.scroll, 8);
+        bus.scroll_page(5, false);
+        assert_eq!(bus.scroll, 3);
+        bus.scroll_page(5, false);
+        assert_eq!(bus.scroll, 0, "a page down stops at the newest");
+        bus.scroll_to_start();
+        assert!(bus.scroll > 1_000_000, "far back: the renderer stops it");
+        bus.scroll_up();
+        bus.scroll_page(usize::MAX, true);
+        assert_eq!(bus.scroll, usize::MAX, "no overflow");
+        bus.jump_to_end();
+        assert_eq!(bus.scroll, 0);
+    }
+
+    #[test]
+    fn clear_empties_the_log_and_resets_the_scroll() {
+        let mut bus = EventBus::new(10);
+        bus.trace("one");
+        bus.scroll_up();
+        bus.clear();
+        assert!(bus.events().is_empty());
+        assert_eq!(bus.scroll, 0);
+        bus.trace("two");
+        assert_eq!(messages(&bus), vec!["[DBG] two"], "usable after a clear");
+    }
+
+    /// A handler sees every event, also the ones the ring has dropped since.
+    #[test]
+    fn handlers_get_every_event() {
+        struct Recorder(Rc<RefCell<Vec<String>>>);
+        impl EventHandler for Recorder {
+            fn handle(&mut self, event: &AppEvent) {
+                self.0.borrow_mut().push(event.description());
+            }
+        }
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut bus = EventBus::new(1);
+        bus.add_handler(Box::new(Recorder(seen.clone())));
+        bus.trace("one");
+        bus.trace("two");
+        assert_eq!(*seen.borrow(), vec!["[DBG] one", "[DBG] two"]);
+        assert_eq!(bus.events().len(), 1);
+    }
+
+    #[test]
+    fn elapsed_is_counted_from_the_start_of_the_bus() {
+        let bus = EventBus::new(1);
+        let at = crate::events::models::EventTime::now();
+        assert!(bus.elapsed_ms(&at) < 60_000);
     }
 }

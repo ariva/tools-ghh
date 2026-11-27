@@ -27,6 +27,7 @@ const VERSION: u32 = 1;
 pub struct RefsMemo {
     /// `RefSort::label`.
     pub sort: String,
+    /// The filter text; empty: none.
     pub filter: String,
     /// Selected ref (full name) of each list.
     pub local: Option<String>,
@@ -35,6 +36,7 @@ pub struct RefsMemo {
 }
 
 impl RefsMemo {
+    /// The remembered selection of one of the three lists.
     fn selected_of(&mut self, group: RefGroup) -> &mut Option<String> {
         match group {
             RefGroup::Local => &mut self.local,
@@ -44,6 +46,8 @@ impl RefsMemo {
     }
 }
 
+/// The search popup as it was left: its inputs, and whether a search was
+/// on.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchMemo {
@@ -51,17 +55,23 @@ pub struct SearchMemo {
     pub values: Vec<String>,
     /// Index into `FileAction::ALL`.
     pub file_action: usize,
+    /// The file search looks at the whole history, not only the list.
     pub full_history: bool,
     /// A search had been run and had matches.
     pub executed: bool,
     /// The list showed the matches only (`z`).
     pub filter: bool,
+    /// Which of the matches the cursor was on.
     pub match_pos: usize,
 }
 
+/// Everything that is put back on the next start. Every field has a
+/// default (`serde(default)`): a file written by an older ghh that lacks
+/// one still reads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    /// `VERSION` of the ghh that wrote it.
     pub version: u32,
     /// Which ghh saved this, and its how-manieth save: `<instance>:<n>`.
     /// Another ghh that started from an older stamp knows by it that
@@ -69,12 +79,14 @@ pub struct Session {
     pub stamp: String,
     /// When it was saved, seconds since the epoch: shown, never compared.
     pub saved_at: u64,
-    /// The numbered view on screen, 1-7.
+    /// The numbered view on screen, 1-8.
     pub view: usize,
+    /// Hash of the selected commit, and the first row the list showed.
     pub selected_commit: Option<String>,
     pub list_offset: usize,
     /// `CommitSort::label`.
     pub commit_order: String,
+    /// Hashes of the merges that were collapsed, sorted.
     pub collapsed_merges: Vec<String>,
     /// Merge views the user was inside, outermost first.
     pub merge_views: Vec<String>,
@@ -88,15 +100,19 @@ pub struct Session {
 }
 
 impl Session {
+    /// A file of ghh inside the git directory: `.git/ghh/<name>`. `None`
+    /// outside a repository.
     fn named(repo: &Path, name: &str) -> Option<PathBuf> {
         let repository = git2::Repository::discover(repo).ok()?;
         Some(repository.path().join("ghh").join(name))
     }
 
+    /// Where the session is written.
     fn file(repo: &Path) -> Option<PathBuf> {
         Self::named(repo, "session.json")
     }
 
+    /// The session in `file`; `None` when there is none that this ghh can use.
     fn read(file: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(file).ok()?;
         // A file that does not read, or of another version, is no session.
@@ -104,6 +120,7 @@ impl Session {
         (session.version == VERSION).then_some(session)
     }
 
+    /// The session saved for this repository, if any.
     pub fn load(repo: &Path) -> Option<Self> {
         Self::read(&Self::file(repo)?)
     }
@@ -113,6 +130,7 @@ impl Session {
         Self::read(&Self::named(repo, "session.prev.json")?)
     }
 
+    /// Write the session. A failure is logged, never shown: ghh is exiting.
     pub fn save(&self, repo: &Path) {
         let Some(file) = Self::file(repo) else {
             return;
@@ -174,6 +192,8 @@ impl SessionLock {
     /// Quitting waits this long for it at most.
     const WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+    /// Take the lock, waiting up to `WAIT` for another ghh to let go of it.
+    /// `None`: not obtained — the caller does not write.
     fn take(repo: &Path) -> Option<Self> {
         let file = Session::named(repo, "session.lock")?;
         let _ = file.parent().map(std::fs::create_dir_all);
@@ -186,10 +206,13 @@ impl SessionLock {
             match made {
                 Ok(mut lock) => {
                     use std::io::Write;
+                    // Who holds it, for a person looking at the file; nothing reads it.
                     let _ = writeln!(lock, "{}", std::process::id());
                     return Some(Self(file));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Held by another ghh, or left behind by one that died: an old
+                    // lock is removed and taken on the next turn of the loop.
                     let stale = std::fs::metadata(&file)
                         .and_then(|meta| meta.modified())
                         .ok()
@@ -210,6 +233,7 @@ impl SessionLock {
 }
 
 impl Drop for SessionLock {
+    /// Let go of the lock.
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
@@ -238,6 +262,7 @@ impl App {
         let sort = [RefSort::Updated, RefSort::Name, RefSort::Recent]
             .into_iter()
             .find(|sort| sort.label() == memo.sort);
+        // Nothing remembered yet: the screen keeps what it opened with.
         if sort.is_none() && memo.filter.is_empty() && memo == RefsMemo::default() {
             return;
         }
@@ -252,6 +277,8 @@ impl App {
     /// Everything a session holds, as it is right now.
     pub fn capture_session(&mut self) -> Session {
         self.remember_refs();
+        // The message being typed, wherever it is now: the open editor,
+        // staging, or the draft kept from an earlier visit.
         let draft = match (&self.commit_msg_editor, self.mode()) {
             (Some(editor), Mode::EditCommitMessage) => editor.text(),
             _ => (self.staging.as_ref())
@@ -375,6 +402,7 @@ impl App {
     /// between and the user was not asked yet, ask. Returns whether the
     /// question is on screen (the quit waits for its answer).
     pub(crate) fn ask_about_session_conflict(&mut self) -> bool {
+        // Asked once per run, and only when the setting is "ask" (the default).
         let unanswered = (self.session_guard.as_ref()).is_some_and(|guard| guard.answer.is_none());
         if !unanswered || self.session_policy() != "ask" {
             return false;
@@ -385,6 +413,7 @@ impl App {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
+        // What the other session was looking at, to tell the two apart.
         let view = (other.view.checked_sub(1))
             .and_then(|index| crate::app::features::views::VIEWS.get(index))
             .copied()
@@ -424,6 +453,8 @@ impl App {
         self.quit_now = true;
     }
 
+    /// The session as it is written: captured now, with this ghh's stamp
+    /// (its save counter goes up) and the time.
     fn stamped_session(&mut self) -> Session {
         let mut session = self.capture_session();
         let (instance, save) = match self.session_guard.as_mut() {
@@ -452,6 +483,8 @@ impl App {
         };
         let other = self.session_conflict();
         let answer = self.session_guard.as_ref().and_then(|guard| guard.answer);
+        // Nobody saved in between: write. Otherwise the user's answer
+        // decides, then the setting; unasked "ask" keeps the other.
         let outcome = match (&other, answer, self.session_policy()) {
             (None, _, _) => SessionSave::Written,
             (Some(_), Some(true), _) | (Some(_), None, "overwrite") => SessionSave::Replaced,
@@ -483,6 +516,10 @@ impl App {
         outcome
     }
 
+    /// The first step of restoring, before the history is loaded: search
+    /// inputs, what the branches lists remember, the message draft, and
+    /// every view but staging with its selected stash or undo entry. The
+    /// session then waits in `session_pending` for the second step.
     pub(crate) fn restore_session_early(&mut self, session: Session) {
         for (value, saved) in self.search.values.iter_mut().zip(&session.search.values) {
             value.clone_from(saved);
@@ -530,8 +567,10 @@ impl App {
         let Some(session) = self.session_pending.take() else {
             return;
         };
+        // What the session names and the repository no longer has.
         let mut missing: Vec<&str> = Vec::new();
 
+        // Collapsed merges: those still in the list.
         let known: Vec<String> = (session.collapsed_merges.iter())
             .filter(|hash| self.commit_position(hash).is_some())
             .cloned()
@@ -540,6 +579,8 @@ impl App {
             self.collapsed_merges.extend(known);
             self.rebuild_visible();
         }
+        // Merge views, outermost first. One that cannot be entered ends it:
+        // the ones inside it are not reachable either.
         for merge in &session.merge_views {
             let depth = self.drill_stack.len();
             if let Some(idx) = self.commit_position(merge) {
@@ -585,6 +626,8 @@ impl App {
                 Some(idx) => {
                     self.select_commit_idx(idx);
                     if self.selected_commit_index() == Some(idx) {
+                        // The list scrolled as it was, only when the commit could be
+                        // selected (it may be hidden by a filter or a collapsed merge).
                         let rows = self.visible.len().saturating_sub(1);
                         *self.list_state.offset_mut() = session.list_offset.min(rows);
                     }
@@ -592,6 +635,7 @@ impl App {
                 None => missing.push("the selected commit"),
             }
         }
+        // Staging was left for now: it needs the loaded history.
         if session.view == 5 && matches!(self.mode(), Mode::Normal) {
             self.switch_view_to(5);
         }
@@ -653,6 +697,7 @@ mod tests {
         app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
+    /// Hash of the commit with this message.
     fn hash_of(app: &App, message: &str) -> String {
         (app.commits.iter())
             .find(|c| c.message == message)
@@ -661,6 +706,7 @@ mod tests {
             .clone()
     }
 
+    /// Select the commit with this message in the list.
     fn select(app: &mut App, message: &str) {
         let hash = hash_of(app, message);
         let idx = app.commit_position(&hash).unwrap();

@@ -9,6 +9,13 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
 };
 
+/// Narrowest popup that holds `[ OK ]` and `[X]` inside its borders.
+const HELP_MIN_WIDTH: u16 = 10;
+
+/// Draws the help popup: `items` are its lines, top to bottom, `scroll`
+/// the first one shown (a value past the end is brought back here). The
+/// rectangle and the zones of `[X]` and `[ OK ]` come from the layout
+/// helpers the mouse is tested against.
 pub fn render_help_popup(
     frame: &mut Frame,
     title: &str,
@@ -17,6 +24,11 @@ pub fn render_help_popup(
     area: Rect,
 ) {
     let popup = crate::app::layout::help_popup_rect_in(items.len(), area);
+    // Too narrow for [ OK ] and [X] (a terminal under 16 columns): they
+    // would be drawn outside the buffer and panic, so nothing is drawn.
+    if popup.width < HELP_MIN_WIDTH {
+        return;
+    }
     frame.render_widget(Clear, popup);
 
     // Clamped here too: the terminal may have grown since the last key.
@@ -176,9 +188,179 @@ mod tests {
         assert_eq!(last + 2, ok_row, "blank row between text and [ OK ]");
     }
 
+    /// A help that fits is not said to scroll.
     #[test]
     fn short_help_has_no_scroll_hint() {
         let items: Vec<String> = (0..5).map(|i| format!("line-{i:02}")).collect();
         assert!(!rows(&items, 0).join("\n").contains("scroll"));
+    }
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{app_with, draw, linear, press, rows_of, screen};
+    use crate::app::models::{ConfirmAction, Mode};
+    use crossterm::event::KeyCode;
+    use ratatui::style::{Color, Modifier};
+
+    /// The row and column `needle` is drawn at.
+    fn find(rows: &[String], needle: &str) -> Option<(usize, usize)> {
+        rows.iter().enumerate().find_map(|(y, row)| {
+            row.find(needle)
+                .map(|byte| (y, row[..byte].chars().count()))
+        })
+    }
+
+    /// An app on a small test repository with the help of the commit
+    /// list open.
+    fn list_help(name: &str) -> App {
+        let mut app = app_with(linear(4), name);
+        app.list_state.select(Some(0));
+        press(&mut app, KeyCode::Char('h'));
+        app
+    }
+
+    /// Title with the scroll hint, the first lines, the close controls —
+    /// and the commit list still behind the popup.
+    #[test]
+    fn commit_list_help_is_drawn_over_the_list() {
+        let mut app = list_help("help-draw-list");
+        let rows = screen(&mut app, 120, 30);
+        let text = rows.join("\n");
+        assert!(text.contains(" Commit List Help (j/k, PgUp/PgDn: scroll) "));
+        assert!(text.contains("── Move around ──"));
+        assert!(text.contains("j/k, ↑/↓   navigate commits"));
+        assert!(text.contains("[X]") && text.contains("[ OK ]"));
+        assert!(!text.contains("q          quit"), "the last line is below");
+        assert!(rows[1].contains(" Commits "), "the list is behind: {:?}", rows[1]);
+    }
+
+    /// The popup is drawn where the mouse code expects it.
+    #[test]
+    fn popup_is_drawn_on_the_rect_of_the_hit_test() {
+        let mut app = list_help("help-draw-rect");
+        let rows = screen(&mut app, 120, 30);
+        let popup = app.help_popup_rect().unwrap();
+        let (y, x) = find(&rows, "┌ Commit List Help").expect("top border");
+        assert_eq!((x as u16, y as u16), (popup.x, popup.y));
+        let (y, _) = find(&rows, "[ OK ]").unwrap();
+        assert_eq!(y as u16, popup.bottom() - 2);
+        assert!(rows[usize::from(popup.bottom()) - 1].contains('└'));
+    }
+
+    /// Scrolled to the end: the last line is shown, the first is not.
+    #[test]
+    fn scrolled_help_shows_its_last_line() {
+        let mut app = list_help("help-draw-end");
+        screen(&mut app, 120, 30);
+        press(&mut app, KeyCode::Char('G'));
+        let text = screen(&mut app, 120, 30).join("\n");
+        assert!(text.contains("q          quit"));
+        assert!(!text.contains("── Move around ──"));
+    }
+
+    /// Section names stand out; key lines are plain.
+    #[test]
+    fn section_names_are_drawn_in_the_colour_of_the_border() {
+        let mut app = list_help("help-draw-sections");
+        let buffer = draw(&mut app, 120, 30);
+        let rows = rows_of(&buffer);
+        let (y, x) = find(&rows, "── Move around ──").unwrap();
+        let cell = &buffer[(x as u16, y as u16)];
+        assert_eq!(cell.fg, Color::LightCyan);
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        let (y, x) = find(&rows, "j/k, ↑/↓").unwrap();
+        let cell = &buffer[(x as u16, y as u16)];
+        assert_ne!(cell.fg, Color::LightCyan);
+        // The button that Enter presses is the highlighted one.
+        let (y, x) = find(&rows, "[ OK ]").unwrap();
+        assert_eq!(buffer[(x as u16, y as u16)].bg, Color::Yellow);
+    }
+
+    /// What is behind the popup is dimmed, the popup is not.
+    #[test]
+    fn screen_behind_the_help_is_dimmed() {
+        let mut app = list_help("help-draw-dim");
+        let buffer = draw(&mut app, 120, 30);
+        assert_eq!(buffer[(0, 0)].bg, Color::Indexed(233));
+        let popup = app.help_popup_rect().unwrap();
+        assert_ne!(buffer[(popup.x + 3, popup.y + 1)].bg, Color::Indexed(233));
+    }
+
+    /// Opens the help and scrolls it on a terminal of this size.
+    fn draw_help_at(width: u16, height: u16) {
+        let mut app = list_help("help-draw-tiny");
+        screen(&mut app, width, height);
+        press(&mut app, KeyCode::PageDown);
+        press(&mut app, KeyCode::Char('G'));
+        screen(&mut app, width, height);
+    }
+
+    /// A terminal too small for a help line still gets a popup, and no panic.
+    #[test]
+    fn help_is_drawn_on_small_terminals() {
+        for (width, height) in [(40, 10), (20, 6), (10, 3), (10, 1)] {
+            draw_help_at(width, height);
+        }
+    }
+
+    /// As the search popup does (`popup_survives_tiny_terminals`): on a
+    /// terminal too narrow for its buttons the help is not drawn, and
+    /// nothing panics.
+    #[test]
+    fn help_is_not_drawn_on_terminals_narrower_than_its_buttons() {
+        for (width, height) in [(15, 5), (9, 5), (3, 3), (1, 1)] {
+            draw_help_at(width, height);
+            let mut app = list_help("help-draw-narrow");
+            let text = screen(&mut app, width, height).join("\n");
+            assert!(!text.contains("[X]") && !text.contains("OK"), "{width}x{height}");
+        }
+    }
+
+    /// In the modes of the commit list the popup carries the title of the
+    /// mode and the first line of its help.
+    #[test]
+    fn help_of_squash_move_and_confirm_is_drawn_with_its_title() {
+        for (mode, title) in [
+            (Mode::Squash, "Squash Help"),
+            (Mode::Move, "Move Commit Help"),
+            (Mode::Confirm(ConfirmAction::Quit, true), "Confirm Help"),
+        ] {
+            let mut app = app_with(linear(4), "help-draw-modes");
+            app.list_state.select(Some(0));
+            match mode {
+                Mode::Squash => {
+                    press(&mut app, KeyCode::Char('C'));
+                }
+                Mode::Move => {
+                    app.move_state = Some(crate::app::models::MoveState {
+                        chain: vec![0, 1, 2, 3],
+                        from: 0,
+                        pos: 0,
+                    });
+                    app.nav.push(Mode::Move);
+                }
+                other => app.nav.push(other),
+            }
+            press(&mut app, KeyCode::Char('?'));
+            let text = screen(&mut app, 120, 30).join("\n");
+            assert!(text.contains(&format!(" {title} ")), "{title}");
+            assert!(text.contains(&app.help_lines()[0]), "{title}: first line");
+            assert!(!text.contains("Quit ghh?"), "the popup behind is not drawn");
+        }
+    }
+
+    /// `h` in the debugger opens its help (the keys go to the help from
+    /// then on), so the help must be on the screen.
+    #[test]
+    fn help_of_the_debugger_is_drawn() {
+        let mut app = app_with(linear(3), "help-draw-debugger");
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('h'));
+        assert!(app.show_help, "h opens the help in the debugger");
+        let text = screen(&mut app, 120, 30).join("\n");
+        assert!(text.contains(" Debugger Help "), "the popup is not drawn");
+        assert!(text.contains("c          clear log"));
     }
 }

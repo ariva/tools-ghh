@@ -1,3 +1,6 @@
+//! Stash view (6): the list of stashes, the changes of the selected one,
+//! and its details.
+
 use super::diff::{render_diff_window, scroll_label};
 use crate::app::App;
 use crate::ui::helpers::truncate;
@@ -8,6 +11,8 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
 };
 
+/// The whole Stash screen. Without a stash the panes are still drawn and
+/// the details pane says how to make one.
 pub fn render_stash(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     // Geometry comes from app::layout so mouse hit-testing always agrees.
@@ -33,6 +38,8 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
         })
     };
 
+    // The message gets what the borders, the cursor column, the name and
+    // the date leave.
     let message_width = usize::from(list_rect.width).saturating_sub(34);
     let items: Vec<ListItem<'static>> = stash
         .entries
@@ -59,6 +66,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
         .highlight_symbol("> ");
     frame.render_stateful_widget(list, list_rect, &mut stash.list_state);
 
+    // ── Changes pane ──
     let meta = scroll_label(stash.diff_scroll, stash.diff_lines.len(), diff_rect.height);
     let diff = Paragraph::new(render_diff_window(
         &stash.diff_lines,
@@ -74,6 +82,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     frame.render_widget(diff, diff_rect);
     super::diff::overlay_pictures(frame, &stash.diff_lines, stash.diff_scroll, diff_rect);
 
+    // ── Details pane ──
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(e) = stash.selected() {
@@ -128,7 +137,10 @@ mod tests {
     fn stash_screen_draws_panes_and_guards_drop() {
         let dir = std::env::temp_dir().join(format!("ghh-stash-render-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = crate::app::App::new(dir, true);
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         let entry = |n: usize, message: &str| crate::git::StashEntry {
             name: format!("stash@{{{n}}}"),
             hash: format!("{n:040x}"),
@@ -206,5 +218,45 @@ mod tests {
 
         app.handle_key(key(KeyCode::Esc));
         assert!(app.stash.is_none() && matches!(app.mode(), Mode::Normal));
+    }
+
+    /// With no stash the three panes are still there and the bottom one
+    /// says how a stash is made.
+    #[test]
+    fn an_empty_stash_list_says_how_to_make_a_stash() {
+        let dir = std::env::temp_dir().join(format!("ghh-stash-render-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::app::App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
+        app.stash = Some(StashState {
+            entries: Vec::new(),
+            list_state: ratatui::widgets::ListState::default(),
+            diff_lines: Vec::new(),
+            diff_scroll: 0,
+            stat_lines: Vec::new(),
+            diff_focused: false,
+        });
+        app.nav.push(Mode::Stash);
+        app.status_message = Some("No stashes.".into());
+        let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+        terminal.draw(|frame| crate::ui::render(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        for needle in [
+            "6 Stashes",
+            "Stashes (0)",
+            "Changes [",
+            "Stash Details",
+            "No stashes — create one with `git stash`",
+            "No stashes.",
+            "a: apply",
+            "p: pop",
+            "d: drop",
+        ] {
+            assert!(text.contains(needle), "{needle:?} missing in\n{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,3 +1,7 @@
+//! Everything that talks to Git: libgit2 for reading objects and writing
+//! commits, the `git` CLI where it is faster or does what libgit2 cannot.
+//! No TUI code here; the `app` layer calls in through the re-exports below.
+
 pub mod binary;
 pub mod error;
 pub mod graph;
@@ -53,7 +57,9 @@ pub use staging::{
     change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, stage_all, stage_file, unstage_all,
     unstage_file, working_tree_patch,
 };
-pub use stash::{StashEntry, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat};
+pub use stash::{
+    StashEntry, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat, stash_store,
+};
 pub use tree_layout::{TreeLaneEngine, TreeLayout};
 pub use watch::{RepoSnapshot, repo_snapshot, repo_snapshot_with_stats};
 

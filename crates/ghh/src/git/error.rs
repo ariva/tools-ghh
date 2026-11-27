@@ -2,8 +2,11 @@
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The `Display` text of a variant is written for the user: the app shows
+/// it as it is.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    // Errors of the libraries underneath, passed on as they are.
     #[error(transparent)]
     Git(#[from] git2::Error),
     #[error(transparent)]
@@ -25,21 +28,29 @@ pub enum Error {
     /// the server (`! [remote rejected]`) is a plain `Cli`.
     #[error("{0}")]
     PushRejected(String),
+    /// `git rev-list` was started but its output pipe could not be taken.
     #[error("Cannot read rev-list output")]
     NoRevListOutput,
 
+    // Looking up and editing commits.
     #[error("Commit not found: {0}")]
     CommitNotFound(String),
+    /// The commit exists but is not reachable from `HEAD`: it cannot be
+    /// rewritten from here.
     #[error("Commit '{0}' not found in the current branch history")]
     NotInBranchHistory(String),
+    /// Not a hex object id.
     #[error("invalid commit hash '{hash}': {source}")]
     InvalidHash { hash: String, source: git2::Error },
+    /// A well-formed id with no commit behind it in this repository.
     #[error("commit object unavailable: {0}")]
     CommitUnavailable(#[source] git2::Error),
+    /// `HEAD` does not resolve to a commit id.
     #[error("HEAD is not a direct reference")]
     HeadNotDirect,
     #[error("Cannot get HEAD ref name")]
     HeadRefName,
+    /// A bare repository: there are no files to stage or diff.
     #[error("No working directory")]
     NoWorkdir,
     #[error(
@@ -47,6 +58,7 @@ pub enum Error {
     )]
     InvalidDate(String),
 
+    // Squash.
     #[error("No commits selected for squashing")]
     NothingToSquash,
     #[error("Base commit '{0}' not found")]
@@ -67,17 +79,22 @@ pub enum Error {
     )]
     SquashGap { hash: String, subject: String },
 
+    // Moving a commit, stashes.
     #[error("Only commits above the newest merge on the current branch can be moved")]
     NotMovable,
     #[error("A rebase is already in progress")]
     RebaseInProgress,
     #[error("Working tree has uncommitted changes — commit or stash them before moving commits")]
     DirtyWorkTree,
+    /// `stash@{n}` no longer names the stash that was listed: acting on it
+    /// would hit another one.
     #[error("stash list changed outside the app — press r to reload")]
     StashListChanged,
 }
 
 impl Error {
+    /// A failed `git` step, with its trimmed stderr after the name of the
+    /// step.
     pub(crate) fn command(what: &'static str, stderr: &[u8]) -> Self {
         Error::Command {
             what,
@@ -85,6 +102,7 @@ impl Error {
         }
     }
 
+    /// A failed `git` call whose trimmed stderr is shown as it is.
     pub(crate) fn cli(stderr: &[u8]) -> Self {
         Error::Cli(String::from_utf8_lossy(stderr).trim().to_string())
     }

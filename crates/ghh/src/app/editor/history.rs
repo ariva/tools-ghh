@@ -15,6 +15,7 @@ pub enum InputKind {
     Tag,
 }
 
+/// One remembered text, as it is written to the file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
     text: String,
@@ -22,6 +23,9 @@ struct Entry {
     used: u64,
 }
 
+/// The content of `inputs.json`: one list per kind of input, in no
+/// particular order (`used` says which entry is newer). A list missing
+/// from the file is read as empty.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Lists {
@@ -31,6 +35,7 @@ struct Lists {
 }
 
 impl Lists {
+    /// The list of one kind.
     fn of(&mut self, kind: InputKind) -> &mut Vec<Entry> {
         match kind {
             InputKind::Message => &mut self.messages,
@@ -39,6 +44,8 @@ impl Lists {
         }
     }
 
+    /// The three lists, for what counts across them: the newest use and
+    /// the limit.
     fn all(&mut self) -> [&mut Vec<Entry>; 3] {
         [&mut self.messages, &mut self.branches, &mut self.tags]
     }
@@ -47,19 +54,25 @@ impl Lists {
 /// How many entries a repository keeps when the settings say nothing:
 /// the three lists together.
 pub const DEFAULT_KEEP: usize = 1000;
+/// The most a repository keeps, whatever the settings ask for.
 pub const MOST_KEPT: usize = 10_000;
 
+/// The input history of one repository. The default one (`Default`) has
+/// no file: it remembers nothing.
 #[derive(Default)]
 pub struct InputHistory {
     lists: Lists,
     /// `None`: nothing is read and nothing is written (history off, or
     /// not a repository).
     file: Option<PathBuf>,
+    /// The limit: entries kept in the three lists together. 0 keeps none.
     keep: usize,
 }
 
 impl InputHistory {
     /// `on`: read what earlier runs left and save every addition.
+    /// `keep`: the limit from the settings; `None` is `DEFAULT_KEEP`, and
+    /// more than `MOST_KEPT` is `MOST_KEPT`.
     pub fn load(repo: &Path, on: bool, keep: Option<usize>) -> Self {
         let file = (on.then(|| git2::Repository::discover(repo).ok()).flatten())
             .map(|repository| repository.path().join("ghh").join("inputs.json"));
@@ -83,6 +96,8 @@ impl InputHistory {
         }
     }
 
+    /// Write the lists to the file (nothing without one). A failure is
+    /// ignored and not reported.
     fn save(&self) {
         let Some(file) = &self.file else {
             return;
@@ -115,7 +130,10 @@ impl InputHistory {
         if text.is_empty() || self.file.is_none() || self.keep == 0 {
             return;
         }
+        // Read first, so what another ghh added since is not written over.
         self.reload();
+        // One counter for the three lists: "used longest ago" can then be
+        // told across them.
         let newest = (self.lists.all().iter())
             .flat_map(|list| list.iter().map(|entry| entry.used))
             .max()
@@ -126,6 +144,7 @@ impl InputHistory {
             text: text.to_string(),
             used: newest + 1,
         });
+        // Over the limit: drop the oldest until it fits.
         loop {
             let total: usize = self.lists.all().iter().map(|list| list.len()).sum();
             if total <= self.keep {
@@ -143,6 +162,7 @@ impl InputHistory {
     }
 
     /// Forget one entry (`Ctrl+X` while it is in the input).
+    /// Returns whether there was such an entry.
     pub fn remove(&mut self, kind: InputKind, text: &str) -> bool {
         self.reload();
         let list = self.lists.of(kind);
@@ -167,6 +187,8 @@ pub fn candidates(history: &[String], existing: &[String], typed: &str) -> Vec<S
     let (mut starting, mut containing) = (Vec::new(), Vec::new());
     for candidate in history.iter().chain(existing) {
         let lower = candidate.to_lowercase();
+        // Skipped: the typed text itself, a candidate missing a typed
+        // word, and one that was offered already.
         if candidate.trim() == typed.trim()
             || !words.iter().all(|word| lower.contains(word))
             || !seen.insert(candidate.as_str())
@@ -186,7 +208,9 @@ pub fn candidates(history: &[String], existing: &[String], typed: &str) -> Vec<S
 /// started is kept and comes back at its end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Walk {
+    /// What was in the input when the walk started.
     pub draft: String,
+    /// The candidates, in the order `↑` goes through them.
     pub list: Vec<String>,
     /// The candidate in the input; `None` before the first step.
     pub at: Option<usize>,

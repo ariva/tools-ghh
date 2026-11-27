@@ -1,3 +1,7 @@
+//! The features of the app, one file each: the state a feature keeps and
+//! its `impl App` block (what its keys do). No drawing here (`ui/`) and
+//! no git plumbing (`git/`).
+
 pub mod commit_list;
 pub mod context_menu;
 pub mod edit;

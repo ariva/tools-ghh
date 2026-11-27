@@ -13,7 +13,10 @@
 
 use crate::app::models::Mode;
 
+/// The stack of open screens and popups. Never empty: the root entry
+/// stays whatever is closed.
 pub struct Navigator {
+    /// Bottom first; the last entry is the active mode.
     stack: Vec<Mode>,
 }
 
@@ -105,6 +108,8 @@ mod tests {
         assert_eq!(*nav.mode(), Mode::Normal);
     }
 
+    /// Closing a question opened from a popup returns to that popup, not
+    /// to the screen under it.
     #[test]
     fn confirm_cancel_returns_to_opener() {
         // Staging → message editor → confirm-discard; cancelling the confirm
@@ -122,6 +127,7 @@ mod tests {
         assert_eq!(*nav.mode(), Mode::EditCommitMessage);
     }
 
+    /// `reset` leaves one entry, whatever was open.
     #[test]
     fn reset_clears_overlays() {
         let mut nav = Navigator::new();
@@ -132,6 +138,7 @@ mod tests {
         assert_eq!(nav.depth(), 1);
     }
 
+    /// A change made through `mode_mut` (here: Yes to No) is seen by `mode`.
     #[test]
     fn mode_mut_edits_top_entry() {
         let mut nav = Navigator::new();

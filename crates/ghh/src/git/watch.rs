@@ -9,6 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// What the repository looked like at one moment.
 pub struct RepoSnapshot {
     /// Staged, unstaged and untracked files, in `load_status` order.
     pub files: Vec<FileStatus>,
@@ -19,6 +20,8 @@ pub struct RepoSnapshot {
     pub head: Option<String>,
     /// Checked-out branch; `None` on a detached HEAD.
     pub branch: Option<String>,
+    /// Branch and tag labels by full commit hash, as `load_ref_labels`
+    /// gives them.
     pub ref_labels: HashMap<String, Vec<RefLabel>>,
     /// How long the reading took — the caller spaces its readings by it.
     pub took: Duration,
@@ -39,6 +42,8 @@ pub fn repo_snapshot_with_stats(repo_path: &Path) -> Result<RepoSnapshot> {
     read_snapshot(repo_path, true)
 }
 
+/// The reading behind both public functions; `with_stats` adds the
+/// counters.
 fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
     let started = Instant::now();
     let files = load_status(repo_path)?;
@@ -47,6 +52,7 @@ fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
         false => None,
     };
     let repo = Repository::discover(repo_path)?;
+    // No HEAD to resolve (no commit yet): both stay `None`.
     let head_ref = repo.head().ok();
     let head = head_ref
         .as_ref()
@@ -93,6 +99,7 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    /// Runs `git` in `dir`; the test fails when the command does.
     fn git(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")
             .arg("-C")
@@ -105,6 +112,9 @@ mod tests {
         assert!(ok, "git {args:?} failed");
     }
 
+    /// Each kind of outside change shows up in its field: a new edit in
+    /// `files`, another edit of the same file in `stamp`, a branch switch
+    /// in `branch` and the labels, a commit in `head`.
     #[test]
     fn snapshot_follows_files_content_head_and_branch() {
         let dir = std::env::temp_dir().join(format!("ghh-watch-{}", std::process::id()));

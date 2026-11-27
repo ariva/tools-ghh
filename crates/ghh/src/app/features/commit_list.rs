@@ -9,15 +9,21 @@ use crate::git::GraphEngine;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+/// How long the cursor must rest on a row before its stats and diff are
+/// read: holding an arrow key must not start a git call for every row passed.
 const SELECTED_STATS_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// One drill-down level into a collapsed branch ("cd" into its hidden
 /// commits). `saved_selected` + `saved_offset` restore the outer view on
 /// Backspace exactly as it was — same cursor, same scroll position.
 pub struct DrillFrame {
+    /// The merge whose branch commits this level shows.
     pub merge_hash: String,
+    /// How many commits the level holds (sub-merge branches included).
     pub count: usize,
+    /// Selected row of the outer view when the drill started.
     pub saved_selected: Option<usize>,
+    /// Scroll offset of the outer view when the drill started.
     pub saved_offset: usize,
 }
 
@@ -28,7 +34,12 @@ fn collapsed_row_position(visible: &[VisibleRow], merge_hash: &str) -> Option<us
     )
 }
 
+// ── App impl: selected commit, lazy details ────────────────
+
 impl App {
+    /// The commit under the cursor: a commit row or the header of a merge
+    /// view. `None` on the working tree row and on a collapsed-branch
+    /// placeholder. During a move preview it is the commit the row shows.
     pub fn selected_commit(&self) -> Option<&git::CommitInfo> {
         self.list_state
             .selected()
@@ -40,6 +51,11 @@ impl App {
             })
     }
 
+    /// Read what the panes show about the selected row and is not cached
+    /// yet: change stats and author e-mail always; the whole message and the
+    /// patch only while the diff pane is shown. Runs git synchronously, so
+    /// cursor movement goes through `schedule_selected_stats_load` instead.
+    /// Clears a pending scheduled load.
     pub fn load_selected_stats(&mut self) {
         if self.working_tree_selected() && self.show_commit_diff {
             self.load_working_tree_diff();
@@ -53,6 +69,7 @@ impl App {
             {
                 self.stats_cache.insert(hash.clone(), stats);
             }
+            // The history walk does not carry e-mails; fill it in on the commit.
             if needs_email
                 && let Some(commit_idx) = self.commit_position(&hash)
                 && let Ok(author_email) = git::get_commit_author_email(&self.repo_path, &hash)
@@ -78,10 +95,14 @@ impl App {
         self.selected_stats_due_at = None;
     }
 
+    /// Ask for the selected row's details once the cursor has rested
+    /// (`SELECTED_STATS_DEBOUNCE`). Each call restarts the wait.
     pub fn schedule_selected_stats_load(&mut self) {
         self.selected_stats_due_at = Some(Instant::now() + SELECTED_STATS_DEBOUNCE);
     }
 
+    /// Called on every pass of the event loop: runs the scheduled load when
+    /// its time has come, does nothing otherwise.
     pub fn maybe_load_selected_stats(&mut self) {
         if self
             .selected_stats_due_at
@@ -94,6 +115,10 @@ impl App {
         }
     }
 
+    // ── App impl: graph prefixes, list view ────────────────
+
+    /// Drop everything computed from the commit list (graph prefixes,
+    /// branch sets of merges, merge points). Call when `commits` changes.
     pub fn reset_graph_cache(&mut self) {
         // Commit list changed: both engines' caches (including the tree
         // engine's topology ranks) are invalid.
@@ -113,14 +138,23 @@ impl App {
         }
     }
 
+    /// `l`: next list view (Simple / Graph / Focused, in the order of
+    /// `CommitListView::next`).
     pub(crate) fn cycle_commit_list_view(&mut self) {
         self.commit_list_view = self.commit_list_view.next();
     }
 
+    /// `L`: the previous list view.
     pub(crate) fn cycle_commit_list_view_back(&mut self) {
         self.commit_list_view = self.commit_list_view.prev();
     }
 
+    /// Compute the graph prefixes the active view needs for the rows up to
+    /// `end`, before they are drawn. The plain list extends the engine
+    /// toward `end`, at most one batch (`GRAPH_PREFIX_BATCH`) per call; a
+    /// masked list (collapse, drill, filter) computes all its rows once
+    /// per mask and stores them as row overrides. Does nothing in the
+    /// Simple view.
     pub fn ensure_graph_prefixes_for_visible_range(&mut self, _start: usize, end: usize) {
         const GRAPH_PREFIX_BATCH: usize = 20_000; // pure in-memory since parents ship with the walk
         let started = Instant::now();
@@ -208,11 +242,14 @@ impl App {
             self.push_perf_metric("commit_list.ensure_graph_prefixes", started.elapsed());
             return;
         }
+        // Plain list: the engine extends incrementally and writes the prefixes
+        // into the commits themselves.
         let commit_end = end.min(self.commits.len());
         let engine: &mut dyn git::GraphEngine = match kind {
             git::GraphEngineKind::Classic => &mut self.classic_engine,
             git::GraphEngineKind::Tree => &mut self.tree_engine,
         };
+        // Already computed that far: nothing to do.
         let old_end = engine.computed_until();
         if commit_end <= old_end {
             return;
@@ -238,6 +275,11 @@ impl App {
         self.push_perf_metric("commit_list.ensure_graph_prefixes", started.elapsed());
     }
 
+    // ── App impl: diff pane, Files column ────────────────
+
+    /// Show or hide the diff pane. Either way the focus returns to the
+    /// list and the pane's scroll starts at the top; showing it reads the
+    /// selected row's diff right away.
     pub(crate) fn toggle_commit_diff(&mut self) {
         self.show_commit_diff = !self.show_commit_diff;
         self.commit_diff_scroll = 0;
@@ -250,6 +292,8 @@ impl App {
         }
     }
 
+    /// Files of the selected row's diff, in patch order. Empty while the
+    /// diff is not loaded.
     fn selected_diff_files(&self) -> &[crate::app::CommitDiffFile] {
         self.selected_diff_key()
             .and_then(|key| self.commit_diff_file_cache.get(key))
@@ -285,6 +329,7 @@ impl App {
         Some(start..end)
     }
 
+    /// The lines of `shown_diff_range`. `None` while the diff loads.
     pub(crate) fn shown_diff_lines(&self) -> Option<&[String]> {
         let range = self.shown_diff_range()?;
         Some(&self.commit_diff_cache.get(self.selected_diff_key()?)?[range])
@@ -327,6 +372,7 @@ impl App {
         }
         let was = self.diff_file_only();
         if row == 0 {
+            // Back to all files: scroll to the file that was shown alone.
             self.commit_diff_scroll = was.map_or(self.commit_diff_scroll, |i| files[i].diff_line);
             self.diff_file_only = None;
         } else if was != Some(row - 1) {
@@ -344,6 +390,8 @@ impl App {
         self.select_files_row(self.files_row().saturating_add_signed(delta).min(last));
     }
 
+    /// Tab / Shift+Tab: move the focus to the next (or previous) pane that
+    /// exists right now, wrapping around.
     pub(crate) fn cycle_commit_diff_focus(&mut self, forward: bool) {
         // Panes that exist right now, in Tab order.
         let mut panes = vec![CommitListFocus::List];
@@ -361,11 +409,16 @@ impl App {
             .iter()
             .position(|pane| *pane == self.commit_list_focus)
             .unwrap_or(0);
+        // Going back is a step of len - 1: no negative numbers with usize.
         let step = if forward { 1 } else { panes.len() - 1 };
         self.commit_list_focus = panes[(at + step) % panes.len()];
     }
 
+    // ── App impl: cursor movement, jumps ────────────────
+
     /// Select the visible row that corresponds to `commit_idx` in `self.commits`.
+    /// Only commit rows count: the header of a merge view is not selected,
+    /// and a commit that is not in the view leaves the selection as it is.
     pub(crate) fn select_commit_idx(&mut self, commit_idx: usize) {
         if let Some(vis_idx) = self
             .visible
@@ -376,6 +429,8 @@ impl App {
         }
     }
 
+    /// One row down; stays on the last row. With nothing selected yet it
+    /// selects the first row.
     pub(crate) fn move_down(&mut self) {
         let len = self.visible.len();
         if len == 0 {
@@ -410,6 +465,7 @@ impl App {
             return;
         };
         let rows = self.visible.len();
+        // Going up from row 0 wraps to usize::MAX, which ends the loop below.
         let step = |i: usize| if forward { i + 1 } else { i.wrapping_sub(1) };
         let mut i = step(current);
         while i < rows {
@@ -667,6 +723,7 @@ impl App {
         }
     }
 
+    /// A page down, stopping at the last row. A page of 0 rows still moves one.
     pub(crate) fn move_page_down(&mut self, page_size: usize) {
         let len = self.visible.len();
         if len == 0 {
@@ -679,6 +736,7 @@ impl App {
         self.list_state.select(Some(next));
     }
 
+    /// A page up, stopping at the first row. A page of 0 rows still moves one.
     pub(crate) fn move_page_up(&mut self, page_size: usize) {
         if self.visible.is_empty() {
             return;
@@ -690,6 +748,13 @@ impl App {
         self.list_state.select(Some(prev));
     }
 
+    // ── App impl: visible rows, collapse, merge views ────────────────
+
+    /// Rebuild `visible` from the commits and everything that hides rows:
+    /// collapsed merges, the innermost merge view (drill) and the search
+    /// filter. Call after any of them changes. Keeps the selected row index
+    /// (clamped to the new length); callers that want a certain commit
+    /// selected select it afterwards.
     pub(crate) fn rebuild_visible(&mut self) {
         let rebuild_started = Instant::now();
         self.masked_prefixes_ready = false;
@@ -708,6 +773,8 @@ impl App {
 
         // Gather the inputs the pure row builder needs (cached lookups need
         // &mut self, so this stays here).
+        // Hidden mask: every commit of a collapsed merge's branch, and per
+        // merge how many it hides (for the placeholder row).
         let collapsed: Vec<String> = self.collapsed_merges.iter().cloned().collect();
         // Hidden commits of the drilled-into merge become the whole view; the
         // drilled merges themselves must not hide their branches here.
@@ -719,6 +786,8 @@ impl App {
         let mut hidden_flags = vec![false; self.commits.len()];
         let mut merge_hidden_counts: HashMap<usize, usize> = HashMap::new();
         for merge_hash in collapsed {
+            // A merge that is drilled into shows its branch: its collapse
+            // does not apply while its view is open.
             if self.drill_stack.iter().any(|f| f.merge_hash == merge_hash) {
                 continue;
             }
@@ -756,6 +825,7 @@ impl App {
             prefix_started.elapsed(),
         );
 
+        // Keep the cursor on a row that exists.
         let new_len = self.visible.len();
         if new_len == 0 {
             self.list_state.select(None);
@@ -768,6 +838,9 @@ impl App {
         );
     }
 
+    /// Indices of the commits a merge brought in (its side branch — see
+    /// `git::find_branch_commit_indices`). Cached per merge hash; empty
+    /// when the hash is not in the list.
     pub(crate) fn branch_indices_for(&mut self, merge_hash: &str) -> Vec<usize> {
         if let Some(cached) = self.branch_commit_cache.get(merge_hash) {
             return cached.clone();
@@ -807,6 +880,7 @@ impl App {
                 break;
             }
             let branch = self.branch_indices_for(&hash);
+            // Too big to nest: see the caps above.
             if depth > 0 && branch.len() > SUB_MERGE_EXPANSION_CAP {
                 continue;
             }
@@ -822,6 +896,9 @@ impl App {
         depths
     }
 
+    /// Space: collapse the branch of the selected merge into one
+    /// placeholder row, or expand it again. Works on a merge commit, on its
+    /// placeholder and on the header of a merge view.
     pub(crate) fn toggle_collapse(&mut self) {
         let started = Instant::now();
         let selected_row = self.list_state.selected().and_then(|i| self.visible.get(i));
@@ -875,6 +952,7 @@ impl App {
     /// Enter the branch commits of the selected row, like `cd`-ing into a
     /// folder. Works on a collapsed-branch placeholder or any merge commit.
     pub(crate) fn drill_into_selected(&mut self) {
+        // Which merge to enter.
         let merge_hash = match self.list_state.selected().and_then(|i| self.visible.get(i)) {
             Some(VisibleRow::CollapsedBranch { merge_hash, .. }) => merge_hash.clone(),
             Some(VisibleRow::Commit { idx, .. }) => {
@@ -899,6 +977,8 @@ impl App {
             saved_offset: self.list_state.offset(),
         });
         self.rebuild_visible();
+        // A view with the header alone (every branch commit hidden) is no
+        // view: undo the drill.
         if !self
             .visible
             .iter()
@@ -918,7 +998,7 @@ impl App {
         ));
     }
 
-    /// Shift+Enter: show the "PR" that brought the selected commit in —
+    /// `\` (also Shift+Enter): show the "PR" that brought the selected commit in —
     /// drill into its nearest mainline merge (merge pinned on top as the
     /// header row, branch commits below) with the ORIGINAL commit
     /// pre-selected. Backspace restores the outer view exactly.
@@ -968,6 +1048,8 @@ impl App {
             saved_offset: self.list_state.offset(),
         });
         self.rebuild_visible();
+        // A view with the header alone (every branch commit hidden) is no
+        // view: undo the drill.
         if !self
             .visible
             .iter()
@@ -1006,6 +1088,8 @@ impl App {
         };
         let search_cleared = self.clear_scoped_search();
         self.rebuild_visible();
+        // Prefer the placeholder of the merge just left (rows may have
+        // shifted meanwhile); otherwise the row that was selected then.
         let target = collapsed_row_position(&self.visible, &frame.merge_hash)
             .or(frame.saved_selected)
             .map(|i| i.min(self.visible.len().saturating_sub(1)));
@@ -1036,6 +1120,8 @@ impl App {
         });
     }
 }
+
+// ── Visible rows: pure builder ────────────────
 
 /// Inputs of the pure visible-row builder, gathered by rebuild_visible
 /// (cached lookups need &mut App; assembling rows does not).
@@ -1328,5 +1414,554 @@ mod visible_rows_tests {
                 assert!(seen.insert(idx), "commit {idx} listed twice");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod repo_tests {
+    use crate::app::App;
+    use crate::app::models::VisibleRow;
+    use crate::git;
+    use crate::git::refs::testing::{repo, run};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// main: root, "main two" and, on top, the merge of `topic` ("topic
+    /// one" adds t.txt, "topic two" changes it).
+    fn merged_repo(name: &str) -> PathBuf {
+        let dir = repo(name);
+        run(&dir, &["merge", "-q", "--no-ff", "-m", "merge topic", "topic"]);
+        dir
+    }
+
+    fn open(dir: &Path) -> App {
+        let mut app = App::new(dir.to_path_buf(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = git::load_commits(dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        app.status_message = None;
+        app
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn select(app: &mut App, subject: &str) -> String {
+        let idx = app
+            .commits
+            .iter()
+            .position(|commit| commit.message == subject)
+            .unwrap_or_else(|| panic!("no commit {subject:?}"));
+        app.select_commit_idx(idx);
+        app.commits[idx].hash.clone()
+    }
+
+    fn subjects(app: &App) -> Vec<String> {
+        app.visible
+            .iter()
+            .map(|row| match row {
+                VisibleRow::Commit { idx, .. } => app.commits[*idx].message.clone(),
+                VisibleRow::DrillHeader { idx, .. } => format!("[{}]", app.commits[*idx].message),
+                VisibleRow::CollapsedBranch { count, .. } => format!("+{count}"),
+                VisibleRow::WorkingTree => "W".into(),
+            })
+            .collect()
+    }
+
+    /// The list shows a commit at once; what is behind it (numbers, e-mail)
+    /// is read when it is selected, once.
+    #[test]
+    fn details_of_the_selected_commit_are_read_and_kept() {
+        let dir = merged_repo("list-details");
+        let mut app = open(&dir);
+        let hash = select(&mut app, "topic two");
+        assert!(app.stats_cache.is_empty());
+        app.schedule_selected_stats_load();
+        app.load_selected_stats();
+        let stats = app.stats_cache.get(&hash).expect("numbers of the commit");
+        assert_eq!(
+            (stats.files_added, stats.files_modified, stats.files_deleted),
+            (0, 1, 0)
+        );
+        assert_eq!((stats.lines_inserted, stats.lines_deleted), (1, 1));
+        assert_eq!(app.selected_commit().unwrap().author_email, "t@t");
+        assert_eq!(app.selected_stats_due_at, None, "nothing left to read");
+        // Without the diff pane the diff is not read.
+        assert!(app.commit_diff_cache.is_empty());
+
+        let added = select(&mut app, "topic one");
+        app.load_selected_stats();
+        assert_eq!(app.stats_cache[&added].files_added, 1);
+        assert_eq!(app.stats_cache.len(), 2, "the first one is kept");
+        cleanup(&dir);
+    }
+
+    /// With the diff pane shown the patch and the whole message are read
+    /// too, and the files of the patch are listed.
+    #[test]
+    fn diff_of_the_selected_commit_is_read_when_the_diff_pane_is_shown() {
+        let dir = merged_repo("list-diff");
+        let mut app = open(&dir);
+        let hash = select(&mut app, "topic two");
+        app.toggle_commit_diff();
+        assert!(app.show_commit_diff);
+        let lines = app.commit_diff_cache.get(&hash).expect("the patch");
+        assert!(lines.iter().any(|line| line == "diff --git a/t.txt b/t.txt"));
+        assert!(lines.iter().any(|line| line == "+topic two"));
+        assert!(lines.iter().any(|line| line == "-topic one"));
+        let files = &app.commit_diff_file_cache[&hash];
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            (files[0].path.as_str(), files[0].status, files[0].additions, files[0].deletions),
+            ("t.txt", 'M', 1, 1)
+        );
+        assert_eq!(
+            app.selected_commit().unwrap().full_message.as_deref().map(str::trim),
+            Some("topic two")
+        );
+        assert_eq!(app.shown_diff_lines().map(<[String]>::len), Some(lines.len()));
+        assert_eq!(app.files_rows(), 1, "one file: no All files row");
+        cleanup(&dir);
+    }
+
+    /// The numbers are read a moment after the cursor stops, not on every
+    /// row it passes.
+    #[test]
+    fn details_are_read_only_when_their_time_has_come() {
+        let dir = merged_repo("list-debounce");
+        let mut app = open(&dir);
+        select(&mut app, "topic two");
+        app.selected_stats_due_at = None;
+        app.maybe_load_selected_stats();
+        assert!(app.stats_cache.is_empty(), "nothing was asked for");
+
+        app.schedule_selected_stats_load();
+        assert!(app.selected_stats_due_at.unwrap() > Instant::now());
+        app.selected_stats_due_at = Some(Instant::now() + Duration::from_secs(3600));
+        app.maybe_load_selected_stats();
+        assert!(app.stats_cache.is_empty(), "not yet");
+
+        app.selected_stats_due_at = Some(Instant::now());
+        app.maybe_load_selected_stats();
+        assert_eq!(app.stats_cache.len(), 1);
+        assert_eq!(app.selected_stats_due_at, None);
+        cleanup(&dir);
+    }
+
+    /// A merge made by git: its branch is found, collapsed, opened as a
+    /// merge view, and `m` finds it from a commit it brought in.
+    #[test]
+    fn merge_of_a_repository_collapses_drills_and_is_jumped_to() {
+        let dir = merged_repo("list-merge");
+        let mut app = open(&dir);
+        assert_eq!(
+            subjects(&app),
+            ["merge topic", "topic two", "topic one", "main two", "root"]
+        );
+        assert!(app.commits[0].is_merge);
+        let merge = select(&mut app, "merge topic");
+        let short = &merge[..8];
+
+        app.toggle_collapse();
+        assert_eq!(subjects(&app), ["merge topic", "+2", "main two", "root"]);
+        app.toggle_collapse();
+        assert_eq!(app.visible.len(), 5);
+
+        app.drill_into_selected();
+        assert_eq!(subjects(&app), ["[merge topic]", "topic two", "topic one"]);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some(format!("Showing 2 commits of {short}. Esc / Backspace: back.").as_str())
+        );
+        app.drill_back();
+        assert_eq!(app.selected_commit().unwrap().message, "merge topic");
+
+        select(&mut app, "topic one");
+        app.jump_to_merge_point();
+        assert_eq!(app.selected_commit().unwrap().message, "merge topic");
+        select(&mut app, "main two");
+        app.jump_to_merge_point();
+        assert_eq!(app.selected_commit().unwrap().message, "main two");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("On the mainline — committed directly (no PR merge).")
+        );
+        cleanup(&dir);
+    }
+
+    /// The letter in front of a row matched by a file search: what the
+    /// commit did to the file. Read once per commit.
+    #[test]
+    fn file_search_letter_says_what_the_commit_did_to_the_file() {
+        let dir = merged_repo("list-file-letter");
+        let mut app = open(&dir);
+        let at = |app: &App, subject: &str| {
+            app.commits
+                .iter()
+                .position(|commit| commit.message == subject)
+                .unwrap()
+        };
+        let (added, changed, other) = (
+            at(&app, "topic one"),
+            at(&app, "topic two"),
+            at(&app, "main two"),
+        );
+        assert_eq!(app.search_file_status(added), None, "no file search active");
+        assert!(app.file_status_cache.is_empty());
+
+        app.search.active_file_patterns = vec!["t.txt".into()];
+        assert_eq!(app.search_file_status(added), Some('A'));
+        assert_eq!(app.search_file_status(changed), Some('M'));
+        assert_eq!(app.search_file_status(other), None);
+        assert_eq!(app.file_status_cache.len(), 3, "also the miss is kept");
+        assert_eq!(app.search_file_status(usize::MAX), None, "no such commit");
+        cleanup(&dir);
+    }
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::testing::{app_with, dirty_files, linear, merge_chain};
+    use crate::app::models::{CommitListFocus, VisibleRow};
+
+    /// The selected commit is what the actions work on; a row that is no
+    /// commit gives none.
+    #[test]
+    fn selected_commit_is_none_on_rows_that_are_no_commit() {
+        let mut app = app_with(merge_chain(), "feat-selected");
+        app.set_working_tree(dirty_files());
+        app.collapsed_merges.insert("hash1".into());
+        app.rebuild_visible();
+        // W, 0, 1, +2, 4, 5
+        let selected: Vec<Option<usize>> = (0..app.visible.len())
+            .map(|row| {
+                app.list_state.select(Some(row));
+                assert_eq!(
+                    app.selected_commit().map(|commit| commit.hash.clone()),
+                    app.selected_commit_index().map(|idx| format!("hash{idx}"))
+                );
+                app.selected_commit_index()
+            })
+            .collect();
+        assert_eq!(selected, [None, Some(0), Some(1), None, Some(4), Some(5)]);
+        app.list_state.select(None);
+        assert_eq!(app.selected_commit_index(), None);
+        app.list_state.select(Some(99));
+        assert!(app.selected_commit().is_none(), "beyond the list");
+    }
+
+    /// The header of a merge view is the merge: it is the selected commit
+    /// there (for details and copy), though `select_commit_idx` — used by
+    /// the actions that put the cursor on a commit — looks at rows only.
+    #[test]
+    fn header_of_a_merge_view_is_the_selected_commit() {
+        let mut app = app_with(merge_chain(), "feat-header");
+        app.select_commit_idx(1);
+        app.drill_into_selected();
+        assert!(matches!(app.visible[0], VisibleRow::DrillHeader { idx: 1, .. }));
+        assert_eq!(app.selected_commit_index(), Some(1));
+        app.list_state.select(Some(2));
+        app.select_commit_idx(1);
+        assert_eq!(app.list_state.selected(), Some(2), "the header is no row to go to");
+        app.select_commit_idx(0);
+        assert_eq!(app.list_state.selected(), Some(2), "nor is a commit outside the view");
+        app.select_commit_idx(2);
+        assert_eq!(app.list_state.selected(), Some(1));
+    }
+
+    #[test]
+    fn moves_on_an_empty_list_select_nothing() {
+        let mut app = app_with(Vec::new(), "feat-empty");
+        assert!(app.visible.is_empty());
+        app.list_state.select(None);
+        app.move_down();
+        app.move_top();
+        app.move_bottom();
+        app.move_page_down(10);
+        app.move_page_up(10);
+        app.move_halfway(true);
+        assert_eq!(app.list_state.selected(), None);
+        app.jump_labeled(true);
+        app.jump_parent_or_child(true);
+        app.toggle_collapse();
+        app.drill_into_selected();
+        assert!(app.drill_stack.is_empty() && app.collapsed_merges.is_empty());
+        assert!(app.selected_commit().is_none());
+    }
+
+    /// With nothing selected yet, the first move selects the first row.
+    #[test]
+    fn first_move_selects_the_first_row() {
+        for step in 0..3 {
+            let mut app = app_with(linear(5), "feat-first-move");
+            app.list_state.select(None);
+            match step {
+                0 => app.move_down(),
+                1 => app.move_page_down(3),
+                _ => app.move_page_up(3),
+            }
+            assert_eq!(app.list_state.selected(), Some(0), "step {step}");
+        }
+    }
+
+    /// A page of zero rows (a list one row high) still moves by one.
+    #[test]
+    fn page_of_zero_rows_moves_one_row() {
+        let mut app = app_with(linear(5), "feat-page-zero");
+        app.list_state.select(Some(2));
+        app.move_page_down(0);
+        assert_eq!(app.list_state.selected(), Some(3));
+        app.move_page_up(0);
+        assert_eq!(app.list_state.selected(), Some(2));
+    }
+
+    /// The merge that brought a commit in is not known before the whole
+    /// history is: a merge further down could be the one.
+    #[test]
+    fn merge_point_is_unknown_while_the_history_loads() {
+        let mut app = app_with(merge_chain(), "feat-merge-point-loading");
+        app.history_loading = true;
+        assert_eq!(app.merge_point_of(3), None);
+        assert!(app.merge_points.is_none(), "nothing is computed and kept");
+        app.history_loading = false;
+        assert_eq!(app.merge_point_of(3), Some(1));
+        assert_eq!(app.merge_point_of(2), Some(1));
+        for mainline in [0, 1, 4, 5] {
+            assert_eq!(app.merge_point_of(mainline), None, "commit {mainline}");
+        }
+        assert_eq!(app.merge_point_of(99), None, "no such commit");
+    }
+
+    /// The merge points are computed for one list: a new list drops them.
+    #[test]
+    fn new_commits_drop_what_was_computed_for_the_old_ones() {
+        let mut app = app_with(merge_chain(), "feat-reset-cache");
+        assert_eq!(app.merge_point_of(3), Some(1));
+        assert_eq!(app.branch_indices_for("hash1"), vec![2, 3]);
+        assert!(app.merge_points.is_some() && !app.branch_commit_cache.is_empty());
+        app.reset_graph_cache();
+        assert!(app.merge_points.is_none() && app.branch_commit_cache.is_empty());
+        assert!(app.prefix_writer.is_none());
+        assert_eq!(app.branch_indices_for("no-such-hash"), Vec::<usize>::new());
+    }
+
+    /// `M` after the list changed under it: said, not guessed.
+    #[test]
+    fn jump_back_says_when_the_commit_is_gone() {
+        let mut app = app_with(merge_chain(), "feat-jump-back-gone");
+        app.select_commit_idx(1);
+        app.merge_jump_origin = Some("no-longer-there".into());
+        app.jump_back_from_merge_point();
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("The commit m jumped from is no longer in the list.")
+        );
+        assert_eq!(app.selected_commit_index(), Some(1));
+        assert_eq!(app.merge_jump_origin, None, "forgotten");
+    }
+
+    /// The view decides which graph is computed; the simple view has none.
+    #[test]
+    fn graph_is_computed_for_the_view_that_draws_one() {
+        use crate::app::models::CommitListView;
+        let mut app = app_with(merge_chain(), "feat-graph-engines");
+        app.commit_list_view = CommitListView::Simple;
+        app.ensure_graph_prefixes_for_visible_range(0, 6);
+        assert!(app.commits.iter().all(|commit| commit.graph_prefix.is_empty()));
+        assert_eq!(app.prefix_writer, None);
+
+        app.commit_list_view = CommitListView::Graph;
+        app.ensure_graph_prefixes_for_visible_range(0, 6);
+        assert_eq!(app.prefix_writer, Some(crate::git::GraphEngineKind::Classic));
+        assert!(app.commits.iter().all(|commit| !commit.graph_prefix.is_empty()));
+        assert!(app.commits[1].graph_prefix.contains('M'), "the merge node");
+
+        app.commit_list_view = CommitListView::Focused;
+        app.ensure_graph_prefixes_for_visible_range(0, 6);
+        assert_eq!(app.prefix_writer, Some(crate::git::GraphEngineKind::Tree));
+        assert!(app.commits.iter().all(|commit| !commit.graph_prefix.is_empty()));
+    }
+
+    /// A collapsed branch, a merge view and a filter each give the rows a
+    /// graph of their own (the hidden commits leave no lane behind).
+    #[test]
+    fn masked_rows_get_a_graph_of_their_own() {
+        let mut app = app_with(merge_chain(), "feat-graph-masked");
+        app.select_commit_idx(1);
+        app.toggle_collapse();
+        app.ensure_graph_prefixes_for_visible_range(0, app.visible.len());
+        for row in &app.visible {
+            if let VisibleRow::Commit { idx, prefix_override, .. } = row {
+                assert!(prefix_override.is_some(), "commit {idx} has no graph");
+            }
+        }
+        assert!(app.masked_prefixes_ready);
+        app.toggle_collapse();
+        assert!(!app.masked_prefixes_ready, "the rows changed");
+        for row in &app.visible {
+            if let VisibleRow::Commit { prefix_override, .. } = row {
+                assert!(prefix_override.is_none(), "the plain list reads the commits");
+            }
+        }
+    }
+
+    /// Hiding the diff pane takes the focus back to the list and drops
+    /// what was selected with the mouse; showing it keeps a selection.
+    #[test]
+    fn toggling_the_diff_pane_resets_scroll_and_focus() {
+        let mut app = app_with(linear(3), "feat-toggle-diff");
+        app.list_state.select(Some(1));
+        app.text_selection = Some(Default::default());
+        app.toggle_commit_diff();
+        assert!(app.show_commit_diff);
+        assert!(app.text_selection.is_some());
+        app.commit_diff_scroll = 9;
+        app.commit_diff_info_scroll = 9;
+        app.commit_list_focus = CommitListFocus::DiffInfo;
+        app.toggle_commit_diff();
+        assert!(!app.show_commit_diff);
+        assert_eq!((app.commit_diff_scroll, app.commit_diff_info_scroll), (0, 0));
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+        assert!(app.text_selection.is_none());
+        // No repository here: the diff could not be read, and says so.
+        app.toggle_commit_diff();
+        let lines = &app.commit_diff_cache["hash1"];
+        assert!(lines[0].starts_with("Error loading diff:"), "{lines:?}");
+    }
+}
+
+/// Apps over made-up commits, keys and drawn screens for the tests of the
+/// commit list: its features, its keys, its mouse and its drawing.
+#[cfg(test)]
+pub(crate) mod testing {
+    use crate::app::App;
+    use crate::git::CommitInfo;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
+
+    /// Commit `idx` ("hash<idx>", "subject-<idx>") with these parents.
+    pub(crate) fn commit(idx: usize, parents: Vec<usize>) -> CommitInfo {
+        CommitInfo {
+            hash: format!("hash{idx}"),
+            message: format!("subject-{idx}"),
+            full_message: Some(format!("subject-{idx}\n\nbody of {idx}")),
+            author_name: format!("Author {idx}"),
+            author_email: format!("a{idx}@example.com"),
+            timestamp: 1_700_000_000 - idx as i64 * 3600,
+            offset_minutes: 0,
+            is_merge: parents.len() > 1,
+            parent_indices: Some(parents),
+            graph_prefix: String::new(),
+            graph_prefix_lanes: Vec::new(),
+        }
+    }
+
+    /// `len` commits in one line, newest first.
+    pub(crate) fn linear(len: usize) -> Vec<CommitInfo> {
+        (0..len)
+            .map(|i| commit(i, if i + 1 < len { vec![i + 1] } else { vec![] }))
+            .collect()
+    }
+
+    /// A merge on the mainline:
+    ///   0 head -> [1]
+    ///   1 M    -> [4, 2]   merge of the side branch (2, 3)
+    ///   2 side -> [3]
+    ///   3 side -> [4]
+    ///   4 base -> [5]
+    ///   5 root -> []
+    pub(crate) fn merge_chain() -> Vec<CommitInfo> {
+        [vec![1], vec![4, 2], vec![3], vec![4], vec![5], vec![]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, parents)| commit(i, parents))
+            .collect()
+    }
+
+    /// An app showing `commits`, history fully loaded, HEAD on the first.
+    /// The directory is no repository: nothing here asks git.
+    pub(crate) fn app_with(commits: Vec<CommitInfo>, name: &str) -> App {
+        let dir = std::env::temp_dir().join(format!("ghh-list-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new(dir.clone(), true);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        // Nothing is left behind in the temp folder: whatever asks git
+        // later gets "no repository" from a missing folder just as well.
+        let _ = std::fs::remove_dir(&dir);
+        app.apply_progressive_commits(commits, "test.apply");
+        app.head_hash = app.commits.first().map(|commit| commit.hash.clone());
+        // "Loading initial history...": it is loaded.
+        app.status_message = None;
+        app
+    }
+
+    /// Something staged, something not, something untracked: enough for
+    /// the "Uncommitted changes" row.
+    pub(crate) fn dirty_files() -> Vec<crate::git::FileStatus> {
+        use crate::git::StageState;
+        [
+            ("a.rs", StageState::Staged, 'M'),
+            ("b.rs", StageState::Unstaged, 'M'),
+            ("c.rs", StageState::Untracked, '?'),
+        ]
+        .into_iter()
+        .map(|(path, stage_state, status_char)| crate::git::FileStatus {
+            path: path.into(),
+            stage_state,
+            status_char,
+        })
+        .collect()
+    }
+
+    pub(crate) fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// One key, as the event loop hands it over. True when it quits.
+    pub(crate) fn press(app: &mut App, code: KeyCode) -> bool {
+        app.process_key(key(code))
+    }
+
+    pub(crate) fn press_all(app: &mut App, codes: &[KeyCode]) {
+        for code in codes {
+            press(app, *code);
+        }
+    }
+
+    /// The terminal size the layout code sees in this test thread.
+    pub(crate) fn set_screen(width: u16, height: u16) {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, width, height))));
+    }
+
+    /// Draws the app on a `width` x `height` terminal (the layout code is
+    /// told the same size).
+    pub(crate) fn draw(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        use ratatui::{Terminal, backend::TestBackend};
+        set_screen(width, height);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::render(frame, app))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The text of each row of a drawn buffer.
+    pub(crate) fn rows_of(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+        let area = buffer.area;
+        (area.y..area.bottom())
+            .map(|y| {
+                (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The rows of the app drawn on a `width` x `height` terminal.
+    pub(crate) fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        rows_of(&draw(app, width, height))
     }
 }

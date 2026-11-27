@@ -1,3 +1,6 @@
+//! Context menu: the list of actions for what was right-clicked, each
+//! with its shortcut, the destructive ones set apart under a fence.
+
 use crate::app::{ContextMenuAction, ContextMenuState};
 use ratatui::{
     Frame,
@@ -7,6 +10,10 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
+/// Draws the menu into `area` (from `App::context_menu_rect`): one row an
+/// action as `- <shortcut> [<label>]`, and a separator row where the menu
+/// has one. The selected row is filled; a destructive action is red; paste
+/// is greyed out when there is no clipboard.
 pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuState) {
     frame.render_widget(Clear, area);
 
@@ -121,5 +128,80 @@ mod tests {
             copy_row < fence_row && fence_row < edit_row,
             "fence order wrong:\n{all}"
         );
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::render_context_menu;
+    use crate::app::{ContextMenuAction, ContextMenuState};
+    use ratatui::style::{Color, Modifier};
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+    const MUTED: Color = crate::ui::helpers::MUTED;
+
+    /// The menu drawn on a 60x12 screen.
+    fn draw(menu: &ContextMenuState) -> ratatui::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        terminal
+            .draw(|frame| render_context_menu(frame, Rect::new(0, 0, 60, 12), menu))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The text of each row of that screen.
+    fn rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+        (0..12u16)
+            .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    /// An item is "- <number> [<label>]"; the selected one is highlighted,
+    /// a rewriting one is red.
+    #[test]
+    fn items_show_their_number_and_the_selected_one_is_highlighted() {
+        let menu = ContextMenuState {
+            x: 0,
+            y: 0,
+            actions: vec![
+                ContextMenuAction::CopyHash,
+                ContextMenuAction::CopyAuthor,
+                ContextMenuAction::EditCommit,
+            ],
+            selected: 1,
+            clipboard_available: false,
+        };
+        let buffer = draw(&menu);
+        let rows = rows(&buffer);
+        assert!(rows[0].starts_with("┌ Menu ─"), "{:?}", rows[0]);
+        assert!(rows[1].starts_with("│ - 1 [Copy hash] "));
+        assert!(rows[2].starts_with("│ - 2 [Copy author] "));
+        assert!(rows[4].starts_with("│ - 3 [Edit commit…] "), "{:?}", rows[4]);
+        let cell = |row: u16| &buffer[(4, row)];
+        assert_eq!(cell(1).fg, Color::Yellow);
+        assert_ne!(cell(1).bg, MUTED);
+        assert_eq!(cell(2).bg, MUTED, "the selected item");
+        assert!(cell(2).modifier.contains(Modifier::BOLD));
+        assert_eq!(cell(4).fg, Color::LightRed, "rewrites history");
+        assert_eq!(buffer[(0, 0)].fg, Color::LightBlue, "the border");
+    }
+
+    /// Nothing on the clipboard: the paste item says so and is greyed out.
+    #[test]
+    fn paste_item_is_muted_without_a_clipboard() {
+        let mut menu = ContextMenuState {
+            x: 0,
+            y: 0,
+            actions: vec![ContextMenuAction::PasteClipboard],
+            selected: 0,
+            clipboard_available: false,
+        };
+        let buffer = draw(&menu);
+        assert!(rows(&buffer)[1].starts_with("│ - 0 [No clipboard] "));
+        assert_eq!(buffer[(4, 1)].fg, MUTED);
+        menu.clipboard_available = true;
+        let buffer = draw(&menu);
+        assert!(rows(&buffer)[1].starts_with("│ - 0 [Paste from clipboard] "));
+        assert_eq!(buffer[(4, 1)].fg, Color::Yellow);
     }
 }

@@ -1,3 +1,6 @@
+//! The key names of an automation script (`LOWER_J`, `ENTER`, `CTRL_S`…) and
+//! the key events they stand for.
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::str::FromStr;
 
@@ -91,6 +94,8 @@ impl Key {
 impl FromStr for Key {
     type Err = String;
 
+    /// The key a script name stands for. Names are upper case, exactly as
+    /// listed on [`Key`]; anything else is an error that quotes the name.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
 
@@ -158,6 +163,7 @@ impl FromStr for Key {
     }
 }
 
+/// The letter, when `s` is exactly one ASCII letter.
 fn single_ascii_alpha(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let c = chars.next()?;
@@ -168,6 +174,7 @@ fn single_ascii_alpha(s: &str) -> Option<char> {
     }
 }
 
+/// The digit, when `s` is exactly one ASCII digit.
 fn single_ascii_digit(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let c = chars.next()?;
@@ -191,6 +198,8 @@ mod tests {
         assert_eq!(down.to_key_event().code, KeyCode::Down);
     }
 
+    /// `UPPER_G` is Shift+G, `LOWER_J` is a plain j: the case comes from
+    /// the prefix, not from the letter written after it.
     #[test]
     fn upper_lower_letters() {
         let up: Key = "UPPER_G".parse().unwrap();

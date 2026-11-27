@@ -1,5 +1,5 @@
 //! The numbered views: `1` commit list, `2` local branches, `3` remote
-//! branches, `4` tags, `5` staging, `6` stashes, `0` undo list. A digit pressed in any of
+//! branches, `4` tags, `5` staging, `6` stashes, `7` options, `0` undo list. A digit pressed in any of
 //! them goes straight to another, leaving the current one the way its
 //! `Esc` does.
 
@@ -8,8 +8,9 @@ use crate::app::models::Mode;
 use crate::git::RefGroup;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Label of each view, in strip order: `VIEWS[0]` is view 1, key `1`. The
-/// last one, Undo, is view 7 inside and key `0` on the keyboard.
+/// Label of each view, by its number: `VIEWS[0]` is view 1, key `1`.
+/// Undo is view 7 inside and key `0` on the keyboard; Options, added
+/// later, is view 8 inside and key `7`.
 pub const VIEWS: [&str; 8] = [
     "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo", "Options",
 ];
@@ -28,13 +29,16 @@ pub fn view_of_key(key: char) -> Option<usize> {
 
 /// What a click on the first screen row hits.
 enum TitleHit {
+    /// A view of the strip, by its number.
     View(usize),
+    /// `‹…`: the page of hints before this one.
     PreviousHints,
+    /// `…›`: the page of hints after this one.
     NextHints,
 }
 
 impl App {
-    /// The view the screen is drawn for (1-7), also while a popup of that
+    /// The view the screen is drawn for (1-8), also while a popup of that
     /// view is open on top of it.
     pub fn base_view(&self) -> usize {
         if self.options.is_some() {
@@ -216,6 +220,8 @@ impl App {
         self.page_hints_in(width, forward);
     }
 
+    /// `page_hints` for a terminal `width` columns wide. Stops at the first
+    /// and at the last page.
     pub(crate) fn page_hints_in(&mut self, width: u16, forward: bool) {
         let layout = self.title_layout(width);
         self.hints_page = if forward {
@@ -230,6 +236,7 @@ impl App {
     pub(crate) fn click_title(&mut self, column: u16, width: u16) -> bool {
         let layout = self.title_layout(width);
         let within = |zone: Option<(u16, u16)>| zone.is_some_and(|(a, b)| (a..b).contains(&column));
+        // The program name, first on the line: the About popup.
         if within(Some(layout.name)) {
             self.show_about = true;
             return true;
@@ -255,7 +262,7 @@ impl App {
         true
     }
 
-    /// Number of the view on screen (1-7); `None` in a mode that is not
+    /// Number of the view on screen (1-8); `None` in a mode that is not
     /// one of them (a popup, an editor, squash, move).
     pub fn current_view(&self) -> Option<usize> {
         match self.mode() {
@@ -316,6 +323,7 @@ impl App {
             'O' => (8, "commit_list.action.enter_options"),
             _ => return,
         };
+        // Timed only from the commit list: the perf names are its actions.
         if matches!(self.mode(), Mode::Normal) {
             self.mark_perf_action(name);
         }
@@ -344,7 +352,10 @@ impl App {
         }
     }
 
-    /// Go to view `target` (1-7): by digit, arrow or a click on the strip.
+    /// Go to view `target` (1-8): by digit, letter, arrow or a click on the
+    /// strip. The view that is open is left the way its `Esc` leaves it.
+    /// Nothing happens in a mode that is not a view, or when the target
+    /// refuses to open (staging while the history still loads).
     pub(crate) fn switch_view_to(&mut self, target: usize) {
         let Some(current) = self.current_view() else {
             return;
@@ -364,6 +375,8 @@ impl App {
         if group.is_some() && self.refs.is_some() {
             self.remember_refs();
         }
+        // The Refs screen is open and stays: it only shows another list,
+        // with the cursor on the name that list had last.
         if let (Some(group), Some(refs)) = (group, self.refs.as_mut()) {
             refs.set_group(group);
             let named = self.refs_memo.clone();
@@ -523,8 +536,9 @@ mod tests {
         app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
-    /// Arrows walk all six views and wrap at both ends; Space still
-    /// collapses in the commit list, the arrows no longer do.
+    /// Arrows walk all eight views in strip order and wrap at both ends;
+    /// under a popup they belong to the popup; a view that refuses to open
+    /// (staging while the history loads) leaves the open one in place.
     #[test]
     fn arrows_walk_the_views_around_both_ends() {
         let dir = repo("views-arrows");
@@ -569,6 +583,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// The app on a fresh test repository, its history taken as loaded.
     fn app(name: &str) -> (App, std::path::PathBuf) {
         let dir = repo(name);
         let mut app = App::new(dir.clone(), false);
@@ -669,7 +684,7 @@ mod tests {
             assert_eq!(app.hints_page, 0);
         }
 
-        // Narrow: all six views stay, only the current one is named.
+        // Narrow: all eight views stay, only the current one is named.
         let narrow = app.title_layout(80);
         let labels: Vec<&str> = narrow
             .strip

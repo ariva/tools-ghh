@@ -12,6 +12,7 @@ use crate::git::{self, StageState};
 /// commit. Not a valid hash, so it cannot clash with one.
 pub(crate) const WORKING_TREE_KEY: &str = "working-tree";
 
+/// What row 0 of the commit list knows about the working tree.
 #[derive(Default)]
 pub struct WorkingTreeState {
     /// Empty = clean working tree, no row.
@@ -19,6 +20,7 @@ pub struct WorkingTreeState {
     /// Patch line where the unstaged / untracked part starts (set when the
     /// patch is loaded).
     pub unstaged_from: usize,
+    /// Patch line where the untracked part starts.
     pub untracked_from: usize,
     /// First line shown in the bottom Details pane.
     pub details_scroll: usize,
@@ -63,6 +65,8 @@ impl WorkingTreeState {
     }
 }
 
+// ── App impl: the row in the list ────────────────
+
 impl App {
     /// New status: add, drop or keep the row, and keep the selection on the
     /// commit it was on (the row sits above every commit).
@@ -71,14 +75,18 @@ impl App {
         let had_row = self.working_tree_row_shown();
         self.working_tree.files = files;
         self.working_tree.details_scroll = 0;
+        // The cached patch was built from the old file list.
         self.commit_diff_cache.remove(WORKING_TREE_KEY);
         self.commit_diff_file_cache.remove(WORKING_TREE_KEY);
         let selected = self.list_state.selected();
         let offset = self.list_state.offset();
+        // The row appears or goes: every commit moves one row, and so do the
+        // cursor and the scroll offset, so the screen does not jump.
         match (had_row, self.working_tree_row_wanted()) {
             (false, true) => {
                 self.visible.insert(0, VisibleRow::WorkingTree);
                 self.list_state.select(selected.map(|row| row + 1));
+                // At the very top the new row scrolls into view instead.
                 if offset > 0 {
                     *self.list_state.offset_mut() = offset + 1;
                 }
@@ -130,10 +138,12 @@ impl App {
         }
     }
 
+    /// Is the row in the list right now? It is always the first row.
     pub(crate) fn working_tree_row_shown(&self) -> bool {
         matches!(self.visible.first(), Some(VisibleRow::WorkingTree))
     }
 
+    /// Is the cursor on the row?
     pub(crate) fn working_tree_selected(&self) -> bool {
         matches!(
             self.list_state.selected().and_then(|i| self.visible.get(i)),
@@ -156,6 +166,11 @@ impl App {
         }
     }
 
+    // ── App impl: the diff of the row ────────────────
+
+    /// Build the patch of the uncommitted changes (staged, then unstaged,
+    /// then untracked) for the diff pane, unless it is cached. A git error
+    /// becomes the one line shown in the pane.
     pub(crate) fn load_working_tree_diff(&mut self) {
         if self.commit_diff_cache.contains_key(WORKING_TREE_KEY) {
             return;
@@ -172,5 +187,250 @@ impl App {
             .insert(WORKING_TREE_KEY.into(), parse_diff_files(&lines));
         self.commit_diff_cache
             .insert(WORKING_TREE_KEY.into(), lines);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WORKING_TREE_KEY, WorkingTreeState};
+    use crate::app::features::commit_list::testing::{app_with, dirty_files, linear, merge_chain};
+    use crate::app::models::VisibleRow;
+    use crate::git::{FileStatus, StageState};
+
+    fn file(path: &str, stage_state: StageState) -> FileStatus {
+        FileStatus {
+            path: path.into(),
+            stage_state,
+            status_char: 'M',
+        }
+    }
+
+    /// The title of the row counts the files of each kind and leaves out
+    /// the kinds there are none of.
+    #[test]
+    fn title_counts_the_files_of_each_kind() {
+        let mut state = WorkingTreeState::default();
+        assert_eq!(state.counts(), (0, 0, 0));
+        state.files = vec![
+            file("a", StageState::Staged),
+            file("b", StageState::Staged),
+            file("c", StageState::Untracked),
+        ];
+        assert_eq!(state.counts(), (2, 0, 1));
+        assert_eq!(state.title(), "Uncommitted changes: 2 staged, 1 untracked");
+        state.files = vec![file("a", StageState::Unstaged)];
+        assert_eq!(state.title(), "Uncommitted changes: 1 unstaged");
+        state.files = dirty_files();
+        assert_eq!(
+            state.title(),
+            "Uncommitted changes: 1 staged, 1 unstaged, 1 untracked"
+        );
+    }
+
+    /// The patch of row 0 is three patches in a row: staged, then not
+    /// staged, then untracked files.
+    #[test]
+    fn patch_line_belongs_to_the_section_it_is_in() {
+        let state = WorkingTreeState {
+            unstaged_from: 10,
+            untracked_from: 25,
+            ..Default::default()
+        };
+        assert_eq!(state.section_of(0), "staged");
+        assert_eq!(state.section_of(9), "staged");
+        assert_eq!(state.section_of(10), "unstaged");
+        assert_eq!(state.section_of(24), "unstaged");
+        assert_eq!(state.section_of(25), "untracked");
+        assert_eq!(state.section_of(1000), "untracked");
+    }
+
+    /// Row 0 is "0": the commits keep the numbers they have without it.
+    #[test]
+    fn commits_keep_their_numbers_under_the_uncommitted_changes_row() {
+        let mut app = app_with(linear(3), "wt-numbers");
+        assert_eq!((app.row_number(0), app.row_number(2)), (1, 3));
+        app.set_working_tree(dirty_files());
+        assert!(app.working_tree_row_shown());
+        assert_eq!((app.row_number(0), app.row_number(1), app.row_number(3)), (0, 1, 3));
+    }
+
+    /// The diff pane shows the patch of what is selected: of the commit, or
+    /// of the uncommitted changes; nothing for a row that is neither.
+    #[test]
+    fn diff_key_follows_the_selected_row() {
+        let mut app = app_with(merge_chain(), "wt-diff-key");
+        app.set_working_tree(dirty_files());
+        app.collapsed_merges.insert("hash1".into());
+        app.rebuild_visible();
+        app.list_state.select(Some(0));
+        assert!(app.working_tree_selected());
+        assert_eq!(app.selected_diff_key(), Some(WORKING_TREE_KEY));
+        app.list_state.select(Some(1));
+        assert!(!app.working_tree_selected());
+        assert_eq!(app.selected_diff_key(), Some("hash0"));
+        app.list_state.select(Some(3));
+        assert!(matches!(app.visible[3], VisibleRow::CollapsedBranch { .. }));
+        assert_eq!(app.selected_diff_key(), None);
+    }
+
+    /// Changes appear while the list is scrolled: the same commits stay on
+    /// the screen, the same one selected.
+    #[test]
+    fn row_appearing_keeps_a_scrolled_list_where_it_is() {
+        let mut app = app_with(linear(50), "wt-scrolled");
+        app.list_state.select(Some(30));
+        *app.list_state.offset_mut() = 20;
+        app.set_working_tree(dirty_files());
+        assert_eq!(app.selected_commit_index(), Some(30));
+        assert_eq!(app.list_state.offset(), 21, "one row more above");
+        app.set_working_tree(Vec::new());
+        assert_eq!(app.selected_commit_index(), Some(30));
+        assert_eq!(app.list_state.offset(), 20);
+        // At the top the row comes into view: the list is not pushed down.
+        *app.list_state.offset_mut() = 0;
+        app.set_working_tree(dirty_files());
+        assert_eq!(app.list_state.offset(), 0);
+    }
+
+    /// The row goes while it is selected (everything was committed): the
+    /// cursor is on the newest commit, and its details are asked for.
+    #[test]
+    fn row_going_while_selected_leaves_the_cursor_on_the_first_commit() {
+        let mut app = app_with(linear(3), "wt-row-goes");
+        app.set_working_tree(dirty_files());
+        app.list_state.select(Some(0));
+        app.selected_stats_due_at = None;
+        app.set_working_tree(Vec::new());
+        assert!(!app.working_tree_row_shown());
+        assert_eq!(app.selected_commit_index(), Some(0));
+        assert!(app.selected_stats_due_at.is_some());
+    }
+
+    /// A new reading drops the patch that was built from the old one and
+    /// starts the Details pane at its top.
+    #[test]
+    fn new_status_drops_the_old_patch() {
+        let mut app = app_with(linear(3), "wt-new-status");
+        app.set_working_tree(dirty_files());
+        app.commit_diff_cache
+            .insert(WORKING_TREE_KEY.into(), vec!["old patch".into()]);
+        app.commit_diff_file_cache
+            .insert(WORKING_TREE_KEY.into(), Vec::new());
+        app.working_tree.details_scroll = 2;
+        let mut files = dirty_files();
+        files.push(file("d.rs", StageState::Unstaged));
+        app.set_working_tree(files);
+        assert!(!app.commit_diff_cache.contains_key(WORKING_TREE_KEY));
+        assert!(!app.commit_diff_file_cache.contains_key(WORKING_TREE_KEY));
+        assert_eq!(app.working_tree.details_scroll, 0);
+        assert_eq!(app.working_tree.files.len(), 4);
+        assert_eq!(app.visible.len(), 4, "still one row for them");
+    }
+
+    /// A list filtered to the search matches is a list of matches: the
+    /// uncommitted changes are not one. Filter off: the row is back.
+    #[test]
+    fn row_is_left_out_of_a_filtered_list() {
+        let mut app = app_with(linear(5), "wt-filtered");
+        app.set_working_tree(dirty_files());
+        app.search.matches = vec![1, 3];
+        app.toggle_search_filter();
+        assert!(app.search.filter_active);
+        assert!(!app.working_tree_row_shown());
+        assert_eq!(app.visible.len(), 2);
+        assert_eq!(app.row_number(0), 1);
+        app.toggle_search_filter();
+        assert!(app.working_tree_row_shown());
+        assert_eq!(app.visible.len(), 6);
+    }
+
+    /// The Details pane of row 0 scrolls until its last file is on its
+    /// last row, and not at all when everything fits.
+    #[test]
+    fn details_scroll_stops_at_the_last_file() {
+        use crate::app::features::commit_list::testing::set_screen;
+        let mut app = app_with(linear(3), "wt-details-scroll");
+        set_screen(100, 30);
+        app.set_working_tree(dirty_files());
+        app.scroll_working_tree_details(5);
+        assert_eq!(app.working_tree.details_scroll, 0, "4 lines in 6 rows");
+        let many = (0..20)
+            .map(|i| file(&format!("f{i}"), StageState::Unstaged))
+            .collect();
+        app.set_working_tree(many);
+        app.scroll_working_tree_details(4);
+        assert_eq!(app.working_tree.details_scroll, 4);
+        app.scroll_working_tree_details(isize::MAX);
+        assert_eq!(app.working_tree.details_scroll, 21 - 6);
+        app.scroll_working_tree_details(isize::MIN);
+        assert_eq!(app.working_tree.details_scroll, 0);
+    }
+
+    /// The patch of row 0 from a repository: a staged, a changed and an
+    /// untracked file, each in its section, each a file of the Files column.
+    #[test]
+    fn patch_of_the_uncommitted_changes_has_three_sections() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("wt-patch");
+        std::fs::write(dir.join("a.txt"), "root\nstaged line\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("b.txt"), "main two\nunstaged line\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "untracked line\n").unwrap();
+
+        let mut app = crate::app::App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = crate::git::load_commits(&dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        app.set_working_tree(crate::git::load_status(&dir).unwrap());
+        assert_eq!(app.working_tree.counts(), (1, 1, 1));
+        app.list_state.select(Some(0));
+        app.toggle_commit_diff();
+
+        let lines = app.commit_diff_cache[WORKING_TREE_KEY].clone();
+        let at = |needle: &str| {
+            lines
+                .iter()
+                .position(|line| line == needle)
+                .unwrap_or_else(|| panic!("{needle:?} not in the patch: {lines:#?}"))
+        };
+        let (staged, unstaged, untracked) = (
+            at("+staged line"),
+            at("+unstaged line"),
+            at("+untracked line"),
+        );
+        assert!(staged < unstaged && unstaged < untracked);
+        assert_eq!(app.working_tree.section_of(staged), "staged");
+        assert_eq!(app.working_tree.section_of(unstaged), "unstaged");
+        assert_eq!(app.working_tree.section_of(untracked), "untracked");
+
+        let files = app.commit_diff_file_cache[WORKING_TREE_KEY].clone();
+        let listed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.as_str(),
+                    app.working_tree.section_of(file.diff_line),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("a.txt", "staged"),
+                ("b.txt", "unstaged"),
+                ("new.txt", "untracked")
+            ]
+        );
+        assert_eq!(app.files_rows(), 4, "All files and the three");
+
+        // One file picked: only its lines, without the heading of the
+        // section that follows.
+        app.select_files_row(1);
+        let shown = app.shown_diff_lines().unwrap();
+        assert!(shown.iter().any(|line| line == "+staged line"));
+        assert!(!shown.iter().any(|line| line == "+unstaged line"));
+        assert!(!shown.last().unwrap().starts_with('\u{2500}'));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

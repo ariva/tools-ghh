@@ -93,6 +93,7 @@ force-push afterwards. Each asks before doing anything.
 | 3.8 | Why can't I move this commit? | only commits above the newest merge can move, and the working tree must be clean | |
 | 3.9 | I rewrote something by mistake. How do I get it back? | `git reflog` in a shell shows the branch before the change; `git reset --hard <that hash>` returns to it | |
 | 3.10 | How do I take my last commits apart again but keep their changes? | in the commit list, `.` on the commit to go back to, "Reset branch to here, keep changes staged…" (a soft reset: `git reset --soft <commit>`). The commits above leave the branch, their changes are staged. Uncommitted changes of your own can be stashed first; it asks as DANGER and `U` undoes it | [README](../README.md) |
+| 3.11 | I squashed, edited or moved a commit and want the old history back. | `U` right after it (it asks first), or `u` / `0` and `Enter` on its line later: the branch goes back to the commit it was at. Works while the branch is still where the rewrite left it; uncommitted changes are kept. A dropped stash comes back the same way | [undo](BRANCHES-AND-TAGS.md#undo) |
 
 ## 4. Staging and stashes
 

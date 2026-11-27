@@ -1,3 +1,6 @@
+//! Confirm popup: a Yes / No question before something is done, with
+//! DANGER written above it when the answer can lose work.
+
 use crate::app::ConfirmAction;
 use ratatui::{
     Frame,
@@ -7,6 +10,11 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
+/// Draws the question of `action` with its two buttons. `yes_selected`
+/// says which button is filled — the one Enter takes. The rectangle comes
+/// from `confirm_popup_rect_in`, the same one the mouse is tested against,
+/// so the rows here (blank, DANGER, question, blank, buttons) must stay in
+/// step with `App::confirm_popup_button_rects`.
 pub fn render_confirm_popup(
     frame: &mut Frame,
     action: &ConfirmAction,
@@ -51,6 +59,7 @@ pub fn render_confirm_popup(
     }
     lines.push(Line::raw(""));
 
+    // ── Buttons: the selected one filled, the other in its colour ──
     let yes_style = if yes_selected {
         Style::default()
             .fg(Color::Black)
@@ -365,5 +374,68 @@ mod tests {
                 find("DANGER");
             }
         }
+    }
+
+    /// A question that can lose work says DANGER above it and comes with
+    /// No filled in; a plain one does not, and comes with Yes. The filled
+    /// button is the one Enter takes.
+    #[test]
+    fn danger_is_written_out_and_the_preselected_answer_is_the_filled_button() {
+        use crate::app::features::ref_actions::RefOp;
+        use ratatui::style::Color;
+        let entry = crate::git::StashEntry {
+            name: "stash@{0}".into(),
+            hash: "7c1d2aa0".repeat(5),
+            date: "2026-11-20 14:02".into(),
+            author: "Ann".into(),
+            base: "9f8e7d6".into(),
+            message: "On main: fix auth".into(),
+        };
+        let ref_op = |danger| ConfirmAction::RefOp {
+            op: RefOp::Forget { id: "1".into() },
+            lines: vec!["Delete branch topic?".into()],
+            danger,
+        };
+        let area = Rect::new(0, 0, 90, 24);
+        // (the text drawn, background of Yes, background of No)
+        let draw = |action: &ConfirmAction, yes: bool| -> (String, Color, Color) {
+            let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+            terminal
+                .draw(|frame| render_confirm_popup(frame, action, yes, area, &Default::default()))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let rows: Vec<String> = (0..24)
+                .map(|y| (0..90).map(|x| buffer[(x, y)].symbol().to_string()).collect())
+                .collect();
+            let y = rows.iter().position(|row| row.contains("  Yes  ")).expect("the buttons");
+            let background = |label: &str| {
+                let row = &rows[y];
+                let x = row[..row.find(label).unwrap()].chars().count();
+                buffer[(x as u16, y as u16)].bg
+            };
+            (rows.join("\n"), background("Yes"), background("No "))
+        };
+
+        for dangerous in [ConfirmAction::StashDrop { entry: entry.clone() }, ref_op(true)] {
+            assert!(dangerous.is_dangerous());
+            let (text, yes, no) = draw(&dangerous, false);
+            assert!(text.contains("DANGER"), "{text}");
+            assert_eq!((yes, no), (Color::Reset, Color::Red), "No is filled");
+            // Moved to Yes with the arrow: the popup shows that too.
+            let (_, yes, no) = draw(&dangerous, true);
+            assert_eq!((yes, no), (Color::Green, Color::Reset));
+        }
+        let (text, ..) = draw(&ConfirmAction::StashDrop { entry: entry.clone() }, false);
+        assert!(text.contains("Drop stash@{0}?") && text.contains("On main: fix auth"), "{text}");
+        assert!(text.contains("U puts the stash back"), "{text}");
+
+        for plain in [ConfirmAction::StashPop { entry: entry.clone() }, ref_op(false)] {
+            assert!(!plain.is_dangerous());
+            let (text, yes, no) = draw(&plain, true);
+            assert!(!text.contains("DANGER"), "{text}");
+            assert_eq!((yes, no), (Color::Green, Color::Reset), "Yes is filled");
+        }
+        let (text, ..) = draw(&ConfirmAction::StashPop { entry }, true);
+        assert!(text.contains("Pop stash@{0}?") && text.contains("kept if it conflicts"), "{text}");
     }
 }

@@ -1,3 +1,7 @@
+//! Commit list screen (view 1): the list with its graph, the Info / Files /
+//! Diff panes beside it when the diff is shown, and the mode titles of
+//! squash and move.
+
 use super::details::{render_details, render_status};
 use super::diff::{render_diff_window, scroll_label};
 use crate::app::{App, CommitListFocus, CommitListView, SquashState, VisibleRow};
@@ -14,6 +18,12 @@ use ratatui::{
 /// Spans for one commit row — the hot path of the list, extracted pure-ish
 /// (reads App, writes nothing) so colors/highlights are testable without a
 /// TestBackend.
+///
+/// `row_idx` is the row in `app.visible`, `idx` the commit in `app.commits`.
+/// `prefix_override` and `depth` come from the row (`VisibleRow::Commit`).
+/// `message_width` is the room for ref labels and subject together.
+/// `file_statuses` holds the A/M/D/R letter of the rows a file search
+/// matched; `file_letters_active` reserves that column on every row.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_row_spans(
     app: &App,
@@ -175,6 +185,8 @@ pub(crate) fn commit_row_spans(
         ));
     }
 
+    // Branch and tag labels sit in front of the subject and take their
+    // width from it.
     let mut label_width = 0usize;
     if let Some(labels) = app.ref_labels.get(&row_commit.hash) {
         for label in labels {
@@ -186,6 +198,8 @@ pub(crate) fn commit_row_spans(
     }
     let avail = message_width.saturating_sub(label_width);
     if let Some(t) = terms {
+        // Cut the subject around the hit, so the match is never the part
+        // that is truncated away; then mark it in what is left.
         let full_ranges = crate::app::features::search::match_ranges(&c.message, &t.for_message());
         let message_text =
             crate::ui::helpers::truncate_keeping_match(&c.message, avail, &full_ranges);
@@ -201,6 +215,7 @@ pub(crate) fn commit_row_spans(
         spans.push(Span::raw(truncate(&c.message, avail)));
     }
 
+    // Squash mode says it again in words after the subject.
     if let Some(sq) = squash_ref {
         if idx == sq.base_idx {
             spans.push(Span::styled(
@@ -219,6 +234,7 @@ pub(crate) fn commit_row_spans(
         }
     }
 
+    // Move mode: the row the moved commit is at right now.
     if app
         .move_state
         .as_ref()
@@ -236,8 +252,11 @@ pub(crate) fn commit_row_spans(
 }
 
 /// Left panel: the commit list — viewport, rows (commit_row_spans),
-/// breadcrumb title, focus border.
+/// breadcrumb title, focus border. Stores the first row shown in
+/// `app.list_state`, where mouse hit-testing reads it.
 fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
+    // The number column is never narrower than this, so the list does not
+    // jump when the count of a history that is still loading comes in.
     const UNCOUNTED_INDEX_WIDTH: usize = 7;
     let row_count_width = app
         .history_total_count
@@ -252,6 +271,7 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         app.visible.len(),
         viewport_height,
     );
+    // Graph prefixes are computed on demand, before the rows are read.
     app.ensure_graph_prefixes_for_visible_range(start, end);
     *app.list_state.offset_mut() = start;
     let graph_width = graph_render_width(app, start, end);
@@ -397,6 +417,8 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         )
         .highlight_symbol("> ");
 
+    // Only the rows of the viewport were built, so the widget gets a state
+    // of its own: offset 0 and the selection counted from the first row shown.
     let mut render_state = ratatui::widgets::ListState::default().with_selected(selected_local);
     *render_state.offset_mut() = 0;
     frame.render_stateful_widget(list, rect, &mut render_state);
@@ -445,6 +467,7 @@ fn render_diff_panels(
             .as_ref()
             .and_then(|key| app.commit_diff_file_cache.get(key))
             .unwrap_or(&no_files);
+        // Search terms, only when the selected commit is one of the matches.
         let info_terms = app
             .selected_commit_index()
             .filter(|idx| app.search.matches.binary_search(idx).is_ok())
@@ -479,6 +502,7 @@ fn render_diff_panels(
             }
             app.commit_diff_scroll = app.commit_diff_scroll.min(last);
         }
+        // ── Info pane ────────────────────────────────────────────────────
         let info_meta = scroll_label(
             app.commit_diff_info_scroll,
             info_lines.len(),
@@ -506,6 +530,7 @@ fn render_diff_panels(
         frame.render_widget(Clear, diff_sections[0]);
         frame.render_widget(info_para, diff_sections[0]);
 
+        // ── Patch pane ───────────────────────────────────────────────────
         let diff_title = match (selected.as_ref(), on_working_tree) {
             (Some(commit), _) => format!(" Diff: {} ", commit.short_hash()),
             (None, true) => " Diff: uncommitted changes ".to_string(),
@@ -538,6 +563,7 @@ fn render_diff_panels(
         frame.render_widget(Clear, diff_sections[1]);
         frame.render_widget(diff_para, diff_sections[1]);
         super::diff::overlay_pictures(frame, diff_lines, app.commit_diff_scroll, diff_sections[1]);
+        // ── Files column ─────────────────────────────────────────────────
         if let Some(files_rect) = files_rect {
             // Room for the path: borders, cursor column, then the row's
             // own status and counts.
@@ -628,6 +654,8 @@ fn render_diff_panels(
     }
 }
 
+/// The whole commit list screen: title row (or the mode title of move /
+/// squash), the list, the diff panes when shown, Details and the status row.
 pub fn render_normal(frame: &mut Frame, app: &mut App, area: Rect, squash_active: bool) {
     // Geometry comes from app::layout so mouse hit-testing always agrees.
     let chunks = crate::app::layout::main_chunks(area, app.splits.details_height);
@@ -661,6 +689,7 @@ pub fn render_normal(frame: &mut Frame, app: &mut App, area: Rect, squash_active
         .cloned();
     render_diff_panels(frame, app, area, selected.as_ref(), stats.as_ref());
 
+    // Row 0 is not a commit: its Details pane lists the changed files.
     if app.working_tree_selected() {
         crate::ui::screens::details::render_working_tree_details(
             frame,
@@ -671,6 +700,8 @@ pub fn render_normal(frame: &mut Frame, app: &mut App, area: Rect, squash_active
         render_status(frame, app, chunks[3]);
         return;
     }
+    // "Merged:" line of the Details pane: the mainline merge that brought
+    // the selected commit in, if any.
     let merged_via = app
         .selected_commit_index()
         .and_then(|idx| app.merge_point_of(idx))
@@ -725,6 +756,9 @@ fn working_tree_info_lines(
     ]
 }
 
+/// Info pane of a commit: hash, author, date, the counts and the whole
+/// message, with the parts a search hit marked. Without `stats` the counts
+/// are zeros; an author e-mail not read yet says "loading...".
 fn render_commit_info_lines(
     commit: Option<&crate::git::CommitInfo>,
     stats: Option<&crate::git::CommitStats>,
@@ -759,6 +793,7 @@ fn render_commit_info_lines(
     } else {
         commit.author_email.as_str()
     };
+    // The subject stands in until the whole message is read.
     let full_message = commit.full_message.as_deref().unwrap_or(&commit.message);
     let message_lines: Vec<&str> = if full_message.is_empty() {
         vec!["(empty message)"]
@@ -831,6 +866,7 @@ fn render_commit_info_lines(
     lines
 }
 
+/// Title row of squash mode: the marks and its keys, instead of the views.
 pub fn render_squash_title(frame: &mut Frame, area: Rect) {
     render_mode_title(
         frame,
@@ -839,6 +875,7 @@ pub fn render_squash_title(frame: &mut Frame, area: Rect) {
     );
 }
 
+/// Title row of a mode (squash, move): one centred line in magenta.
 fn render_mode_title(frame: &mut Frame, area: Rect, text: &'static str) {
     let title = Paragraph::new(text)
         .style(
@@ -878,6 +915,7 @@ fn file_status_color(status: char) -> Color {
     }
 }
 
+/// Colour of a graph lane; lanes share eight colours, in turn.
 pub fn lane_color(lane: u8) -> Color {
     match lane % 8 {
         0 => Color::White,
@@ -891,6 +929,8 @@ pub fn lane_color(lane: u8) -> Color {
     }
 }
 
+/// Columns left for ref labels and subject once the fixed columns of a row
+/// are taken off; never less than 12.
 fn commit_message_width(list_width: u16, row_count_width: usize, graph_width: usize) -> usize {
     let reserved = 2usize  // list highlight symbol
         + 2  // list borders
@@ -915,6 +955,8 @@ fn row_depth(row: &VisibleRow) -> usize {
     }
 }
 
+/// Width of the widest graph (prefix plus indent) among rows `start..end`,
+/// so the columns after it line up. 0 in the simple view.
 fn graph_render_width(app: &App, start: usize, end: usize) -> usize {
     if app.commit_list_view == CommitListView::Simple {
         return 0;
@@ -943,6 +985,8 @@ fn graph_render_width(app: &App, start: usize, end: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// Lanes in a graph prefix: a prefix is one glyph per lane with a blank
+/// between two.
 fn lane_count(prefix: &str) -> usize {
     prefix.chars().count().div_ceil(2)
 }
@@ -973,6 +1017,10 @@ fn graph_node_span(prefix: &str) -> Option<usize> {
         .find_map(|lane| matches!(chars.get(lane * 2), Some('*' | 'M')).then_some(lane * 2))
 }
 
+/// Spans of a graph prefix: one per lane in the lane's colour, a blank
+/// between two. Nodes and merge joins are bold; the node of HEAD is yellow.
+/// `prefix_lanes` gives the colour index per character of `prefix`; 255 (or
+/// a missing entry) means no colour.
 fn build_graph_spans(
     prefix: &str,
     prefix_lanes: &[u8],
@@ -1013,6 +1061,10 @@ fn build_graph_spans(
     spans
 }
 
+/// Which rows of the list to draw: `(start, end, selected)` with `selected`
+/// counted from `start`. The viewport stays where it was (`current_offset`)
+/// and moves only as far as needed to keep the selection in it. An empty
+/// list gives `(0, 0, None)`; a selection past the end means the last row.
 fn commit_viewport(
     selected: Option<usize>,
     current_offset: usize,
@@ -1036,6 +1088,8 @@ fn commit_viewport(
     let end = (start + height).min(total_items);
     (start, end, Some(selected.saturating_sub(start)))
 }
+
+// ── Tests: graph glyphs ──────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1062,5 +1116,821 @@ mod tests {
         for unchanged in ['│', '─', '↑', '↓', ' '] {
             assert_eq!(graph_glyph(unchanged, false, false), unchanged);
         }
+    }
+}
+
+// ── Tests: pure helpers ──────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn viewport_keeps_its_place_while_the_selection_is_in_it() {
+        // 100 rows, 10 shown from row 20: any selection in 20..30 stays put.
+        assert_eq!(commit_viewport(Some(20), 20, 100, 10), (20, 30, Some(0)));
+        assert_eq!(commit_viewport(Some(29), 20, 100, 10), (20, 30, Some(9)));
+    }
+
+    #[test]
+    fn viewport_follows_a_selection_that_leaves_it() {
+        // Above: the selection becomes the first row shown.
+        assert_eq!(commit_viewport(Some(19), 20, 100, 10), (19, 29, Some(0)));
+        assert_eq!(commit_viewport(Some(0), 20, 100, 10), (0, 10, Some(0)));
+        // Below: it becomes the last row shown.
+        assert_eq!(commit_viewport(Some(30), 20, 100, 10), (21, 31, Some(9)));
+        assert_eq!(commit_viewport(Some(99), 20, 100, 10), (90, 100, Some(9)));
+    }
+
+    /// No rows, no selection, a list shorter than the pane, an offset and a
+    /// selection left over from a longer list, a pane of no height.
+    #[test]
+    fn viewport_copes_with_short_lists_and_stale_positions() {
+        assert_eq!(commit_viewport(Some(3), 0, 0, 10), (0, 0, None), "no rows");
+        assert_eq!(commit_viewport(None, 0, 5, 10), (0, 5, Some(0)), "nothing selected");
+        assert_eq!(commit_viewport(Some(2), 0, 5, 10), (0, 5, Some(2)), "all rows fit");
+        // The list got shorter under an old offset and an old selection.
+        assert_eq!(commit_viewport(Some(50), 40, 5, 10), (4, 5, Some(0)));
+        // A pane without a row inside still shows the selected row.
+        assert_eq!(commit_viewport(Some(7), 0, 20, 0), (7, 8, Some(0)));
+    }
+
+    /// The subject gets what the fixed columns leave, and twelve columns
+    /// at least.
+    #[test]
+    fn subject_width_is_what_the_other_columns_leave() {
+        // 2 cursor + 2 borders + 7 number + 1 + 0 graph + 1 + 8 hash + 17 date + 17 author.
+        assert_eq!(commit_message_width(100, 7, 0), 45);
+        assert_eq!(commit_message_width(100, 7, 4), 41, "a wider graph takes from it");
+        assert_eq!(commit_message_width(100, 9, 0), 43, "so do longer row numbers");
+        assert_eq!(commit_message_width(40, 7, 0), 12);
+        assert_eq!(commit_message_width(0, 7, 0), 12);
+    }
+
+    /// Two characters a lane: the lane's glyph and a blank.
+    #[test]
+    fn graph_prefix_has_two_columns_a_lane() {
+        assert_eq!(lane_count(""), 0);
+        assert_eq!(lane_count("*"), 1);
+        assert_eq!(lane_count("│ *"), 2);
+        assert_eq!(lane_count("│ │ M ┐"), 4);
+    }
+
+    /// The commit's own node is found in its lane, wherever that is.
+    #[test]
+    fn node_of_the_commit_is_found_in_the_graph_prefix() {
+        assert_eq!(graph_node_span("*"), Some(0));
+        assert_eq!(graph_node_span("│ *"), Some(2));
+        assert_eq!(graph_node_span("│ │ M ┐"), Some(4));
+        assert_eq!(graph_node_span("│ │"), None, "a row with lanes only");
+        assert_eq!(graph_node_span(""), None);
+    }
+
+    /// Glyphs are mapped for display; nodes and joins are bold, plain lanes
+    /// and the gaps between lanes are not.
+    #[test]
+    fn graph_spans_draw_each_lane_in_its_colour() {
+        let spans = build_graph_spans("│ * ┐", &[1, 255, 2, 255, 3], false, false);
+        let text: Vec<&str> = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, ["│", " ", "●", " ", "╮"]);
+        assert_eq!(spans[0].style.fg, Some(lane_color(1)));
+        assert!(!spans[0].style.add_modifier.contains(Modifier::BOLD), "a plain lane");
+        assert_eq!(spans[2].style.fg, Some(lane_color(2)));
+        assert!(spans[2].style.add_modifier.contains(Modifier::BOLD), "the node");
+        assert!(spans[4].style.add_modifier.contains(Modifier::BOLD), "a join");
+        assert_eq!(spans[1].style, Style::default(), "the gap between two lanes");
+        assert!(build_graph_spans("", &[], false, false).is_empty());
+    }
+
+    /// The commit HEAD is on: a hollow node, yellow, whatever its lane.
+    #[test]
+    fn head_node_is_hollow_and_yellow() {
+        let spans = build_graph_spans("│ *", &[1, 255, 2], false, true);
+        assert_eq!(spans[2].content, "○");
+        assert_eq!(spans[2].style.fg, Some(Color::Yellow));
+        assert_eq!(spans[0].content, "│");
+        assert_eq!(spans[0].style.fg, Some(lane_color(1)), "the other lanes as ever");
+        // A collapsed merge keeps its marker also at HEAD.
+        let spans = build_graph_spans("M", &[0], true, true);
+        assert_eq!(spans[0].content, "►");
+        assert_eq!(spans[0].style.fg, Some(Color::Yellow));
+    }
+
+    /// A lane without a colour index (255) is drawn plain.
+    #[test]
+    fn lane_without_a_colour_is_plain() {
+        let spans = build_graph_spans("*", &[], false, false);
+        assert_eq!(spans[0].content, "●");
+        assert_eq!(spans[0].style, Style::default());
+    }
+
+    #[test]
+    fn lane_colours_repeat_after_eight() {
+        let colours: Vec<Color> = (0..8).map(lane_color).collect();
+        let unique: std::collections::HashSet<String> =
+            colours.iter().map(|colour| format!("{colour:?}")).collect();
+        assert_eq!(unique.len(), 8, "eight lanes, eight colours");
+        for lane in 0..8u8 {
+            assert_eq!(lane_color(lane + 8), lane_color(lane));
+            assert_eq!(lane_color(lane + 16), lane_color(lane));
+        }
+    }
+
+    /// Branch green, remote branch orange, tag yellow; the checked-out
+    /// branch bold.
+    #[test]
+    fn ref_labels_are_coloured_by_kind() {
+        let label = |kind, is_head| {
+            ref_label_span(&git::RefLabel {
+                name: "name".into(),
+                kind,
+                is_head,
+            })
+        };
+        let branch = label(git::RefKind::Branch, false);
+        assert_eq!(branch.content, "[name]");
+        assert_eq!(branch.style.bg, Some(Color::LightGreen));
+        assert_eq!(branch.style.fg, Some(Color::Black));
+        assert!(!branch.style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            label(git::RefKind::RemoteBranch, false).style.bg,
+            Some(Color::Indexed(172))
+        );
+        assert_eq!(
+            label(git::RefKind::Tag, false).style.bg,
+            Some(Color::LightYellow)
+        );
+        let head = label(git::RefKind::Branch, true);
+        assert_eq!(head.style.bg, Some(Color::LightGreen));
+        assert!(head.style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn file_status_letters_have_their_colours() {
+        assert_eq!(file_status_color('A'), Color::Green);
+        assert_eq!(file_status_color('D'), Color::Red);
+        assert_eq!(file_status_color('R'), Color::Magenta);
+        assert_eq!(file_status_color('M'), Color::Yellow);
+        assert_eq!(file_status_color('?'), Color::Yellow, "anything else");
+    }
+
+    #[test]
+    fn only_commit_rows_have_a_depth() {
+        let commit = |depth| VisibleRow::Commit {
+            idx: 0,
+            prefix_override: None,
+            depth,
+        };
+        assert_eq!(row_depth(&commit(0)), 0);
+        assert_eq!(row_depth(&commit(3)), 3);
+        assert_eq!(
+            row_depth(&VisibleRow::DrillHeader {
+                idx: 0,
+                prefix_override: None
+            }),
+            0
+        );
+        assert_eq!(row_depth(&VisibleRow::WorkingTree), 0);
+        assert_eq!(
+            row_depth(&VisibleRow::CollapsedBranch {
+                count: 2,
+                merge_hash: String::new()
+            }),
+            0
+        );
+    }
+
+    /// Info pane of a commit: one fact a line, then the whole message.
+    #[test]
+    fn info_lines_list_the_facts_and_the_whole_message() {
+        use crate::app::features::commit_list::testing::commit;
+        let text = |lines: Vec<Line<'static>>| -> Vec<String> {
+            lines
+                .iter()
+                .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+                .collect()
+        };
+        let mut c = commit(3, vec![]);
+        let stats = git::CommitStats {
+            files_added: 1,
+            files_modified: 2,
+            files_deleted: 3,
+            lines_inserted: 40,
+            lines_deleted: 5,
+        };
+        assert_eq!(
+            text(render_commit_info_lines(Some(&c), Some(&stats), None)),
+            [
+                "Hash: hash3",
+                "Author: Author 3 <a3@example.com>",
+                "Date: 2023-11-14 19:13",
+                "Changes: +40 -5 (6 files)",
+                "Files: +1 ~2 -3",
+                "",
+                "Message:",
+                "subject-3",
+                "",
+                "body of 3",
+            ]
+        );
+        // Not read yet: zeros, the e-mail says so, the subject stands in
+        // for the message.
+        c.author_email.clear();
+        c.full_message = None;
+        let lines = text(render_commit_info_lines(Some(&c), None, None));
+        assert_eq!(lines[1], "Author: Author 3 <loading...>");
+        assert_eq!(lines[3], "Changes: +0 -0 (0 files)");
+        assert_eq!(lines[7..], ["subject-3"]);
+        c.message.clear();
+        let lines = text(render_commit_info_lines(Some(&c), None, None));
+        assert_eq!(lines[7..], ["(empty message)"]);
+        assert_eq!(
+            text(render_commit_info_lines(None, None, None)),
+            ["No commit selected"]
+        );
+    }
+
+    /// Info pane of row 0: file counts by state, lines summed over the files.
+    #[test]
+    fn info_lines_of_the_uncommitted_changes_sum_the_files() {
+        use crate::app::features::commit_list::testing::dirty_files;
+        let working_tree = crate::app::features::working_tree::WorkingTreeState {
+            files: dirty_files(),
+            ..Default::default()
+        };
+        let file = |additions, deletions| crate::app::CommitDiffFile {
+            path: "f".into(),
+            diff_line: 0,
+            additions,
+            deletions,
+            status: 'M',
+        };
+        let lines: Vec<String> = working_tree_info_lines(&working_tree, &[file(3, 1), file(4, 0)])
+            .iter()
+            .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Uncommitted changes (not a commit yet)",
+                "Files: 1 staged, 1 unstaged, 1 untracked",
+                "Changes: +7 -1",
+            ]
+        );
+    }
+}
+
+// ── Tests: the drawn screen ──────────────────────────────────────────────────
+
+#[cfg(test)]
+mod screen_tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{
+        app_with, commit, dirty_files, draw, linear, merge_chain, press, rows_of, screen,
+    };
+    use crate::app::models::{CommitListFocus, CommitListView, parse_diff_files};
+    use crate::git::{RefKind, RefLabel};
+    use crossterm::event::KeyCode;
+    use ratatui::buffer::Buffer;
+    use ratatui::style::{Color, Modifier};
+
+    const MUTED: Color = crate::ui::helpers::MUTED;
+
+    /// The merge chain with commit 2 selected and labels on three commits.
+    fn labeled(name: &str) -> App {
+        let mut app = app_with(merge_chain(), name);
+        app.select_commit_idx(2);
+        let label = |name: &str, kind, is_head| RefLabel {
+            name: name.into(),
+            kind,
+            is_head,
+        };
+        app.ref_labels.insert(
+            "hash0".into(),
+            vec![
+                label("main", RefKind::Branch, true),
+                label("origin/main", RefKind::RemoteBranch, false),
+            ],
+        );
+        app.ref_labels
+            .insert("hash4".into(), vec![label("v1", RefKind::Tag, false)]);
+        app
+    }
+
+    /// The row that contains `needle`.
+    fn row_with<'a>(rows: &'a [String], needle: &str) -> &'a str {
+        rows.iter()
+            .find(|row| row.contains(needle))
+            .unwrap_or_else(|| panic!("{needle:?} is not drawn:\n{}", rows.join("\n")))
+    }
+
+    /// Where `needle` starts on the screen.
+    fn at(buffer: &Buffer, needle: &str) -> (u16, u16) {
+        rows_of(buffer)
+            .iter()
+            .enumerate()
+            .find_map(|(y, row)| {
+                row.find(needle)
+                    .map(|byte| (row[..byte].chars().count() as u16, y as u16))
+            })
+            .unwrap_or_else(|| panic!("{needle:?} is not drawn"))
+    }
+
+    /// The columns of a row in their order, and the cursor mark on the
+    /// selected row only.
+    #[test]
+    fn rows_show_number_graph_hash_date_author_labels_and_subject() {
+        let mut app = labeled("draw-rows");
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[1].starts_with("┌ Commits ─"), "{:?}", rows[1]);
+        assert!(
+            rows[2].contains(
+                "       1 ○ hash0 2023-11-14 22:13 Author 0         [main] [origin/main] subject-0"
+            ),
+            "{:?}",
+            rows[2]
+        );
+        assert!(rows[3].contains("2 ▼ ╮ hash1 2023-11-14 21:13 Author 1         subject-1"));
+        assert!(rows[4].contains("3 │ ● hash2"), "{:?}", rows[4]);
+        assert!(rows[6].contains("5 ● hash4") && rows[6].contains("[v1] subject-4"));
+        assert!(rows[7].contains("6 ● hash5"), "the root: {:?}", rows[7]);
+        // The cursor mark is on the selected row only.
+        assert!(rows[4].starts_with("│> "), "{:?}", rows[4]);
+        assert_eq!(rows.iter().filter(|row| row.starts_with("│> ")).count(), 1);
+    }
+
+    #[test]
+    fn row_parts_have_their_colours() {
+        let mut app = labeled("draw-colours");
+        let buffer = draw(&mut app, 110, 22);
+        let style = |needle: &str| {
+            let (x, y) = at(&buffer, needle);
+            buffer[(x, y)].style()
+        };
+        assert_eq!(style("hash0").fg, Some(Color::Yellow));
+        assert_eq!(style("2023-11-14 22:13").fg, Some(Color::Cyan));
+        assert_eq!(style("Author 0").fg, Some(Color::Green));
+        assert_eq!(style("[main]").bg, Some(Color::LightGreen));
+        assert!(style("[main]").add_modifier.contains(Modifier::BOLD), "checked out");
+        assert_eq!(style("[origin/main]").bg, Some(Color::Indexed(172)));
+        assert_eq!(style("[v1]").bg, Some(Color::LightYellow));
+        assert_eq!(style("○").fg, Some(Color::Yellow), "the node of HEAD");
+        let (x, y) = at(&buffer, "hash0");
+        // The row number, right-aligned in front of the graph.
+        let number = (0..x).rev().find(|&x| buffer[(x, y)].symbol() == "1").unwrap();
+        assert_eq!(buffer[(number, y)].fg, MUTED);
+        // The selected row is reversed over its whole width.
+        let (x, y) = at(&buffer, "subject-2");
+        assert!(buffer[(x, y)].modifier.contains(Modifier::REVERSED));
+        let (x, y) = at(&buffer, "subject-3");
+        assert!(!buffer[(x, y)].modifier.contains(Modifier::REVERSED));
+    }
+
+    /// `l`: focused and graph draw the lanes, simple draws none; the
+    /// columns after the graph are the same in each.
+    #[test]
+    fn each_list_view_draws_its_graph() {
+        let mut app = labeled("draw-views");
+        assert_eq!(app.commit_list_view, CommitListView::Focused);
+        let focused = screen(&mut app, 110, 22);
+        press(&mut app, KeyCode::Char('l'));
+        let graph = screen(&mut app, 110, 22);
+        press(&mut app, KeyCode::Char('l'));
+        let simple = screen(&mut app, 110, 22);
+        for rows in [&focused, &graph] {
+            assert!(row_with(rows, "hash1").contains("▼"), "the merge node");
+            assert!(row_with(rows, "hash3").contains("●"));
+            assert!(row_with(rows, "hash0").contains("○"), "HEAD");
+        }
+        assert!(row_with(&simple, "hash0").contains("       1 hash0 2023-11-14"));
+        for glyph in ['●', '○', '▼', '│', '╮'] {
+            let inside: String = row_with(&simple, "hash3")
+                .trim_matches('│')
+                .to_string();
+            assert!(!inside.contains(glyph), "{glyph} in the simple view: {inside:?}");
+        }
+        for rows in [&focused, &graph, &simple] {
+            assert!(
+                row_with(rows, "hash4").contains("hash4 2023-11-14 18:13 Author 4         [v1] subject-4")
+            );
+        }
+    }
+
+    /// A collapsed merge: its node turns into ►, and a row under it says
+    /// how many commits are hidden and how to get them back.
+    #[test]
+    fn collapsed_branch_is_one_row_that_says_what_it_hides() {
+        let mut app = labeled("draw-collapsed");
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Char(' '));
+        let buffer = draw(&mut app, 110, 22);
+        let rows = rows_of(&buffer);
+        assert!(row_with(&rows, "hash1").contains("►"));
+        assert!(rows[4].contains("···  [2 commits hidden — Space to expand]"), "{:?}", rows[4]);
+        assert!(!rows.join("\n").contains("hash2"));
+        let (x, y) = at(&buffer, "[2 commits hidden");
+        assert_eq!(buffer[(x, y)].fg, MUTED);
+        assert!(buffer[(x, y)].modifier.contains(Modifier::ITALIC));
+        // The row takes a number: the commit under it is row 4.
+        assert!(rows[5].contains("       4 "), "{:?}", rows[5]);
+
+        // With the cursor on that row the status line says the same, and
+        // the panes have no commit to show.
+        press(&mut app, KeyCode::Down);
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[21].starts_with("► 2 commits hidden  —  Space to expand"), "{:?}", rows[21]);
+        assert!(row_with(&rows, "No commit selected").starts_with("│No commit selected"));
+    }
+
+    /// Singular wording in the row, the status line and the message when a
+    /// collapsed merge hides one commit.
+    #[test]
+    fn one_hidden_commit_is_not_commits() {
+        let commits = [vec![1], vec![3, 2], vec![3], vec![]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, parents)| commit(i, parents))
+            .collect();
+        let mut app = app_with(commits, "draw-collapsed-one");
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Collapsed 1 commit. Space to expand.")
+        );
+        press(&mut app, KeyCode::Down);
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows.join("\n").contains("[1 commit hidden — Space to expand]"));
+        assert!(rows[21].starts_with("► 1 commit hidden"), "{:?}", rows[21]);
+    }
+
+    /// Row 0: numbered 0, in its own colour, with the key that opens it;
+    /// the commits under it keep their numbers.
+    #[test]
+    fn uncommitted_changes_are_row_0() {
+        let mut app = labeled("draw-row0");
+        app.set_working_tree(dirty_files());
+        let buffer = draw(&mut app, 110, 22);
+        let rows = rows_of(&buffer);
+        assert!(
+            rows[2].contains(
+                "       0 ● Uncommitted changes: 1 staged, 1 unstaged, 1 untracked  Enter: staging"
+            ),
+            "{:?}",
+            rows[2]
+        );
+        assert!(rows[3].contains("       1 ○ hash0"), "{:?}", rows[3]);
+        let (x, y) = at(&buffer, "Uncommitted changes:");
+        assert_eq!(buffer[(x, y)].fg, Color::LightMagenta);
+        assert!(buffer[(x, y)].modifier.contains(Modifier::BOLD));
+        let (x, y) = at(&buffer, "Enter: staging");
+        assert_eq!(buffer[(x, y)].fg, MUTED);
+        // Clean again: the row is gone.
+        app.set_working_tree(Vec::new());
+        let rows = screen(&mut app, 110, 22);
+        assert!(!rows.join("\n").contains("Uncommitted changes"));
+        assert!(rows[2].contains("       1 ○ hash0"));
+    }
+
+    /// With row 0 selected the details pane lists the files and the keys.
+    #[test]
+    fn details_of_row_0_list_its_files() {
+        let mut app = labeled("draw-row0-details");
+        app.set_working_tree(dirty_files());
+        app.list_state.select(Some(0));
+        let rows = screen(&mut app, 110, 22);
+        let details = rows.iter().position(|row| row.starts_with("┌ Details [")).unwrap();
+        assert!(rows[details + 1].contains("Uncommitted: 1 staged, 1 unstaged, 1 untracked"));
+        assert!(rows[details + 1].contains("Enter / s: staging   v: changes   Tab: scroll this list"));
+        assert!(rows[details + 2].starts_with("│M staged    a.rs"), "{:?}", rows[details + 2]);
+        assert!(rows[details + 3].starts_with("│M unstaged  b.rs"));
+        assert!(rows[details + 4].starts_with("│? untracked c.rs"));
+    }
+
+    /// Inside a merge: the title is the way back, the merge is the first
+    /// row, the commits of merges inside it are indented under them.
+    #[test]
+    fn merge_view_has_a_breadcrumb_a_header_and_nested_rows() {
+        //   0 head -> [1]; 1 M -> [4, 2]; 2 M -> [3, 5]; 3 -> [4]; 4 -> []; 5 -> [3]
+        let commits = [vec![1], vec![4, 2], vec![3, 5], vec![4], vec![], vec![3]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, parents)| commit(i, parents))
+            .collect();
+        let mut app = app_with(commits, "draw-merge-view");
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Enter);
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[1].starts_with("┌ Commits ▸ hash1 (3) ─"), "{:?}", rows[1]);
+        assert!(rows[0].contains("Esc/Backspace: back to"), "{:?}", rows[0]);
+        assert!(rows[2].starts_with("│>       1 ▼ hash1"), "the merge: {:?}", rows[2]);
+        assert!(rows[3].contains("2 ╰ ▼ ╮ hash2"), "{:?}", rows[3]);
+        assert!(rows[4].contains("3   ● │ hash3"), "{:?}", rows[4]);
+        assert!(rows[5].contains("4   ● hash5"), "{:?}", rows[5]);
+        assert!(!rows.join("\n").contains("hash0"), "nothing from outside");
+        assert!(rows[21].starts_with("Showing 3 commits of hash1. Esc / Backspace: back."));
+
+        // One level deeper: one more step in the breadcrumb.
+        app.select_commit_idx(2);
+        press(&mut app, KeyCode::Enter);
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[1].starts_with("┌ Commits ▸ hash1 (3) ▸ hash2 ("), "{:?}", rows[1]);
+        assert!(rows[2].starts_with("│>       1 ▼ hash2"), "{:?}", rows[2]);
+    }
+
+    /// A list filtered to the matches says so in its title and in the
+    /// status line; the numbers of the matched rows stand out.
+    #[test]
+    fn filtered_list_says_so_in_title_and_status() {
+        let mut app = app_with(linear(6), "draw-filtered");
+        app.list_state.select(Some(0));
+        app.search.matches = vec![1, 4];
+        let buffer = draw(&mut app, 110, 22);
+        let rows = rows_of(&buffer);
+        assert!(rows[1].starts_with("┌ Commits ─"), "not filtered yet");
+        assert!(rows[21].starts_with("Search 1/2  n/N: next/prev match  z: only matches  Z: clear search"));
+        // A match in the full list: its number is cyan and bold.
+        let (x, y) = at(&buffer, "hash1");
+        let number = (0..x).rev().find(|&x| buffer[(x, y)].symbol() == "2").unwrap();
+        assert_eq!(buffer[(number, y)].fg, Color::Cyan);
+        assert!(buffer[(number, y)].modifier.contains(Modifier::BOLD));
+
+        press(&mut app, KeyCode::Char('z'));
+        let rows = screen(&mut app, 160, 22);
+        assert!(rows[1].starts_with("┌ Commits ▸ filtered 2 (z: remove) ─"), "{:?}", rows[1]);
+        assert!(rows[2].contains("1 ● hash1") && rows[3].contains("2 ● hash4"));
+        assert!(rows[4].trim_matches(|c| c == '│' || c == ' ').is_empty());
+        assert!(rows[21].starts_with("Search 1/2 [filtered]  n/N: next/prev match"));
+        assert!(rows[21].contains("  |  Filter: showing 2 matched commits. z: remove filter."));
+    }
+
+    /// The border of the pane that has the focus is yellow, the others muted.
+    #[test]
+    fn focused_pane_has_the_yellow_border() {
+        let mut app = labeled("draw-focus");
+        app.show_commit_diff = true;
+        let panes = |app: &App| {
+            let (list, _) = app.commit_list_regions().unwrap();
+            let (info, patch) = app.commit_diff_regions().unwrap();
+            [
+                (CommitListFocus::List, list),
+                (CommitListFocus::DiffInfo, info),
+                (CommitListFocus::Files, app.commit_files_region().unwrap()),
+                (CommitListFocus::Diff, patch),
+            ]
+        };
+        for focus in [
+            CommitListFocus::List,
+            CommitListFocus::DiffInfo,
+            CommitListFocus::Files,
+            CommitListFocus::Diff,
+        ] {
+            app.commit_list_focus = focus;
+            let buffer = draw(&mut app, 140, 30);
+            for (pane, rect) in panes(&app) {
+                let border = buffer[(rect.x, rect.y)].fg;
+                let expected = if pane == focus { Color::Yellow } else { MUTED };
+                assert_eq!(border, expected, "{pane:?} while {focus:?} has the focus");
+            }
+        }
+        // The details pane of row 0, when it has the focus.
+        app.set_working_tree(dirty_files());
+        app.list_state.select(Some(0));
+        app.commit_list_focus = CommitListFocus::Details;
+        let buffer = draw(&mut app, 140, 30);
+        let details = app.commit_details_region().unwrap();
+        assert_eq!(buffer[(details.x, details.y)].fg, Color::Yellow);
+        let (list, _) = app.commit_list_regions().unwrap();
+        assert_eq!(buffer[(list.x, list.y)].fg, MUTED);
+    }
+
+    /// `v`: the list gets narrower and three panes appear beside it.
+    #[test]
+    fn diff_pane_adds_info_files_and_patch_beside_the_list() {
+        let mut app = labeled("draw-diff-panes");
+        let text = screen(&mut app, 140, 26).join("\n");
+        for title in ["Commit Info", "Files [", "Diff"] {
+            assert!(!text.contains(title), "{title:?} without the diff pane");
+        }
+        app.show_commit_diff = true;
+        let rows = screen(&mut app, 140, 26);
+        let text = rows.join("\n");
+        assert!(text.contains("┌ Commit Info ["), "{}", rows[1]);
+        assert!(text.contains("┌ Files [0] "));
+        assert!(text.contains("┌ Diff: hash2  ["));
+        assert!(text.contains("Loading commit data..."), "the patch is not read yet");
+        assert!(row_with(&rows, "Hash: hash2").contains("│Hash: hash2"));
+        assert!(text.contains("Author: Author 2 <a2@example.com>"));
+        // The list is on the left 40 % and still shows its rows.
+        let (list, _) = app.commit_list_regions().unwrap();
+        assert_eq!(list.width, 56);
+        assert!(rows[2].contains("1 ○ hash0"));
+        assert!(text.contains("┌ Details "), "the details stay below");
+    }
+
+    /// The Files column lists the files of the patch under "All files";
+    /// a picked file narrows the patch to its lines and is named in the
+    /// title of the patch.
+    #[test]
+    fn files_column_and_patch_show_the_diff_of_the_commit() {
+        let mut app = labeled("draw-diff-files");
+        app.show_commit_diff = true;
+        let lines: Vec<String> = [
+            "diff --git a/src/one.rs b/src/one.rs",
+            "new file mode 100644",
+            "+++ b/src/one.rs",
+            "+first line of one",
+            "diff --git a/two.rs b/two.rs",
+            "--- a/two.rs",
+            "+++ b/two.rs",
+            "-old line of two",
+            "+new line of two",
+        ]
+        .map(String::from)
+        .to_vec();
+        app.commit_diff_file_cache
+            .insert("hash2".into(), parse_diff_files(&lines));
+        app.commit_diff_cache.insert("hash2".into(), lines);
+        let buffer = draw(&mut app, 140, 26);
+        let rows = rows_of(&buffer);
+        let text = rows.join("\n");
+        assert!(text.contains("┌ Files [2] "));
+        assert!(text.contains(">All files"), "the row picked at first");
+        assert!(row_with(&rows, "A src/one.rs").contains("A src/one.rs +1 -0"));
+        assert!(row_with(&rows, "M two.rs").contains("M two.rs +1 -1"));
+        assert!(text.contains("+first line of one") && text.contains("-old line of two"));
+        assert!(!text.contains("Loading commit data..."));
+        let (x, y) = at(&buffer, "A src/one.rs");
+        assert_eq!(buffer[(x, y)].fg, Color::Green, "added");
+        let (x, y) = at(&buffer, "M two.rs");
+        assert_eq!(buffer[(x, y)].fg, Color::Yellow, "modified");
+        // All files shown: the file at the top of the patch is the yellow one.
+        let (x, y) = at(&buffer, "src/one.rs +1");
+        assert_eq!(buffer[(x, y)].fg, Color::Yellow);
+
+        app.select_files_row(2);
+        let rows = screen(&mut app, 140, 26);
+        let text = rows.join("\n");
+        assert!(text.contains("┌ Diff: hash2 · two.rs  ["), "{}", row_with(&rows, "Diff: hash2"));
+        assert!(text.contains(">M two.rs"));
+        assert!(text.contains("+new line of two"));
+        assert!(!text.contains("+first line of one"), "only the picked file");
+    }
+
+    /// Row 0 with the diff pane: the info pane is about the changes, not
+    /// about a commit.
+    #[test]
+    fn diff_pane_of_row_0_is_about_the_uncommitted_changes() {
+        let mut app = labeled("draw-diff-row0");
+        app.set_working_tree(dirty_files());
+        app.list_state.select(Some(0));
+        app.show_commit_diff = true;
+        app.commit_diff_cache.insert(
+            crate::app::features::working_tree::WORKING_TREE_KEY.into(),
+            vec!["the patch of the changes".into()],
+        );
+        let text = screen(&mut app, 140, 26).join("\n");
+        assert!(text.contains("┌ Uncommitted changes ["));
+        assert!(text.contains("Uncommitted changes (not a commit yet)"));
+        assert!(text.contains("Files: 1 staged, 1 unstaged, 1 untracked"));
+        assert!(text.contains("┌ Diff: uncommitted changes  ["));
+        assert!(text.contains("the patch of the changes"));
+        assert!(!text.contains("Hash:"));
+    }
+
+    /// A list longer than the pane: the selected row is always drawn, and
+    /// the place of the list is remembered for the mouse.
+    #[test]
+    fn list_scrolls_to_keep_the_selected_row_on_the_screen() {
+        let mut app = app_with(linear(100), "draw-scroll");
+        app.list_state.select(Some(0));
+        // 22 rows: 12 of the list, 10 inside its border.
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[2].contains("hash0 ") && rows[11].contains("hash9 "));
+        assert_eq!(app.list_state.offset(), 0);
+
+        app.list_state.select(Some(57));
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[11].starts_with("│>      58 ● hash57"), "{:?}", rows[11]);
+        assert!(rows[2].contains("hash48 "), "{:?}", rows[2]);
+        assert_eq!(app.list_state.offset(), 48);
+        assert_eq!(app.commit_list_row_at(5, 11), Some(57), "the mouse reads the same rows");
+
+        app.list_state.select(Some(50));
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[2].contains("hash48 "), "inside the window: nothing moves");
+        assert!(rows[4].starts_with("│>      51 ● hash50"));
+
+        app.list_state.select(Some(3));
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[2].starts_with("│>       4 ● hash3"), "{:?}", rows[2]);
+        assert_eq!(app.list_state.offset(), 3);
+    }
+
+    /// The number column is as wide as the count of commits needs, seven
+    /// columns at least, so the list does not jump while it loads.
+    #[test]
+    fn row_numbers_are_right_aligned_in_a_column_of_fixed_width() {
+        let mut app = app_with(linear(3), "draw-number-width");
+        app.list_state.select(Some(0));
+        assert!(screen(&mut app, 110, 22)[2].starts_with("│>       1 "));
+        app.history_total_count = Some(123_456_789);
+        assert!(screen(&mut app, 110, 22)[2].starts_with("│>         1 "));
+    }
+
+    /// A subject too long for its column is cut at the border, not wrapped;
+    /// the details pane shows more of it.
+    #[test]
+    fn long_subject_is_cut_at_the_edge_of_the_list() {
+        let mut app = app_with(linear(3), "draw-long-subject");
+        app.list_state.select(Some(0));
+        app.commits[0].message = format!("start {} end-of-subject", "word ".repeat(40));
+        let rows = screen(&mut app, 110, 22);
+        assert!(rows[2].contains("start word word"));
+        assert!(!rows[2].contains("end-of-subject"));
+        assert!(rows[2].ends_with('│'), "the border is intact: {:?}", rows[2]);
+        assert!(rows[3].contains("hash1"), "the next row is the next commit");
+    }
+
+    /// An empty repository: an empty list, and no commit to show.
+    #[test]
+    fn empty_list_draws_its_panes_empty() {
+        let mut app = app_with(Vec::new(), "draw-empty");
+        app.show_commit_diff = true;
+        let rows = screen(&mut app, 140, 26);
+        let text = rows.join("\n");
+        assert!(rows[1].starts_with("┌ Commits ─"));
+        assert!(text.contains("┌ Diff  ["), "no hash in the title");
+        assert_eq!(text.matches("No commit selected").count(), 3, "info, patch, details");
+        assert!(text.contains("┌ Files [0] "));
+    }
+
+    /// Terminals too small for the panes are drawn without a panic, with
+    /// every kind of row, with and without the diff pane.
+    #[test]
+    fn list_is_drawn_on_tiny_terminals() {
+        for (width, height) in [(30, 10), (20, 8), (10, 5), (5, 3), (1, 1)] {
+            for diff in [false, true] {
+                let mut app = labeled("draw-tiny");
+                app.set_working_tree(dirty_files());
+                app.show_commit_diff = diff;
+                app.select_commit_idx(1);
+                press(&mut app, KeyCode::Char(' '));
+                for row in 0..app.visible.len() {
+                    app.list_state.select(Some(row));
+                    screen(&mut app, width, height);
+                }
+                press(&mut app, KeyCode::Char('.'));
+                screen(&mut app, width, height);
+            }
+        }
+    }
+
+    /// A repository read by git: the commits of the checked-out branch,
+    /// with the branches and tags that point at them, HEAD's node hollow.
+    #[test]
+    fn repository_is_drawn_with_its_branches_and_tags() {
+        use crate::git::refs::testing::repo;
+        let dir = repo("draw-repo");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = crate::git::load_commits(&dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        app.list_state.select(Some(0));
+        app.load_selected_stats();
+        let rows = screen(&mut app, 160, 22);
+        let newest = row_with(&rows, "main two");
+        assert!(newest.starts_with("│>       1 ○ "), "{newest:?}");
+        for label in ["[main]", "[origin/main]", "[v2]"] {
+            assert!(newest.contains(label), "{label} not on {newest:?}");
+        }
+        assert!(newest.contains("Tester"), "the author");
+        let root = rows
+            .iter()
+            .find(|row| row.contains("       2 ● "))
+            .expect("the second commit");
+        for label in ["[done]", "[v1]"] {
+            assert!(root.contains(label), "{label} not on {root:?}");
+        }
+        assert!(!rows.join("\n").contains("topic"), "not merged: not in the list");
+        // The details of the selected commit, read from the repository.
+        assert!(row_with(&rows, "Author:").contains("Tester <t@t>"));
+        assert!(row_with(&rows, "Changes:").contains("+1 ~0 -0  (1 file)   +1 -0 lines"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The first line: the views, then the keys of the list as far as they
+    /// fit, with a mark when there are more.
+    #[test]
+    fn first_line_names_the_views_and_the_keys() {
+        let mut app = labeled("draw-title");
+        let rows = screen(&mut app, 200, 22);
+        for part in ["ghh", "1 List", "2 Local", "h/?: help", "/: search", "v: diff", "e: edit", "C: squash", "E: move"] {
+            assert!(rows[0].contains(part), "{part:?} not in {:?}", rows[0]);
+        }
+        let narrow = screen(&mut app, 80, 22);
+        assert!(narrow[0].contains("h/?: help"), "help comes first: {:?}", narrow[0]);
+        assert!(narrow[0].contains("…›"), "more keys than fit: {:?}", narrow[0]);
     }
 }

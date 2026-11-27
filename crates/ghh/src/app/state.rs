@@ -26,15 +26,27 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+/// Everything the running program knows: the loaded history, what is on
+/// screen, the open views and popups, caches and settings. One instance,
+/// owned by the main loop; keys and the mouse change it, the UI draws it.
 pub struct App {
     pub repo_path: PathBuf,
+    /// The loaded history in `git log` order (newest first); grows while
+    /// the background load is running.
     pub commits: Vec<git::CommitInfo>,
     /// Fast hash → index lookup into `commits`; rebuilt whenever the commit
     /// list is replaced. Avoids O(n) scans on every lazy-load/copy action.
     pub(crate) commit_index: HashMap<String, usize>,
+    /// Cursor and scroll offset of the commit list, as rows of `visible`.
     pub list_state: ListState,
+    /// The rows the commit list shows now, top to bottom: `commits` after
+    /// collapse, drill and filter, plus the placeholder rows.
     pub visible: Vec<VisibleRow>,
+    /// Hashes of the merges whose branch commits are collapsed.
     pub collapsed_merges: HashSet<String>,
+    /// Per commit (same index as `commits`): hidden by the current
+    /// collapse / drill / filter. Empty for the plain list, which is how
+    /// the graph code tells the two apart.
     pub collapsed_hidden_flags: Vec<bool>,
     /// Masked views (collapse/drill/filter) compute row prefix overrides in
     /// one hidden-aware walk; true once that walk ran for the current mask.
@@ -45,6 +57,8 @@ pub struct App {
     /// Breadcrumb window start after the user paged it with "…"; None
     /// follows the deepest levels. Reset whenever the drill stack changes.
     pub(crate) breadcrumb_start: Option<usize>,
+    /// Merge hash → indices of the commits its branch brought in; filled
+    /// on first use (`branch_indices_for`).
     pub branch_commit_cache: HashMap<String, Vec<usize>>,
     /// commit idx -> mainline commit that merged it in (u32::MAX = on the
     /// mainline). Computed lazily from in-memory topology; see
@@ -70,6 +84,7 @@ pub struct App {
     pub(crate) pending_reselect_hash: Option<String>,
     /// Screen/popup navigation stack; read the active mode via [`App::mode`].
     pub nav: Navigator,
+    // State of the views and popups: `Some` while the view is open.
     pub edit: Option<EditState>,
     pub staging: Option<StagingState>,
     pub squash: Option<SquashState>,
@@ -107,6 +122,9 @@ pub struct App {
     pub input_history: crate::app::editor::history::InputHistory,
     /// A walk through it (`↑` / `↓`) in the input that is open.
     pub input_walk: Option<crate::app::editor::history::Walk>,
+    /// A move of a commit that is under way: the branch's tip before it
+    /// and what is done, for the undo entry when the rebase has ended.
+    pub move_before: Option<(String, String)>,
     /// `Tab` on the subject line of a message: what was typed and which
     /// earlier subject is shown, between two Tabs.
     pub subject_tab: Option<(String, usize)>,
@@ -118,26 +136,42 @@ pub struct App {
     pub settings_checked: std::time::Instant,
     /// A pull whose rebase / merge stopped on a conflict (`F` goes on).
     pub pull_state: Option<crate::app::features::pull::PullState>,
+    /// The uncommitted changes, for the "Uncommitted changes" row on top
+    /// of the list and its details.
     pub working_tree: crate::app::features::working_tree::WorkingTreeState,
     /// Background readings of the repository and the "changed outside" notice.
     pub repo_watch: crate::app::features::repo_watch::RepoWatchState,
     /// Scroll positions of the last drawn frame (see `DrawnScroll`).
     pub(crate) drawn_scroll: crate::app::layout::DrawnScroll,
+    /// The move being previewed (`Mode::Move`).
     pub move_state: Option<crate::app::models::MoveState>,
+    /// The squash message editor (`Mode::SquashMessage`).
     pub squash_msg: Option<SquashMessageState>,
+    /// The message editor of staging (`Mode::EditCommitMessage`) and of
+    /// the commit-edit popup (`Mode::EditCommitField`): one at a time.
     pub commit_msg_editor: Option<MultilineEditor>,
+    /// Which button of the open message editor is selected: true = Save,
+    /// false = Cancel.
     pub editor_save_selected: bool,
+    /// Commit hash → its change counts, read when the commit is selected.
     pub stats_cache: HashMap<String, git::CommitStats>,
+    /// Commit hash → the lines of its patch.
     pub commit_diff_cache: HashMap<String, Vec<String>>,
+    /// Commit hash → the files of that patch.
     pub commit_diff_file_cache: HashMap<String, Vec<CommitDiffFile>>,
+    /// First line shown in the patch pane / in the commit-info pane.
     pub commit_diff_scroll: usize,
     pub commit_diff_info_scroll: usize,
     /// File the patch pane is narrowed to, picked in the Files column, with
     /// the diff key it was picked for; `None` = all files.
     pub diff_file_only: Option<(String, usize)>,
+    /// Cursor and scroll offset of the Files column.
     pub diff_files_state: ListState,
+    /// The diff column beside the commit list is shown (setting
+    /// `show_details`).
     pub show_commit_diff: bool,
     pub commit_list_focus: CommitListFocus,
+    /// The help popup is open. Not a mode: it lies over whatever is open.
     pub show_help: bool,
     /// The About popup is open (a click on `ghh` in the first line).
     pub show_about: bool,
@@ -145,21 +179,42 @@ pub struct App {
     pub(crate) hints_page: usize,
     /// First help line shown, when the text is longer than the popup.
     pub(crate) help_scroll: usize,
+    /// The open right-click menu.
     pub context_menu: Option<ContextMenuState>,
+    /// Text selected with the mouse.
     pub text_selection: Option<TextSelection>,
+    /// Cell (column, row) where the left button went down, while a drag
+    /// may still start from it.
     pub(crate) text_selection_drag_start: Option<(u16, u16)>,
+    /// Time and cell (column, row) of the last left click, to tell a
+    /// double-click.
     pub(crate) last_left_click: Option<(Instant, u16, u16)>,
+    /// The system clipboard; `None` when it could not be opened at start.
     pub(crate) clipboard: Option<Clipboard>,
     pub search: SearchState,
     /// hash → A/M/D/R for the active file search (see search.active_file_patterns).
     pub(crate) file_status_cache: HashMap<String, Option<char>>,
+    /// The repository's files, for the suggestions of the search popup's
+    /// File field; read when the popup is first opened.
     pub search_file_candidates: Vec<String>,
+    /// The message on the status line: the result of the last action.
     pub status_message: Option<String>,
+    /// When the stats and the diff of the selected commit are to be read.
+    /// Set a moment ahead on every cursor move, so holding an arrow key
+    /// reads nothing until the cursor rests.
     pub selected_stats_due_at: Option<Instant>,
+    /// Name of the action the last key or click was, for the performance
+    /// statistics; the main loop takes it.
     pub pending_perf_action: Option<&'static str>,
+    /// Durations measured since the main loop last took them.
     pub pending_perf_metrics: Vec<(&'static str, Duration)>,
+    /// The background load of the history has not ended yet.
     pub history_loading: bool,
+    /// Number of commits reachable from HEAD, once known: counted in the
+    /// background, or the length of the list when all of it is loaded.
     pub history_total_count: Option<usize>,
+    // The background threads of the start; each `Some` until its result
+    // is taken.
     pub(crate) initial_history_loader_rx: Option<Receiver<InitialHistoryResult>>,
     pub(crate) history_count_rx: Option<Receiver<HistoryCountResult>>,
     pub(crate) commit_graph_warmup_rx: Option<Receiver<CommitGraphWarmupResult>>,
@@ -203,7 +258,12 @@ pub(crate) fn recording() -> bool {
     *DEMO.get_or_init(|| std::env::var_os("GHH_DEMO").is_some())
 }
 
+// ── App impl: construction ────────────────
+
 impl App {
+    /// Open `repo_path`: read the settings, HEAD, the ref labels and the
+    /// undo journal, and start the history load in the background. `yes`
+    /// skips the confirm questions (`--yes`).
     pub fn new(repo_path: PathBuf, yes: bool) -> Self {
         // History loads in the background; the UI starts empty and fills in
         // as batches arrive (see `history_load`).
@@ -228,6 +288,7 @@ impl App {
             .unwrap_or(TraceLevel::Info);
         let debug_show_events = settings.resolved.debug_events().unwrap_or(true);
         tracing::info!("opening repository {}", repo_path.display());
+        // The journal is kept on disk unless `undo_journal` is "session".
         let undo = crate::app::features::undo::UndoJournal::load(
             &repo_path,
             settings.resolved.undo_journal.as_deref() != Some("session"),
@@ -278,6 +339,7 @@ impl App {
             input_history: Default::default(),
             input_walk: None,
             subject_tab: None,
+            move_before: None,
             session_guard: None,
             result_after_reload: None,
             quit_now: false,
@@ -351,6 +413,8 @@ impl App {
     pub fn mode(&self) -> &Mode {
         self.nav.mode()
     }
+
+    // ── App impl: settings ────────────────
 
     /// The settings as the running program has them: what the files gave,
     /// with what was changed since (a dragged border, `v`, `l`, the
@@ -503,6 +567,8 @@ impl App {
         self.reload_settings_if_changed();
     }
 
+    /// The check itself, without the two-second gate. A file that cannot
+    /// be read changes nothing and is named on the status line.
     pub(crate) fn reload_settings_if_changed(&mut self) {
         let before = match self.settings.changed_on_disk() {
             None => return,
@@ -520,6 +586,8 @@ impl App {
             let key = setting.key;
             let get = crate::settings_list::get;
             let (old, new) = (get(&before, key), get(&self.settings.on_file, key));
+            // Changed in the file, and here it still has the value the
+            // file had before: nothing of ours is lost by taking it.
             if new != old
                 && get(&live, key) == old
                 && crate::settings_list::set(&mut next, key, &new).is_ok()
@@ -536,11 +604,15 @@ impl App {
         tracing::info!("settings reloaded from disk: {}", taken.join(", "));
     }
 
+    // ── App impl: commits ────────────────
+
     /// O(1) lookup of a commit's index by full hash.
     pub(crate) fn commit_position(&self, hash: &str) -> Option<usize> {
         self.commit_index.get(hash).copied()
     }
 
+    /// The loaded commit with this full hash; `None` when it is not (or
+    /// not yet) in the list.
     pub(crate) fn commit_by_hash(&self, hash: &str) -> Option<&git::CommitInfo> {
         self.commit_position(hash).map(|idx| &self.commits[idx])
     }
@@ -562,6 +634,7 @@ impl App {
         self.head_hash = git::head_commit_hash(&self.repo_path);
         self.ref_labels = git::load_ref_labels(&self.repo_path);
         self.reindex_commits();
+        // Collapses and drill levels name commits of the old list.
         self.collapsed_merges.clear();
         self.drill_stack.clear();
         self.reset_graph_cache();
@@ -580,23 +653,33 @@ impl App {
         self.schedule_selected_stats_load();
     }
 
+    // ── App impl: performance statistics ────────────────
+
+    /// Name what the key or click being handled does, for the statistics.
+    /// The last name set wins.
     pub(crate) fn mark_perf_action(&mut self, name: &'static str) {
         self.pending_perf_action = Some(name);
     }
 
+    /// Note how long a named step took; kept until the main loop takes it.
     pub(crate) fn push_perf_metric(&mut self, name: &'static str, duration: Duration) {
         self.pending_perf_metrics.push((name, duration));
     }
 
+    /// The action named since the last call, if any; the name is cleared.
     pub fn take_perf_action(&mut self) -> Option<&'static str> {
         self.pending_perf_action.take()
     }
 
+    /// The durations noted since the last call; the list is emptied.
     pub fn drain_perf_metrics(&mut self) -> Vec<(&'static str, Duration)> {
         std::mem::take(&mut self.pending_perf_metrics)
     }
 
+    // ── App impl: screens and the debugger ────────────────
+
     /// Map current mode to a human-readable screen identifier.
+    /// A confirm question counts as the screen it was asked from.
     pub fn current_screen(&self) -> ScreenId {
         match self.mode() {
             Mode::Normal => ScreenId::CommitList,
@@ -661,6 +744,10 @@ impl App {
         self.event_bus.trace(msg);
     }
 
+    // ── App impl: the three message editors ────────────────
+
+    /// The text of the open message editor differs from the message it
+    /// was opened for. False when no message editor is open.
     pub(crate) fn multiline_editor_changed(&self) -> bool {
         match self.mode() {
             Mode::EditCommitMessage => self.commit_message_editor_has_changes(),
@@ -670,6 +757,8 @@ impl App {
         }
     }
 
+    /// Close the open message editor without saving. Changed text is not
+    /// thrown away at once: a question is asked first, with No selected.
     pub(crate) fn cancel_multiline_editor(&mut self) {
         match self.mode() {
             Mode::EditCommitMessage => {
@@ -719,7 +808,7 @@ impl App {
     }
 
     /// The editor of the open message popup, whichever of the three it is.
-    fn multiline_editor_mut(&mut self) -> Option<&mut MultilineEditor> {
+    pub(crate) fn multiline_editor_mut(&mut self) -> Option<&mut MultilineEditor> {
         match self.mode() {
             Mode::SquashMessage => self.squash_msg.as_mut().map(|state| &mut state.editor),
             _ => self.commit_msg_editor.as_mut(),
@@ -738,6 +827,9 @@ impl App {
         }
     }
 
+    /// Do what the selected button of the message editor says: Save or
+    /// Cancel. The result means "quit ghh", as for the key handlers; no
+    /// editor asks for that, so it is false.
     pub(crate) fn activate_multiline_editor_action(&mut self) -> bool {
         if self.editor_save_selected {
             match self.mode() {

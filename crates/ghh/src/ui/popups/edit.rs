@@ -1,3 +1,6 @@
+//! Edit Commit popup: a preview of the message (edited in its own editor)
+//! and the one-line fields author name, author email and date.
+
 use crate::app::EditField;
 use crate::app::features::edit::EditState;
 use crate::ui::helpers::truncate;
@@ -9,6 +12,9 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
+/// Draws the popup: border with the keys in its title, the message
+/// preview on top, the one-line fields under it. The active field is the
+/// one with the yellow label and the `>` mark.
 pub fn render_edit_popup(frame: &mut Frame, edit: &EditState, area: Rect) {
     let popup = crate::app::layout::edit_popup_rect_in(area);
     frame.render_widget(Clear, popup);
@@ -28,6 +34,9 @@ pub fn render_edit_popup(frame: &mut Frame, edit: &EditState, area: Rect) {
         height: popup.height.saturating_sub(2),
     };
 
+    // Field, its value, and the row inside the popup where its label
+    // stands (the value is on the row under it). The message block takes
+    // the rows above.
     let fields: &[(EditField, &str, u16)] = &[
         (EditField::AuthorName, edit.author_name.as_str(), 6),
         (EditField::AuthorEmail, edit.author_email.as_str(), 9),
@@ -58,6 +67,8 @@ fn render_message_block(frame: &mut Frame, edit: &EditState, inner: Rect) {
         },
     );
 
+    // An empty message still gets its one (empty) row, so the `>` mark
+    // has a place.
     let message_lines: Vec<&str> = if edit.message.is_empty() {
         vec![""]
     } else {
@@ -149,6 +160,8 @@ fn render_single_fields(
 ) {
     for (field, value, row_offset) in fields {
         let is_active = *field == edit.field;
+        // The date label says the format and the UTC offset the date is
+        // read in.
         let label = if *field == EditField::Date {
             let off = edit.offset_minutes;
             let sign = if off < 0 { '-' } else { '+' };
@@ -184,6 +197,8 @@ fn render_single_fields(
             height: 1,
         };
 
+        // The active field: a cursor bar between the characters before
+        // and after the cursor (a cursor past the end stands at the end).
         let input_line = if is_active {
             let cursor = edit.cursor.min(value.chars().count());
             let before: String = value.chars().take(cursor).collect();
@@ -217,6 +232,7 @@ mod tests {
     use crate::app::features::edit::EditState;
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
+    /// The rows of a 100x30 screen with the popup drawn on it.
     fn render_text(edit: &EditState) -> Vec<String> {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -233,8 +249,6 @@ mod tests {
             .collect()
     }
 
-    /// All fields and their values draw; the active field's label is the
-    /// yellow-bold one (guards the upcoming sectioning refactor).
     /// What is not shown of a long message is said in a colour that is
     /// seen; one line is "line"; nothing on the popup is in the terminal's
     /// dark gray.
@@ -279,6 +293,9 @@ mod tests {
         }
     }
 
+    /// All fields and their values are drawn, the date label with its UTC
+    /// offset, and the active field shows the cursor bar where the cursor
+    /// is.
     #[test]
     fn fields_values_and_active_label_drawn() {
         let edit = EditState {

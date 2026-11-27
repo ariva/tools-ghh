@@ -12,8 +12,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// candidates for what is typed (as the search popup shows suggestions).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Offer {
+    /// A walk is on: where it is ("history 3 / 12") and its keys. The row
+    /// shows this instead of candidates.
     pub walking: Option<String>,
+    /// What the input could be completed to, best match first.
     pub candidates: Vec<String>,
+    /// The text the candidates were found for.
     pub typed: String,
     /// The most characters of one candidate that are shown
     /// (`suggestion_width`); 0: the default.
@@ -105,6 +109,8 @@ impl App {
         }
     }
 
+    /// The candidates for `typed`: the history of `kind` first, then what
+    /// the repository offers.
     fn candidates_for(&self, kind: InputKind, typed: &str) -> Vec<String> {
         candidates(&self.input_history.entries(kind), &self.existing_inputs(kind), typed)
     }
@@ -117,6 +123,8 @@ impl App {
         else {
             return;
         };
+        // The first step starts the walk: what is typed is its draft and its
+        // filter.
         if self.input_walk.is_none() {
             self.input_walk = Some(Walk::new(typed.clone(), self.candidates_for(kind, &typed)));
         }
@@ -127,6 +135,7 @@ impl App {
             Some(text) => text.to_string(),
             None => walk.draft.clone(),
         };
+        // Back at the draft: the walk is over.
         if walk.at.is_none() {
             self.input_walk = None;
         }
@@ -148,6 +157,7 @@ impl App {
         else {
             return false;
         };
+        // Nothing typed, or a walk is on: Tab is the popup's (its options).
         if typed.trim().is_empty() || self.input_walk.is_some() {
             return false;
         }
@@ -175,6 +185,7 @@ impl App {
         let Some(walk) = self.input_walk.take() else {
             return;
         };
+        // The entry in the input is forgotten and the draft comes back.
         let Some(text) = walk.at.and_then(|at| walk.list.get(at)) else {
             return;
         };
@@ -273,21 +284,17 @@ impl App {
     }
 }
 
-/// History keys of a message editor, before its own keys. `true`: the
-/// key was one of them.
+/// The history keys of a message editor, tried before its own keys.
+/// Returns `true` when the key was one of them.
 ///
-/// - `Alt+p` / `Alt+n`: the older / newer message; with text typed, only
-///   the messages that contain the words of the cursor's line.
-/// - `↑` / `↓` while the message is empty, and for as long as they are
-///   the only keys pressed: the same. Any other key (a letter, `→`,
-///   `End`) keeps the entry that is shown and ends the walk; from then on
-///   the arrows are cursor keys, as in every message being written.
-///
-/// - `Tab` in edit mode, the cursor at the end of the first line: the
-///   message is completed to an earlier one whose subject starts with
-///   what is typed — subject and body, unless a body was written already,
-///   which stays; `Tab` again: the next one, around. Nothing starts with
-///   it: not a key of the history (it switches Save / Cancel, as always).
+/// - `Alt+p` / `Alt+n` walk earlier messages; with text typed, only those
+///   that have the words of the cursor's line.
+/// - `↑` / `↓` do the same from an empty message, until another key is
+///   pressed: that key keeps the entry shown and gives the arrows back to
+///   the cursor.
+/// - `Tab` at the end of the first line (edit mode) completes to an
+///   earlier message whose subject starts with what is typed; a body
+///   already written stays. Nothing to complete: not a history key.
 pub(crate) fn message_history_key(
     editor: &mut MultilineEditor,
     walk: &mut Option<Walk>,
@@ -302,6 +309,7 @@ pub(crate) fn message_history_key(
     // Any other key ends a round of completions.
     *subject_tab = None;
     let text = editor.text();
+    // The editor still holds exactly the entry the walk put there.
     let untouched = (walk.as_ref())
         .and_then(|walk| walk.at.map(|at| walk.list[at] == text))
         .unwrap_or(false);
@@ -383,6 +391,7 @@ fn complete_subject(
         *subject_tab = None;
         return false;
     }
+    // Past the last candidate: the first one again.
     let next = next % found.len();
     // The whole message comes — subject and body — while there is nothing
     // of the user's own under the first line: only that line was typed,
@@ -414,6 +423,8 @@ mod tests {
     use crate::git::refs::testing::repo;
     use crate::git::RefGroup;
 
+    /// An interactive app (the history is kept only then) on a fresh test
+    /// repository, the local branches list open.
     fn app(name: &str) -> (App, std::path::PathBuf) {
         let dir = repo(name);
         let mut app = App::new(dir.clone(), false);
@@ -429,6 +440,7 @@ mod tests {
         app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
+    /// A key with modifiers (Ctrl+Down, Alt+p).
     fn chord(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         app.process_key(KeyEvent::new(code, modifiers));
     }
@@ -439,6 +451,7 @@ mod tests {
         }
     }
 
+    /// The text in the input of the open popup.
     fn input(app: &App) -> String {
         app.ref_choice.as_ref().unwrap().input.as_ref().unwrap().1.clone()
     }

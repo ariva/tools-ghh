@@ -50,6 +50,7 @@ pub(crate) fn commit_list_regions_in(area: Rect, show_diff: bool, splits: Splits
 /// patch pane.
 fn diff_column_parts(area: Rect, splits: Splits) -> (Rect, Rect, Rect) {
     let (_, diff) = commit_list_regions_in(area, true, splits);
+    // Top and bottom of the column; then the bottom is cut left and right.
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -69,6 +70,7 @@ fn diff_column_parts(area: Rect, splits: Splits) -> (Rect, Rect, Rect) {
 }
 
 /// Info pane (top) and patch pane (bottom) of the diff column.
+/// `None` while the diff column is hidden.
 pub(crate) fn commit_diff_regions_in(
     area: Rect,
     show_diff: bool,
@@ -179,6 +181,7 @@ pub(crate) fn title_layout(
 ) -> TitleLayout {
     let len = |text: &str| text.chars().count() as u16;
     let compact = width < COMPACT_STRIP_BELOW;
+    // ── the strip: one item per view ──
     let mut strip = Vec::new();
     // "│ ghh │ " comes first: the name between two dividers, then the views.
     let name = (2, 2 + len(APP_NAME));
@@ -199,7 +202,12 @@ pub(crate) fn title_layout(
     let divider = column;
     let (prev_mark, next_mark) = pager_marks();
     let room = width.saturating_sub(divider + 1);
+    // ── the hints: cut into pages ──
     // Split the hints into pages; `starts[p]` is the first hint of page p.
+    // `fits(from)`: how many hints a page starting at `from` holds. Each
+    // hint costs its text and two cells before it; a page that is not the
+    // first also holds the back pager, and one that is not the last must
+    // leave room for the forward pager.
     let fits = |from: usize| -> usize {
         let mut used = if from > 0 { 2 + len(prev_mark) } else { 0 };
         let mut taken = 0;
@@ -216,6 +224,7 @@ pub(crate) fn title_layout(
     };
     let mut starts = vec![0usize];
     while let Some(&from) = starts.last() {
+        // At least one hint a page, or the loop would never end.
         let next = from + fits(from).max(1);
         if next >= hints.len() {
             break;
@@ -227,6 +236,7 @@ pub(crate) fn title_layout(
     let from = starts[page];
     let to = starts.get(page + 1).copied().unwrap_or(hints.len());
 
+    // ── the page asked for: where each of its items is ──
     let mut column = divider + 1;
     let pager = |mark: &str, column: &mut u16| {
         let zone = (*column + 2, *column + 2 + len(mark));
@@ -289,6 +299,7 @@ pub(crate) fn options_regions_in(area: Rect, splits: Splits, show_about: bool) -
 const SIDE_PANES_FROM: u16 = 100;
 
 /// Row of the undo list (from the first one drawn) under screen row `y`.
+/// `None` on the top or bottom border and above or below the pane.
 pub(crate) fn undo_row_at(list_rect: Rect, y: u16) -> Option<usize> {
     let row = y.checked_sub(list_rect.y + 1)?;
     (y + 1 < list_rect.bottom()).then_some(usize::from(row))
@@ -341,8 +352,10 @@ pub(crate) fn pane_wheel_step(rect: Rect) -> usize {
 /// carry a pane past lines that were never on screen.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct DrawnScroll {
+    /// Commit-info pane and patch pane of the commit list's diff column.
     pub info: usize,
     pub diff: usize,
+    /// Details pane of the "Uncommitted changes" row.
     pub details: usize,
     pub staging_diff: usize,
     pub stash_diff: usize,
@@ -361,12 +374,16 @@ pub(crate) fn wheel_target(current: usize, drawn: usize, up: bool, rect: Rect) -
 }
 
 /// Lines a PageUp/PageDown jumps inside a bordered pane.
+/// One less than the pane shows, so a line of the old page stays in
+/// sight; never less than one.
 pub(crate) fn pane_page_step(rect: Rect) -> usize {
     usize::from(rect.height.saturating_sub(2))
         .saturating_sub(1)
         .max(1)
 }
 
+/// The cell is inside `rect`, borders included. An empty rect contains
+/// nothing.
 pub(crate) fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
     column >= rect.x
         && column < rect.x.saturating_add(rect.width)
@@ -385,6 +402,8 @@ thread_local! {
 }
 
 impl App {
+    /// The whole terminal as a rect; `None` when its size cannot be read
+    /// (no terminal). Every region below is `None` then too.
     pub(crate) fn screen_area() -> Option<Rect> {
         #[cfg(test)]
         if let Some(area) = TEST_SCREEN.with(|area| area.get()) {
@@ -398,6 +417,9 @@ impl App {
     pub(crate) fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
         rect_contains(rect, column, row)
     }
+
+    // The regions of each screen for the terminal as it is now; what the
+    // tuples hold is said at the `_in` function of the same name above.
 
     pub(crate) fn commit_list_regions(&self) -> Option<(Rect, Rect)> {
         Some(commit_list_regions_in(
@@ -442,6 +464,9 @@ impl App {
         Some(staging_regions_in(Self::screen_area()?, self.splits))
     }
 
+    /// Index into `commits` of the commit drawn at this cell of the list.
+    /// `None` on a collapsed-branch row, on "Uncommitted changes" and
+    /// where there is no row.
     pub(crate) fn commit_list_commit_at(&self, column: u16, row: u16) -> Option<usize> {
         let visible_idx = self.commit_list_row_at(column, row)?;
         match self.visible.get(visible_idx) {
@@ -452,15 +477,23 @@ impl App {
         }
     }
 
+    /// Page steps of the info pane and of the patch pane; one line each
+    /// while the diff column is hidden.
     pub(crate) fn commit_diff_page_steps(&self) -> (usize, usize) {
         self.commit_diff_regions()
             .map(|(info_rect, diff_rect)| (pane_page_step(info_rect), pane_page_step(diff_rect)))
             .unwrap_or((1, 1))
     }
 
+    // ── App impl: popup rectangles ────────────────
+
+    /// The right-click menu: at the clicked cell, as wide as its longest
+    /// entry (24 columns at least), moved left and up as far as needed to
+    /// stay on screen. `None` when no menu is open.
     pub fn context_menu_rect(&self) -> Option<Rect> {
         let state = self.context_menu.as_ref()?;
         let area = Self::screen_area()?;
+        // 8 = what is drawn around a label: " - N [" before it, "] " after.
         let width = state
             .actions
             .iter()
@@ -480,6 +513,8 @@ impl App {
         ))
     }
 
+    /// The open message editor: its popup, and the Save and Cancel
+    /// buttons on the last row inside the border.
     pub fn multiline_editor_button_rects(&self) -> Option<(Rect, Rect, Rect)> {
         let popup = self.multiline_editor_popup_rect()?;
         let inner = Rect {
@@ -494,6 +529,8 @@ impl App {
         Some((popup, save, cancel))
     }
 
+    /// Popup of the message editor that is open (staging, commit edit or
+    /// squash); `None` in every other mode. It grows with the text.
     pub fn multiline_editor_popup_rect(&self) -> Option<Rect> {
         let lines = match self.mode() {
             Mode::EditCommitMessage | Mode::EditCommitField => {
@@ -505,11 +542,15 @@ impl App {
         Some(multiline_editor_popup_rect_in(lines, Self::screen_area()?))
     }
 
+    /// The open confirm question: its popup, and the Yes and No buttons.
+    /// `None` when no question is open.
     pub fn confirm_popup_button_rects(&self) -> Option<(Rect, Rect, Rect)> {
         let action = match self.mode() {
             Mode::Confirm(action, _) => action,
             _ => return None,
         };
+        // The buttons sit under the prompt; the DANGER row pushes them
+        // one row down.
         let popup = confirm_popup_rect_in(
             action.is_dangerous(),
             &action.prompt_lines(),
@@ -523,6 +564,7 @@ impl App {
         Some((popup, yes, no))
     }
 
+    /// The commit-edit popup, while it is the active mode.
     pub fn edit_popup_rect(&self) -> Option<Rect> {
         if !matches!(self.mode(), Mode::Edit) {
             return None;
@@ -530,6 +572,7 @@ impl App {
         Some(edit_popup_rect_in(Self::screen_area()?))
     }
 
+    /// The search popup, while it is the active mode.
     pub fn search_popup_rect(&self) -> Option<Rect> {
         if !matches!(self.mode(), Mode::Search) {
             return None;
@@ -580,6 +623,8 @@ impl App {
                 }
             }
         }
+        // Everything else (fields, their buttons, the rows under the
+        // suggestions) needs no cache: the pure function has it.
         let value_lens: [usize; 9] = std::array::from_fn(|i| self.search.values[i].chars().count());
         // [ OR ] hides while the tail segment is empty (an " OR " was just
         // appended) — two joiners in a row make no sense.
@@ -599,6 +644,8 @@ impl App {
         )
     }
 
+    /// The help popup, sized for the help text of the current screen;
+    /// `None` while help is closed.
     pub fn help_popup_rect(&self) -> Option<Rect> {
         if !self.show_help {
             return None;
@@ -609,6 +656,8 @@ impl App {
         ))
     }
 
+    /// Something lies over the screen: help, the right-click menu, or a
+    /// mode that is drawn as a popup. The About popup is not counted.
     pub fn popup_visible(&self) -> bool {
         self.show_help
             || self.context_menu.is_some()
@@ -624,6 +673,9 @@ impl App {
             )
     }
 
+    /// The rect of the popup on top: the menu before help, help before
+    /// the popup of the mode. `None` when there is none, and for the
+    /// choice popup, which has no rect here.
     pub fn modal_popup_rect(&self) -> Option<Rect> {
         if let Some(popup) = self.context_menu_rect() {
             return Some(popup);
@@ -641,6 +693,8 @@ impl App {
             _ => None,
         }
     }
+
+    // ── App impl: commit list title row and rows ────────────────
 
     /// Suffix appended after the breadcrumb (filter indicator, non-clickable).
     pub(crate) fn list_title_suffix(&self) -> String {
@@ -690,12 +744,16 @@ impl App {
         breadcrumb_hit_in(&self.breadcrumb(list_rect.width), col)
     }
 
+    /// Rows a page key moves the list cursor; ten when the terminal size
+    /// is unknown.
     pub(crate) fn commit_list_page_size(&self) -> usize {
         self.commit_list_regions()
             .map(|(list_rect, _)| pane_page_step(list_rect))
             .unwrap_or(10)
     }
 
+    /// Index into `visible` of the list row drawn at this cell. `None` on
+    /// the pane's borders, outside it and below the last row.
     pub(crate) fn commit_list_row_at(&self, column: u16, row: u16) -> Option<usize> {
         let (list_rect, _) = self.commit_list_regions()?;
         if !rect_contains(list_rect, column, row) || list_rect.height <= 2 {
@@ -709,6 +767,7 @@ impl App {
             return None;
         }
 
+        // Screen row to list row: add the scroll offset of the list.
         let viewport_row = usize::from(row.saturating_sub(content_top));
         let start = self.list_state.offset();
         let visible_idx = start.saturating_add(viewport_row);
@@ -755,6 +814,8 @@ mod tests {
         assert_eq!(list.width + diff.width, 120);
     }
 
+    /// Info pane on top, files and patch side by side under it; no diff
+    /// regions while the column is hidden.
     #[test]
     fn diff_regions_stack_inside_diff_column() {
         let (info, patch) = commit_diff_regions_in(AREA, true, SPLITS).unwrap();
@@ -771,6 +832,8 @@ mod tests {
         assert!(big_info.height > info.height);
     }
 
+    /// The Files column is cut out of the patch pane's row: the info
+    /// pane keeps the full width of the diff column.
     #[test]
     fn files_column_takes_its_width_from_the_diff_column() {
         let column = SPLITS;
@@ -852,6 +915,9 @@ mod tests {
         assert_eq!(pane_page_step(Rect::new(0, 0, 10, 0)), 1);
     }
 
+    /// A breadcrumb that fits shows every level; a narrow one shows the
+    /// deepest levels with a pager in front, and a paged one gets pagers
+    /// on the sides where levels are left out. Each zone is clickable.
     #[test]
     fn breadcrumb_fits_elides_and_pages() {
         use super::{BreadcrumbHit, breadcrumb_hit_in, breadcrumb_layout};
@@ -926,9 +992,12 @@ pub enum BreadcrumbHit {
 /// mouse hit-testing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BreadcrumbLayout {
+    /// The title as drawn: " Commits ▸ … ▸ hash (n) ".
     pub text: String,
     /// (stack index, x, width) of each shown segment label.
     pub segments: Vec<(usize, u16, u16)>,
+    /// (x, width) of the " ▸ …" before the shown levels / after them;
+    /// `None` when nothing is left out on that side.
     pub front: Option<(u16, u16)>,
     pub back: Option<(u16, u16)>,
     /// Window starts for the pagers (valid when front/back is Some).
@@ -952,6 +1021,7 @@ pub fn breadcrumb_layout(
     let n = labels.len();
     let widths: Vec<usize> = labels.iter().map(|label| label.chars().count()).collect();
     let base = " Commits".chars().count();
+    // Do the levels from `s` to the deepest all fit? (+1: the closing space.)
     let fits_from = |s: usize| -> bool {
         let mut width = base + if s > 0 { SEP + MORE } else { 0 } + 1;
         for w in &widths[s..] {
@@ -976,8 +1046,11 @@ pub fn breadcrumb_layout(
         width += SEP + w;
         shown += 1;
     }
+    // One level is shown even when it does not fit (none when there are none).
     let shown = shown.max(usize::from(start < n));
     let end = start + shown;
+
+    // Build the text, noting where each click zone starts.
 
     let mut text = String::from(" Commits");
     let mut segments = Vec::new();
@@ -1027,6 +1100,8 @@ pub fn breadcrumb_hit_in(layout: &BreadcrumbLayout, col: u16) -> Option<Breadcru
         .map(|(i, _, _)| BreadcrumbHit::Segment(*i))
 }
 
+// ── search popup: click targets and line layout ──────────────────────────────
+
 /// Click target inside the search popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchPopupHit {
@@ -1034,7 +1109,7 @@ pub enum SearchPopupHit {
     Field(usize),
     /// The clear mark at the right edge of a field row.
     ClearField(usize),
-    /// Bottom button: 0 Search, 1 Cancel, 2 Reset/Undo Reset.
+    /// Bottom button: 0 Search, 1 Cancel, 2 Reset/Undo Reset, 3 Help.
     Button(usize),
     /// The "Full history" checkbox row (shown when the file field has text).
     FullHistoryToggle,
@@ -1042,7 +1117,7 @@ pub enum SearchPopupHit {
     FileAction(usize),
     /// A candidate on the Suggestions line (index into the current list).
     Suggestion(usize),
-    /// The [OR] button on a multi-value row (Author/File/Branch/Tag).
+    /// The [OR] button on a multi-value row (every field but the dates).
     OrAppend(usize),
     /// The "..." pager at the end of the suggestions area: next page.
     SuggestionsMore,
@@ -1061,6 +1136,8 @@ pub struct FieldLineLayout {
     /// First visible char (window start) and how many chars show.
     pub window_start: usize,
     pub window_len: usize,
+    /// Column (from the inner left edge, like every `_x` here) where the
+    /// visible text starts.
     pub text_x: u16,
     /// "..." zones (3 cells each), if the value overflows that side.
     pub left_more_x: Option<u16>,
@@ -1074,6 +1151,10 @@ pub struct FieldLineLayout {
 /// window follows it; unfocused long values window from 0. Buttons stay
 /// inside `inner_width` ("smart": after the text while it fits, pinned at
 /// the right edge once it doesn't).
+///
+/// `value_chars` is the length of the value, `label` the width of the
+/// label column before it; `show_or` / `show_clear` say which buttons the
+/// row has when the value is not empty.
 pub fn layout_field_line(
     inner_width: u16,
     value_chars: usize,
@@ -1083,6 +1164,7 @@ pub fn layout_field_line(
     label: u16,
 ) -> FieldLineLayout {
     const MORE: u16 = 4; // "... " / " ..."
+    // The focused field needs one cell more: the cursor after the text.
     let cursor_cell = u16::from(cursor.is_some());
     let buttons = if value_chars > 0 {
         (if show_clear { CLEAR_MARK_WIDTH } else { 0 })
@@ -1122,6 +1204,8 @@ pub fn layout_field_line(
         None => 0,
     };
     if start == 0 {
+        // Without the left pager more text fits — unless the cursor is
+        // then past the wider window: back to both pagers.
         shown = area.saturating_sub(MORE + cursor_cell).max(1) as usize;
         if let Some(c) = cursor
             && c > shown.saturating_sub(1)
@@ -1156,6 +1240,8 @@ pub const SUGGESTION_INDENT: u16 = 13;
 /// perfectly symmetric.
 pub fn previous_page_start(widths: &[u16], inner_width: u16, current: usize) -> usize {
     let mut start = 0usize;
+    // Walk the pages from the first; stop at the one whose next page is
+    // `current` (or at the last page).
     loop {
         let (placed, more) = layout_suggestions(widths, start, inner_width);
         let next = placed.last().map(|p| p.index + 1).unwrap_or(widths.len());
@@ -1205,6 +1291,7 @@ pub fn layout_suggestions(
     let mut x = SUGGESTION_INDENT + if start > 0 { MORE + 1 } else { 0 };
     let mut i = start.min(widths.len());
     while i < widths.len() {
+        // A candidate wider than a whole line is cut to the line.
         let width = widths[i].min(inner_width.saturating_sub(SUGGESTION_INDENT).max(1));
         if x + width > inner_width {
             line += 1;
@@ -1241,6 +1328,9 @@ pub fn layout_suggestions(
 
 /// Width of the [OR] button on multi-value rows.
 pub const OR_BUTTON_WIDTH: u16 = 6;
+
+// ── popup rectangles (pure) ──────────────────────────────────────────────────
+
 /// Help popup rect for a given line count — ONE source for renderer and
 /// hit-testing (same lesson as the search popup's off-by-one clicks).
 pub fn help_popup_rect_in(lines: usize, area: Rect) -> Rect {
@@ -1310,15 +1400,13 @@ pub fn edit_popup_rect_in(area: Rect) -> Rect {
     crate::ui::helpers::centered_rect(78, 19, area)
 }
 
-/// Confirm popup rect for a given action shape — ONE source for renderer
-/// and hit-testing.
+/// The confirm popup's rectangle — the ONE source for drawing and for
+/// hit-testing.
 ///
 /// As tall as the question needs: borders, a blank row, the DANGER row,
-/// the `lines` of the prompt, a blank row and the buttons. A fixed height
-/// cut the buttons off a prompt of five lines.
-///
-/// 58 % of the screen wide; wider when a line is longer than that leaves
-/// room for (a commit named with its whole message), up to the screen.
+/// the `lines` of the prompt, a blank row and the buttons. 58 % of the
+/// screen wide, and wider when a line needs it (a commit named with its
+/// whole message), up to the screen.
 pub fn confirm_popup_rect_in(dangerous: bool, lines: &[String], area: Rect) -> Rect {
     let danger_row = u16::from(dangerous);
     let needed = lines.len() as u16 + 5 + danger_row;
@@ -1372,15 +1460,14 @@ pub fn file_action_zones() -> [(u16, u16); 5] {
 pub const FULL_HISTORY_LABEL: &str =
     "Full history file search (slower, but captures files changed in merges)";
 
-/// Pure geometry for [`App::search_popup_hit`] — must mirror
-/// `render_search_popup` (inner margin 2/1, 8 field rows, buttons at
-/// fields + 4, `[ label ]` separated by three spaces).
 /// Width of the red `[ clear ]` button.
 pub const CLEAR_MARK_WIDTH: u16 = 9;
 
 // ── search popup row geometry (9 logical fields on 8 visual rows) ──────────
 // The two date fields share one row: `Date: <from> - <to> [ clear ]`.
+/// Rows the fields take in the popup.
 pub const VISUAL_ROWS: u16 = 8;
+/// The row (from 0) the two date fields share.
 pub const DATE_ROW: u16 = 4;
 /// Cells reserved for the From value (dates are 10 chars + padding).
 pub const DATE_FROM_SLOT: u16 = 18; // same as To: full date + cursor, no windowing
@@ -1440,6 +1527,13 @@ fn field_on_row(row: u16, column_in_row: u16) -> crate::app::SearchField {
     }
 }
 
+/// Pure geometry for [`App::search_popup_hit`] — must mirror
+/// `render_search_popup`: inner margin 2/1, 8 field rows, then a blank
+/// row and the suggestion lines. Counted from the end of the suggestion
+/// area's rows (`VISUAL_ROWS + SUGGESTION_LINES`): the file-action row at
+/// +2, the full-history checkbox at +3, the buttons at +5, `[ label ]`
+/// separated by three spaces. The suggestions themselves are hit-tested
+/// by the caller, which has the list that was drawn.
 // The argument list IS the popup state the renderer drew from — bundling it
 // into a struct would just rename the same eight values.
 #[allow(clippy::too_many_arguments)]
@@ -1457,6 +1551,7 @@ pub fn search_popup_hit_in(
     let inner_x = popup.x + 2;
     let inner_y = popup.y + 1;
     let inner_width = popup.width.saturating_sub(4);
+    // ── a field row ──
     if row >= inner_y
         && row < inner_y + VISUAL_ROWS
         && column >= inner_x
@@ -1515,6 +1610,7 @@ pub fn search_popup_hit_in(
         }
         return Some(SearchPopupHit::Field(index));
     }
+    // ── the rows of the file options: only while the File field has text ──
     if row == inner_y + VISUAL_ROWS + SUGGESTION_LINES + 2
         && value_lens[SearchField::File.index()] > 0
     {
@@ -1533,6 +1629,7 @@ pub fn search_popup_hit_in(
     {
         return Some(SearchPopupHit::FullHistoryToggle);
     }
+    // ── the buttons ──
     if row == inner_y + VISUAL_ROWS + SUGGESTION_LINES + 5 {
         let labels = [
             "Search",
@@ -1560,6 +1657,8 @@ pub fn search_popup_hit_in(
 mod search_hit_tests {
     use super::{Rect, SearchPopupHit, layout_suggestions, search_popup_hit_in};
 
+    /// Candidates wrap whole onto three lines; what does not fit goes to
+    /// the next page, which starts where this one ended.
     #[test]
     fn suggestion_wrap_places_lines_and_pager() {
         // Width 40: line fits from x=13 to 40.
@@ -1578,6 +1677,8 @@ mod search_hit_tests {
         assert!(placed2.len() == 4 && more2.is_none(), "last page, no pager");
     }
 
+    /// From page two on the first line starts after the back pager, and
+    /// paging back lands on the start of the page before.
     #[test]
     fn back_pager_shifts_first_line_and_round_trips() {
         use super::previous_page_start;
@@ -1598,6 +1699,9 @@ mod search_hit_tests {
         );
     }
 
+    /// A value longer than its row shows a window around the cursor with
+    /// "..." on the cut sides, the buttons pinned at the right edge; a
+    /// click maps back to the character under it.
     #[test]
     fn long_values_window_pin_buttons_and_page() {
         use super::{char_pos_at, layout_field_line};
@@ -1670,13 +1774,16 @@ mod search_hit_tests {
         assert!(reached_end, "right paging must reach the end");
     }
 
+    /// Clicks in the popup land on the field row, its [ OR ] and
+    /// [ clear ], the shared date row, or a bottom button; the gaps and
+    /// what is outside hit nothing.
     #[test]
     fn hits_fields_clear_and_buttons() {
         use crate::app::SearchField;
         let popup = Rect::new(10, 5, 70, 20);
         let mut lens = [0usize; 9];
         lens[0] = 5; // Quick holds "hello"
-        // inner starts at (12, 6); visual rows 6..14; buttons at row 18.
+        // inner starts at (12, 6); visual rows 6..14; buttons at row 22.
         assert_eq!(
             search_popup_hit_in(popup, false, &lens, 0, 0, true, 20, 6),
             Some(SearchPopupHit::Field(0))

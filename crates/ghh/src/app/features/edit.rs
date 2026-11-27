@@ -14,17 +14,25 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Form state for the commit-edit popup (single-line fields + message preview).
 pub struct EditState {
+    /// The field that has the focus.
     pub field: EditField,
+    /// The whole message. Shown as a preview in the form; changed only
+    /// through the message editor.
     pub message: String,
     pub author_name: String,
     pub author_email: String,
+    /// The commit's date as editable text (`CommitInfo::date_edit_text`).
     pub date: String,
     /// Commit's tz offset; the date field is entered/shown in this zone.
     pub offset_minutes: i32,
+    /// Cursor in the focused field, in chars (not bytes).
     pub cursor: usize,
 }
 
 impl EditState {
+    /// The form filled with the commit's values, focus on the message.
+    /// The caller loads the full message and the e-mail first; without the
+    /// full message the subject stands in.
     pub fn from_commit(commit: &git::CommitInfo) -> Self {
         let message = commit
             .full_message
@@ -42,6 +50,7 @@ impl EditState {
         }
     }
 
+    /// Text of the focused field.
     fn current_value(&self) -> &str {
         match self.field {
             EditField::Message => &self.message,
@@ -64,6 +73,8 @@ impl EditState {
         self.cursor = self.current_value().chars().count();
     }
 
+    /// Insert at the cursor. The cursor counts chars; String wants a byte
+    /// position, hence the lookup.
     pub fn insert_char(&mut self, c: char) {
         let cursor = self.cursor;
         let val = self.current_value_mut();
@@ -76,6 +87,8 @@ impl EditState {
         self.cursor += 1;
     }
 
+    /// Insert pasted text: the fields are one line, so a line break becomes
+    /// a space (and `\r` is dropped).
     pub fn insert_text(&mut self, text: &str) {
         for ch in text.chars() {
             match ch {
@@ -86,6 +99,7 @@ impl EditState {
         }
     }
 
+    /// Backspace.
     pub fn delete_before(&mut self) {
         if self.cursor == 0 {
             return;
@@ -101,6 +115,7 @@ impl EditState {
         self.cursor -= 1;
     }
 
+    /// Delete: the char under the cursor; nothing at the end.
     pub fn delete_at(&mut self) {
         let cursor = self.cursor;
         let val = self.current_value_mut();
@@ -133,6 +148,8 @@ impl EditState {
 // ── App impl: edit mode ───────────────────────────────────────────────────────
 
 impl App {
+    /// Does the form differ from the selected commit? False when there is
+    /// no form or no commit.
     fn edit_has_changes(&self) -> bool {
         let (Some(edit), Some(commit)) = (self.edit.as_ref(), self.selected_commit()) else {
             return false;
@@ -147,6 +164,8 @@ impl App {
             || edit.date != commit.date_edit_text().as_ref()
     }
 
+    /// `e`: open the edit form for the selected commit. Only a commit row:
+    /// not the working tree row, a placeholder or the header of a merge view.
     pub(crate) fn enter_edit(&mut self) {
         let Some(visible_idx) = self.list_state.selected() else {
             return;
@@ -182,11 +201,14 @@ impl App {
         self.status_message = None;
     }
 
+    /// Close the form; nothing was written.
     pub(crate) fn cancel_edit(&mut self) {
         self.edit = None;
         self.nav.pop();
     }
 
+    /// Save from the form: nothing to do without a change; otherwise ask
+    /// first (Yes preselected), or run at once when `App::yes` is set.
     pub(crate) fn save_edit(&mut self) {
         let valid = self
             .list_state
@@ -206,11 +228,15 @@ impl App {
         if self.yes {
             self.execute_save_edit();
         } else {
-            self.nav.push(Mode::Confirm(ConfirmAction::SaveEdit, true));
+            // DANGER: opens on No.
+            self.nav.push(Mode::Confirm(ConfirmAction::SaveEdit, false));
         }
     }
 
     /// Rewrite the commit, reload history, and return to the commit list.
+    /// The rewrite gives the commit and every commit above it a new hash;
+    /// it is recorded, so `U` undoes it. On an error nothing is rewritten
+    /// and the status line says why.
     pub(crate) fn execute_save_edit(&mut self) {
         let commit_idx = self
             .list_state
@@ -225,10 +251,14 @@ impl App {
             return;
         };
 
+        // The date is passed only when it was changed: an untouched date
+        // must stay exactly as it is in the commit.
         let commit_hash = self.commits[commit_idx].hash.clone();
         let orig_date = self.commits[commit_idx].date_edit_text().into_owned();
         let new_date = (edit.date != orig_date).then(|| edit.date.clone());
 
+        // Tip before the rewrite: what `U` (undo) goes back to.
+        let before = git::head_commit_hash(&self.repo_path);
         match git::modify_commit(
             &self.repo_path,
             &commit_hash,
@@ -239,6 +269,8 @@ impl App {
         ) {
             Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {
                 Ok(commits) => {
+                    let edited = &commit_hash[..7.min(commit_hash.len())];
+                    self.record_rewrite(before, format!("Edited commit {edited}"));
                     self.replace_commits(commits);
                     // An edit keeps the order of the list: same commit
                     // index. Not the same row: the reload expands collapsed
@@ -262,6 +294,7 @@ impl App {
         self.nav.reset(Mode::Normal);
     }
 
+    /// Keys of the edit form. Always false: nothing here quits.
     pub(crate) fn handle_edit(&mut self, key: KeyEvent) -> bool {
         let Some(edit) = self.edit.as_mut() else {
             self.nav.reset(Mode::Normal);
@@ -307,6 +340,8 @@ impl App {
         false
     }
 
+    /// Paste into the focused single-line field. The message field takes
+    /// no paste here: it is edited in the message editor.
     pub(crate) fn paste_edit_text(&mut self, text: &str) {
         if let Some(edit) = self.edit.as_mut()
             && edit.field != EditField::Message
@@ -315,6 +350,10 @@ impl App {
         }
     }
 
+    // ── App impl: message editor of the edit form ────────────────
+
+    /// Open the message editor on the form's message, in insert mode, with
+    /// Save selected.
     pub(crate) fn enter_commit_field_editor(&mut self) {
         let msg = self
             .edit
@@ -328,6 +367,8 @@ impl App {
         self.nav.push(Mode::EditCommitField);
     }
 
+    /// Was the message changed in the editor? Blank space at the ends does
+    /// not count. Decides whether Esc asks before it discards.
     pub(crate) fn commit_field_editor_has_changes(&self) -> bool {
         let editor_text = self
             .commit_msg_editor
@@ -343,10 +384,12 @@ impl App {
     }
 
     /// Message editor inside the commit-edit popup. Shared vim bindings live
-    /// in [`editor_keys`]; only the exit decisions are handled here.
+    /// in `app/editor/keys.rs` (`handle_editor_key`); only the exit decisions
+    /// are handled here.
     pub(crate) fn handle_commit_field_editor(&mut self, key: KeyEvent) -> bool {
         // History of messages: Alt+p / Alt+n, and the arrows at the ends
         // of an empty message.
+        // Collected before the editor is borrowed below.
         let existing = self.existing_inputs(crate::app::editor::history::InputKind::Message);
         let Some(editor) = self.commit_msg_editor.as_mut() else {
             self.nav.pop();
@@ -385,6 +428,9 @@ impl App {
         false
     }
 
+    /// Save in the message editor: saves the whole edit (the other fields
+    /// of the form too), after a confirm. An unchanged message only closes
+    /// the editor and returns to the form.
     pub(crate) fn confirm_commit_field_editor(&mut self) {
         let text = self
             .commit_msg_editor
@@ -407,11 +453,13 @@ impl App {
         } else {
             self.nav.push(Mode::Confirm(
                 ConfirmAction::SaveEditFromMessageEditor,
-                true,
+                false,
             ));
         }
     }
 
+    /// The confirm said yes: take the editor's text as the message, remember
+    /// it for the message history, and rewrite the commit.
     pub(crate) fn save_commit_field_editor_confirmed(&mut self) {
         if let Some(editor) = self.commit_msg_editor.take() {
             let text = editor.text();
@@ -424,11 +472,13 @@ impl App {
         self.execute_save_edit();
     }
 
+    /// Close the message editor without taking its text; back to the form.
     pub(crate) fn discard_commit_field_editor(&mut self) {
         self.commit_msg_editor = None;
         self.nav.pop();
     }
 
+    /// Paste into the message editor; a paste switches it to insert mode.
     pub(crate) fn paste_commit_field_editor(&mut self, text: &str) {
         if let Some(editor) = self.commit_msg_editor.as_mut() {
             editor.insert_mode = true;
@@ -511,5 +561,197 @@ mod tests {
             "the reload expanded the merge: a kept row number is another commit"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{app_with, linear, press, press_all};
+    use crate::app::models::{ConfirmAction, EditField, Mode};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// The edit form of commit 1 of four.
+    fn form(name: &str) -> App {
+        let mut app = app_with(linear(4), name);
+        app.yes = false;
+        app.select_commit_idx(1);
+        press(&mut app, KeyCode::Char('e'));
+        assert!(matches!(app.mode(), Mode::Edit));
+        app
+    }
+
+    fn field(app: &App) -> EditField {
+        app.edit.as_ref().unwrap().field
+    }
+
+    #[test]
+    fn form_starts_on_the_message_with_the_values_of_the_commit() {
+        let app = form("edit-form-start");
+        let edit = app.edit.as_ref().unwrap();
+        assert_eq!(edit.field, EditField::Message);
+        assert_eq!(edit.message, "subject-1\n\nbody of 1");
+        assert_eq!(edit.author_name, "Author 1");
+        assert_eq!(edit.author_email, "a1@example.com");
+        assert_eq!(edit.date, app.commits[1].date_edit_text());
+        assert_eq!(
+            app.current_screen(),
+            crate::events::models::ScreenId::CommitEdit
+        );
+    }
+
+    #[test]
+    fn tab_and_arrows_walk_the_fields_around_both_ends() {
+        use EditField::{AuthorEmail, AuthorName, Date, Message};
+        let mut app = form("edit-form-fields");
+        let mut seen = Vec::new();
+        for code in [KeyCode::Tab, KeyCode::Down, KeyCode::Tab, KeyCode::Down] {
+            press(&mut app, code);
+            seen.push(field(&app));
+        }
+        assert_eq!(seen, vec![AuthorName, AuthorEmail, Date, Message]);
+        seen.clear();
+        for code in [KeyCode::BackTab, KeyCode::Up, KeyCode::BackTab, KeyCode::Up] {
+            press(&mut app, code);
+            seen.push(field(&app));
+        }
+        assert_eq!(seen, vec![Date, AuthorEmail, AuthorName, Message]);
+        // The cursor is put at the end of the field entered.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.edit.as_ref().unwrap().cursor, "Author 1".chars().count());
+    }
+
+    #[test]
+    fn typing_edits_the_field_at_the_cursor() {
+        let mut app = form("edit-form-typing");
+        press(&mut app, KeyCode::Tab);
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Char('!'),
+                KeyCode::Home,
+                KeyCode::Char('>'),
+                KeyCode::Right,
+                KeyCode::Delete,
+                KeyCode::End,
+                KeyCode::Left,
+                KeyCode::Backspace,
+            ],
+        );
+        assert_eq!(app.edit.as_ref().unwrap().author_name, ">Athor !");
+        // Shift is a capital; Ctrl and Alt chords are not text.
+        app.process_key(KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT));
+        app.process_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        app.process_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT));
+        assert_eq!(app.edit.as_ref().unwrap().author_name, ">Athor Z!");
+        // Stops at the ends of the text.
+        press_all(&mut app, &[KeyCode::Home, KeyCode::Left, KeyCode::Backspace]);
+        press_all(&mut app, &[KeyCode::End, KeyCode::Right, KeyCode::Delete]);
+        assert_eq!(app.edit.as_ref().unwrap().author_name, ">Athor Z!");
+    }
+
+    /// The message is shown, not typed into, in the form: its keys do
+    /// nothing there.
+    #[test]
+    fn message_field_of_the_form_is_read_only() {
+        let mut app = form("edit-form-message");
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Char('x'),
+                KeyCode::Backspace,
+                KeyCode::Delete,
+                KeyCode::Left,
+                KeyCode::Home,
+            ],
+        );
+        let edit = app.edit.as_ref().unwrap();
+        assert_eq!(edit.message, "subject-1\n\nbody of 1");
+        assert_eq!(edit.cursor, edit.message.chars().count());
+        assert!(!app.can_paste_here(), "nothing is pasted into it either");
+        app.handle_paste("pasted".into());
+        assert_eq!(app.edit.as_ref().unwrap().message, "subject-1\n\nbody of 1");
+    }
+
+    /// A paste goes into the field that has the cursor, on one line.
+    #[test]
+    fn paste_goes_into_the_field_as_one_line() {
+        let mut app = form("edit-form-paste");
+        press_all(&mut app, &[KeyCode::Tab, KeyCode::Home]);
+        assert!(app.can_paste_here());
+        app.handle_paste("Dr.\r\n".into());
+        assert_eq!(app.edit.as_ref().unwrap().author_name, "Dr. Author 1");
+    }
+
+    #[test]
+    fn enter_on_the_message_opens_the_message_editor() {
+        let mut app = form("edit-form-editor");
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitField));
+        let editor = app.commit_msg_editor.as_ref().unwrap();
+        assert_eq!(editor.lines, vec!["subject-1", "", "body of 1"]);
+        assert!(editor.insert_mode, "ready to type");
+        assert!(app.editor_save_selected);
+        assert_eq!(
+            app.current_screen(),
+            crate::events::models::ScreenId::CommitEditMessage
+        );
+    }
+
+    #[test]
+    fn enter_on_another_field_without_a_change_saves_nothing() {
+        let mut app = form("edit-form-no-change");
+        press_all(&mut app, &[KeyCode::Tab, KeyCode::Enter]);
+        assert!(matches!(app.mode(), Mode::Edit));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("No changes to save.")
+        );
+    }
+
+    /// A changed field: Enter asks before history is rewritten; No goes
+    /// back to the form with what was typed.
+    #[test]
+    fn enter_on_a_changed_field_asks_before_rewriting() {
+        let mut app = form("edit-form-confirm");
+        press_all(
+            &mut app,
+            &[KeyCode::Tab, KeyCode::Char('!'), KeyCode::Enter],
+        );
+        let Mode::Confirm(action, yes) = app.mode().clone() else {
+            panic!("no question: {:?}", app.mode());
+        };
+        assert_eq!(action, ConfirmAction::SaveEdit);
+        assert!(action.is_dangerous());
+        assert!(!yes, "DANGER: opens on No");
+        assert_eq!(action.prompt_lines()[0], "Rewrite commit history?");
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::Edit));
+        assert_eq!(app.edit.as_ref().unwrap().author_name, "Author 1!");
+        assert_eq!(app.commits[1].author_name, "Author 1", "nothing rewritten");
+    }
+
+    #[test]
+    fn esc_cancels_the_form_and_keeps_the_commit() {
+        let mut app = form("edit-form-esc");
+        press_all(&mut app, &[KeyCode::Tab, KeyCode::Char('!')]);
+        assert!(!press(&mut app, KeyCode::Esc));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(app.edit.is_none());
+        assert_eq!(app.selected_commit_index(), Some(1));
+        assert_eq!(app.commits[1].author_name, "Author 1");
+        // Opened again, the form starts from the commit, not from the draft.
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.edit.as_ref().unwrap().author_name, "Author 1");
+    }
+
+    /// `q` is a letter in the form: it does not quit.
+    #[test]
+    fn q_is_text_in_the_form() {
+        let mut app = form("edit-form-q");
+        assert!(!press(&mut app, KeyCode::Char('q')), "on the message: nothing");
+        press(&mut app, KeyCode::Tab);
+        assert!(!press(&mut app, KeyCode::Char('q')));
+        assert_eq!(app.edit.as_ref().unwrap().author_name, "Author 1q");
     }
 }

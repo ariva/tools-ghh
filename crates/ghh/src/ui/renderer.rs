@@ -1,19 +1,33 @@
+//! Draws one frame: picks the screen for the current mode, then lays the
+//! mouse selection, the dimming behind a popup, the popup of the mode, and
+//! the About, help and context-menu overlays on top, in that order.
+
 use crate::app::{App, ConfirmAction, Mode};
 use crate::ui::popups;
 use ratatui::{Frame, layout::Rect, style::Color};
 
+/// Paints the mouse selection over what was just drawn and reads the
+/// selected text back from the screen buffer into `selection.text`.
+///
+/// The one-shot requests of the mouse (word under the click, next word,
+/// to the end of the row, to the end of the pane, the whole pane) are
+/// worked out here and then cleared: only the drawn buffer knows where
+/// the words are. Must run after the screen is drawn and before any popup.
 fn render_text_selection(frame: &mut Frame, app: &mut App) {
     let Some(selection) = app.text_selection.as_mut() else {
         return;
     };
     let area = frame.area();
     let buffer = frame.buffer_mut();
+    // The pane of the selection, kept inside the screen (it may have
+    // shrunk since the click).
     let panel_start_column = selection.panel_start_column.max(area.x);
     let panel_start_row = selection.panel_start_row.max(area.y);
     let panel_end_column = selection
         .panel_end_column
         .min(area.right().saturating_sub(1));
     let panel_end_row = selection.panel_end_row.min(area.bottom().saturating_sub(1));
+    // ── One-shot requests: each changes the corners once ──
     if selection.select_word {
         let row = selection.start_row.max(panel_start_row).min(panel_end_row);
         let column = selection
@@ -61,6 +75,7 @@ fn render_text_selection(frame: &mut Frame, app: &mut App) {
         selection.end_row = panel_end_row;
         selection.select_all_panel = false;
     }
+    // ── Corners in reading order: a drag up or left gives them swapped ──
     let (start_row, start_column, end_row, end_column) =
         if (selection.start_row, selection.start_column)
             <= (selection.end_row, selection.end_column)
@@ -81,6 +96,9 @@ fn render_text_selection(frame: &mut Frame, app: &mut App) {
         };
     let start_row = start_row.max(panel_start_row).min(panel_end_row);
     let end_row = end_row.max(panel_start_row).min(panel_end_row);
+    // ── Paint the cells and collect their text ──
+    // The first row starts at the start column, the last ends at the end
+    // column, rows between them take the full width of the pane.
     let mut lines = Vec::new();
     for row in start_row..=end_row {
         let left = if row == start_row {
@@ -105,12 +123,17 @@ fn render_text_selection(frame: &mut Frame, app: &mut App) {
         }
         lines.push(line.trim_end().to_string());
     }
+    // A selection grown to the end of the pane, or over all of it, comes
+    // with its text ready: the pane's own lines, not only the rows that
+    // fit on screen.
     selection.text = selection
         .all_panel_text
         .clone()
         .unwrap_or_else(|| lines.join("\n"));
 }
 
+/// Dims every cell outside `popup`, so the popup stands out from the
+/// screen behind it. With no rectangle the whole screen is dimmed.
 fn render_modal_overlay(frame: &mut Frame, popup: Option<Rect>) {
     let area = frame.area();
     let buffer = frame.buffer_mut();
@@ -130,6 +153,7 @@ fn render_modal_overlay(frame: &mut Frame, popup: Option<Rect>) {
     }
 }
 
+/// Draws the whole frame for the current state of the app.
 pub fn render(frame: &mut Frame, app: &mut App) {
     render_frame(frame, app);
     // After drawing, so the positions are the ones the frame really shows
@@ -137,13 +161,27 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     app.remember_drawn_scroll();
 }
 
+/// The frame itself: screen, selection, dimming, then the popups. Later
+/// layers cover earlier ones, so the order of the blocks is the stacking
+/// order.
 fn render_frame(frame: &mut Frame, app: &mut App) {
     // Debugger overlay takes the whole screen.
     if matches!(app.mode(), Mode::Debugger) {
         super::screens::render_debugger(frame, app);
+        // This branch returns early, so it draws its help itself.
+        if app.show_help {
+            popups::render_help_popup(
+                frame,
+                app.help_title(),
+                &app.help_lines(),
+                app.help_scroll,
+                frame.area(),
+            );
+        }
         return;
     }
 
+    // ── Search: the commit list with the search popup over it ──
     if matches!(app.mode(), Mode::Search) {
         super::screens::render_normal(frame, app, frame.area(), false);
         render_text_selection(frame, app);
@@ -173,6 +211,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
 
     let area = frame.area();
 
+    // ── Which screen lies under the popup of this mode ──
+    // A popup replaces the mode of its screen, so the screen is found
+    // from what the popup asks about.
     let under_staging = matches!(
         &app.mode(),
         Mode::Staging
@@ -220,10 +261,14 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
 
     render_text_selection(frame, app);
 
+    // ── Popups ──
+    // A context menu is small and opens at the pointer: nothing is dimmed
+    // for it.
     if app.popup_visible() && app.context_menu.is_none() {
         render_modal_overlay(frame, app.modal_popup_rect());
     }
 
+    // Help covers the popup of the mode instead of stacking on it.
     let render_mode_popup = !app.show_help;
 
     if render_mode_popup
@@ -296,6 +341,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         );
     }
 
+    // ── Overlays that are not modes: About, help, context menu ──
     if app.show_about {
         popups::render_about_popup(frame, area);
     }

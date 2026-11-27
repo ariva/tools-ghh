@@ -2,7 +2,8 @@
 //! plus a per-repo `.ghh-settings.json` override.
 //!
 //! Merge order (later wins, field by field): built-in defaults ← global
-//! `defaults` ← global `repos[<key>]` ← local `.ghh-settings.json`.
+//! `defaults` ← global `repos[<key>]` ← local `.ghh-settings.json` ←
+//! global `overrides`.
 //! The repo key is the repository directory name.
 //!
 //! All of them can be changed in the Options view (`settings_list.rs` is
@@ -16,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+// ── pane sizes and what the views show ──────────────────────────────────────
 
 /// Pane split preferences. Percentages (not cells) so a saved layout adapts
 /// to any terminal size; only the details footer is an absolute row count.
@@ -55,6 +58,7 @@ pub struct PaneSizes {
 }
 
 impl PaneSizes {
+    /// The upper pane starts at 40% in every view.
     const fn new(list_pct: u16, details_height: u16) -> Self {
         Self {
             list_pct,
@@ -63,6 +67,7 @@ impl PaneSizes {
         }
     }
 
+    /// Same limits as `Splits::clamped`.
     fn clamped(self) -> Self {
         Self {
             list_pct: self.list_pct.clamp(15, 85),
@@ -81,6 +86,7 @@ impl Default for PaneSizes {
 }
 
 impl Splits {
+    /// The sizes when no settings file gives any.
     pub const DEFAULT: Self = Self {
         list_pct: 40,
         diff_info_pct: 40,
@@ -165,7 +171,9 @@ impl Default for ForcePush {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Menu {
+    /// The Options view is named in the strip.
     pub options: bool,
+    /// The Undo view is named in the strip.
     pub undo: bool,
 }
 
@@ -201,6 +209,8 @@ impl Default for SidePanes {
     }
 }
 
+// ── debug screen and log file ───────────────────────────────────────────────
+
 /// Trace log file settings (`logs: {…}` object form).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -228,7 +238,7 @@ pub const DEFAULT_LOG_PATH: &str = "/tmp/ghh/logs.txt";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DebugSettings {
-    /// Minimum trace level shown. Default TRACE (show all).
+    /// Minimum trace level shown. Default INFO.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_level: Option<String>,
     /// Show app events (KEY/SCRN/ACT rows). Default true.
@@ -240,7 +250,9 @@ pub struct DebugSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DebugSetting {
+    /// `debug: "INFO"`: the level only.
     Level(String),
+    /// `debug: { log_level, log_events }`.
     Full(DebugSettings),
 }
 
@@ -248,24 +260,33 @@ pub enum DebugSetting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum LogsSetting {
+    /// `logs: "/tmp/x.log"`: the path only.
     Path(String),
+    /// `logs: { path, enabled, log_level, log_events }`.
     Full(LogSettings),
 }
+
+// ── the settings of one repository ──────────────────────────────────────────
 
 /// One repo's (or the global `defaults`) settings; every field optional so
 /// files only state what they override.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoSettings {
+    /// Identity, written by the app on save: the last segment of the
+    /// origin URL, or the repository's directory name without an origin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub short_name: Option<String>,
+    /// Identity: the canonical path of the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Identity: the URL of the `origin` remote, when there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// "simple" | "graph" | "focused" (see `CommitListView::label`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// The diff pane beside the commit list is open. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_details: Option<bool>,
     /// Debug screen settings: level string ("INFO") or object
@@ -278,8 +299,11 @@ pub struct RepoSettings {
     /// SS). "off"/"" path or enabled:false disables. CLI --logs overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logs: Option<LogsSetting>,
+    /// Pane sizes of every view. A file that gives a part of them gets
+    /// the defaults for the rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub splits: Option<Splits>,
+    /// The panes beside the lists of the other views, shown or hidden.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_panes: Option<SidePanes>,
     /// Seconds between checks for changes made outside the app while the
@@ -291,8 +315,8 @@ pub struct RepoSettings {
     /// else `main`, else `master`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_branch: Option<String>,
-    /// Where the undo journal of branch changes lives: "disk" (default,
-    /// `u` works after a restart) or "session" (forgotten on quit).
+    /// Where the undo journal lives: "disk" (default, undo still works
+    /// after a restart) or "session" (forgotten on quit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undo_journal: Option<String>,
     /// How many undo entries are kept (1-200). Default 20.
@@ -348,6 +372,8 @@ pub struct RepoSettings {
 impl RepoSettings {
     /// Field-wise merge: `other`'s set fields win.
     fn overlay(&mut self, other: &RepoSettings) {
+        // Every field of `RepoSettings` needs a line below, or what a
+        // file says for it is lost in the merge.
         macro_rules! take {
             ($field:ident) => {
                 if other.$field.is_some() {
@@ -429,6 +455,8 @@ impl RepoSettings {
     }
 }
 
+// ── the global file and the merge ───────────────────────────────────────────
+
 /// Which app build first wrote this settings file. Stamped once when
 /// missing and never overwritten after that (future upgrade/migration
 /// logic will key off it).
@@ -442,6 +470,7 @@ pub struct AppInfo {
 }
 
 impl AppInfo {
+    /// The build that is running.
     pub fn current() -> Self {
         Self {
             name: env!("CARGO_BIN_NAME").into(),
@@ -456,6 +485,7 @@ impl AppInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsFile {
+    /// The build that first wrote the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<AppInfo>,
     /// God level: applied AFTER everything else (defaults, repo entry,
@@ -464,7 +494,11 @@ pub struct SettingsFile {
     /// right before the defaults (debug/logs) block in the written file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overrides: Option<RepoSettings>,
+    /// Applied to every repository. Written by hand; the app never
+    /// writes into it.
     pub defaults: RepoSettings,
+    /// One entry per repository, keyed by its directory name. The app
+    /// writes these.
     pub repos: BTreeMap<String, RepoSettings>,
 }
 
@@ -490,10 +524,16 @@ pub fn resolve(
     resolved
 }
 
+// ── loaded settings and reading the files ───────────────────────────────────
+
 /// Loaded settings plus where to write them back.
 pub struct Settings {
+    /// Empty in unit tests of the app: nothing is read or written then.
     global_path: PathBuf,
+    /// `<repo>/.ghh-settings.json`, whether it exists or not.
     local_path: PathBuf,
+    /// Directory name of the repository: its key in `repos` of the
+    /// global file.
     pub repo_key: String,
     /// Effective settings for this repo after the full merge.
     pub resolved: RepoSettings,
@@ -510,6 +550,7 @@ pub struct Settings {
     stamps: [FileStamp; 2],
 }
 
+/// Modification time and size of a file; `None` when it is not there.
 type FileStamp = Option<(std::time::SystemTime, u64)>;
 
 fn file_stamp(path: &Path) -> FileStamp {
@@ -531,6 +572,8 @@ pub struct Layers {
 }
 
 impl Layers {
+    /// The four sections as the files have them; one that is missing is
+    /// empty.
     fn of(global: &SettingsFile, repo_key: &str, local: Option<&RepoSettings>) -> Self {
         Self {
             defaults: global.defaults.clone(),
@@ -555,6 +598,8 @@ fn read_checked<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, 
 /// Settings files are parsed as JSON5, so hand-edited files may use
 /// comments, trailing commas, unquoted keys… The app itself always writes
 /// plain pretty JSON (every JSON document is valid JSON5).
+/// `None` for a file that is missing and for one that does not parse;
+/// `read_checked` tells the two apart.
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     json5::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
@@ -569,6 +614,8 @@ pub fn global_settings_path() -> PathBuf {
         .join("ghh")
         .join("ghh-settings.json")
 }
+
+// ── what is written: only what differs from the inherited values ────────────
 
 /// `debug:` normalized to (level, show_events) with every default filled.
 fn debug_norm(setting: Option<&DebugSetting>) -> (String, bool) {
@@ -630,6 +677,7 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     if same(&entry.watch_secs, &defaults.watch_secs, 2) {
         entry.watch_secs = None;
     }
+    // No built-in value to compare with: only what `defaults` says too.
     if entry.main_branch == defaults.main_branch {
         entry.main_branch = None;
     }
@@ -691,6 +739,7 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
 /// without destroying comments in) the rest of the file.
 struct Json5Scanner<'a> {
     bytes: &'a [u8],
+    /// Byte offset of the next byte to look at.
     pos: usize,
 }
 
@@ -702,6 +751,7 @@ impl<'a> Json5Scanner<'a> {
         }
     }
 
+    /// The byte at `pos`; `None` at the end of the text.
     fn cur(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
@@ -736,6 +786,8 @@ impl<'a> Json5Scanner<'a> {
         let quote = self.bytes[self.pos];
         self.pos += 1;
         while let Some(byte) = self.cur() {
+            // A backslash takes the next byte with it, so an escaped
+            // quote does not end the string.
             self.pos += if byte == b'\\' { 2 } else { 1 };
             if byte == quote {
                 return;
@@ -761,6 +813,8 @@ impl<'a> Json5Scanner<'a> {
                                 return;
                             }
                         }
+                        // Strings and comments are stepped over whole: a
+                        // brace inside one must not be counted.
                         b'"' | b'\'' => self.skip_string(),
                         b'/' => {
                             let before = self.pos;
@@ -793,6 +847,8 @@ impl<'a> Json5Scanner<'a> {
             quote @ (b'"' | b'\'') => {
                 let start = self.pos + 1;
                 self.skip_string();
+                // The key is what lies between the quotes; none when the
+                // string was never closed.
                 std::str::from_utf8(&self.bytes[start..self.pos.saturating_sub(1)])
                     .ok()
                     .map(str::to_owned)
@@ -896,6 +952,8 @@ fn splice_repo_entry(text: &str, repo_key: &str, entry_json: &str) -> Option<Str
                 .map(|(_, key_start, _)| line_indent(text, *key_start))
                 .unwrap_or_else(|| format!("{parent_indent}  "));
             let brace = repos_span.start;
+            // The only entry of an empty object takes no comma and ends
+            // the line, so the `}` of repos gets a line of its own.
             let insertion = if repo_entries.is_empty() {
                 format!(
                     "\n{entry_indent}\"{repo_key}\": {}\n{parent_indent}",
@@ -916,6 +974,8 @@ fn splice_repo_entry(text: &str, repo_key: &str, entry_json: &str) -> Option<Str
     }
 }
 
+/// The whole file again as plain pretty JSON: comments in it are lost.
+/// For seeding and for when the splice does not work. Errors are ignored.
 fn write_global(path: &Path, file: &SettingsFile) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1159,6 +1219,8 @@ pub fn write_example_file(dir: &Path) {
     let _ = std::fs::write(&path, format!("{stamp}\n{body}"));
 }
 
+// ── repository identity and the log path ────────────────────────────────────
+
 /// `origin` remote URL, if the repo has one.
 pub fn origin_url(repo_path: &Path) -> Option<String> {
     let output = Command::new("git")
@@ -1235,7 +1297,12 @@ pub fn expand_log_pattern(
     out
 }
 
+// ── Settings impl: load, reload, save ───────────────────────────────────────
+
 impl Settings {
+    /// The settings of the repository at `repo_path`: the global file
+    /// plus `<repo>/.ghh-settings.json`. Never fails. In unit tests no
+    /// file is read and every setting is its default.
     pub fn load(repo_path: &Path) -> Self {
         // Unit tests build Apps against temp repos; their behavior must not
         // depend on the developer's real config files.
@@ -1287,6 +1354,7 @@ impl Settings {
         if seed && global_path.parent().is_some() {
             write_global(&global_path, &global);
         }
+        // A local file that is there keeps being updated on save.
         let save_local = local_path.exists();
         let local = read_json::<RepoSettings>(&local_path);
         tracing::info!(
@@ -1334,12 +1402,12 @@ impl Settings {
         ))
     }
 
-    /// Did somebody else write a settings file since it was last read or
-    /// written here? `None`: no. Else the files are read again: `Ok` with
-    /// what they resolved to before, so the caller sees what is new in
-    /// `on_file`; `Err` when a file cannot be understood — what was read
-    /// before stays, and the error is not reported again until the file
-    /// changes once more.
+    /// Has a settings file been written by somebody else since it was last
+    /// read or written here? `None`: no. Otherwise the files are read
+    /// again. `Ok` holds what they resolved to before, so the caller can
+    /// compare it with `on_file`. `Err`: a file cannot be understood — what
+    /// was read before stays, and the error is not reported again until
+    /// the file changes once more.
     pub fn changed_on_disk(&mut self) -> Option<Result<RepoSettings, String>> {
         let stamps = [file_stamp(&self.global_path), file_stamp(&self.local_path)];
         if stamps == self.stamps {
@@ -1380,6 +1448,8 @@ impl Settings {
             .as_deref()
             .and_then(|text| json5::from_str(text).ok())
             .unwrap_or_default();
+        // A file without the `app` stamp or the `overrides` section gets
+        // them now, and that takes the full rewrite.
         let needs_seed = global.app.is_none() || global.overrides.is_none();
         global.app.get_or_insert_with(AppInfo::current);
         global.overrides.get_or_insert_with(RepoSettings::default);
@@ -1467,6 +1537,8 @@ mod tests {
         assert_eq!(base.origin.as_deref(), Some("git@host:org/repo.git")); // added
     }
 
+    /// A plain JSON file with `defaults` and one repository reads; what
+    /// it does not name stays unset.
     #[test]
     fn parses_example_settings_file() {
         let json = r#"{
@@ -1537,6 +1609,8 @@ mod tests {
         );
     }
 
+    /// A hand-written global file with comments in the places a splice
+    /// must leave alone.
     const COMMENTED: &str = r#"{
   // stamp comment
   app: { name: 'ghh' },
@@ -1731,6 +1805,8 @@ mod tests {
         );
     }
 
+    /// The `app` stamp is filled in only when it is missing; the stamp of
+    /// an older build stays.
     #[test]
     fn app_info_stamped_once_never_overwritten() {
         // Missing: stamped with the current build.
@@ -1782,6 +1858,8 @@ mod tests {
         assert_eq!(strip_inherited(entry, &RepoSettings::default()).side_panes, Some(panes));
     }
 
+    /// Sizes out of range are pulled into it. Each view has its own
+    /// defaults, also for a file written before the views had sizes.
     #[test]
     fn splits_clamp_keeps_panes_usable() {
         let wild = Splits {

@@ -14,6 +14,7 @@ use crate::git::{self, StageState};
 /// A soft reset the user is being asked about.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingReset {
+    /// The current branch: the one that is reset.
     pub branch: String,
     /// Where the branch is now; asked again right before the reset.
     pub before: String,
@@ -23,20 +24,28 @@ pub struct PendingReset {
     pub stash: bool,
 }
 
+/// The first 7 characters of a hash, as shown in messages.
 fn short(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
 
+/// A line of the question, cut to 52 columns.
 fn fit(text: &str) -> String {
     crate::ui::helpers::truncate(text, 52)
 }
 
+/// "1 commit", "3 commits".
 fn commits(n: usize) -> String {
     format!("{n} commit{}", if n == 1 { "" } else { "s" })
 }
 
 impl App {
     /// Context menu: "Reset branch to here, keep changes staged…".
+    /// Refuses with a status line when there is nothing to reset (no
+    /// branch, the tip itself, a commit that is not on the branch) or
+    /// when a pull or a git operation is unfinished. Otherwise asks:
+    /// about uncommitted changes first when there are any, then the
+    /// DANGER confirm.
     pub(crate) fn ask_reset_soft_to_selected(&mut self) {
         let repo = self.repo_path.clone();
         let Some(commit) = self.selected_commit().cloned() else {
@@ -60,6 +69,7 @@ impl App {
         let Some(before) = git::ref_hash(&repo, &format!("refs/heads/{branch}")) else {
             return;
         };
+        // Only a commit below the tip of the current branch can be reset to.
         let at = short(&commit.hash).to_string();
         if commit.hash == before {
             self.status_message = Some(format!("{branch} is at {at} already: nothing to reset."));
@@ -100,6 +110,8 @@ impl App {
                 ..pending.clone()
             }),
         );
+        // Something staged: stashing is the first (default) option. Nothing
+        // staged: leaving the changes alone is.
         let (lines, options) = if staged > 0 {
             (
                 vec![
@@ -154,6 +166,7 @@ impl App {
         let upstream = git::upstream_of(&repo, &pending.branch)
             .filter(|name| git::ref_hash(&repo, &format!("refs/remotes/{name}")).is_some());
         let pushed = upstream.as_ref().map_or(0, |name| {
+            // Commits of the range the tracked branch does not have.
             let unpushed = git::count_commits(
                 &repo,
                 &[&pending.before, "--not", &pending.target, &format!("refs/remotes/{name}")],
@@ -205,7 +218,9 @@ impl App {
         ));
     }
 
-    /// The DANGER confirm was answered Yes.
+    /// The DANGER confirm was answered Yes: stash when asked to, reset,
+    /// record the undo. Nothing is reset when the branch moved since the
+    /// question was asked.
     pub(crate) fn execute_reset_soft(&mut self, pending: PendingReset) {
         let repo = self.repo_path.clone();
         let head = format!("refs/heads/{}", pending.branch);
@@ -218,6 +233,7 @@ impl App {
                 pending.branch
             ));
         }
+        // The hash of the stash made; `None` when none was asked for or there was nothing to stash.
         let stashed = if pending.stash {
             match git::stash_all(&repo, &format!("ghh: before reset of {}", pending.branch)) {
                 Ok(hash) => hash,
@@ -281,12 +297,14 @@ mod tests {
         app.status_message.as_deref().unwrap_or("")
     }
 
+    /// Read the commit list and HEAD again, as the app does after a change.
     fn reload(app: &mut App, dir: &Path) {
         let commits = git::load_commits(dir, app.commit_sort).unwrap();
         app.replace_commits(commits);
         app.head_hash = git::head_commit_hash(dir);
     }
 
+    /// Select the commit with this message; its hash.
     fn select(app: &mut App, message: &str) -> String {
         let idx = (app.commits.iter())
             .position(|c| c.message == message)
@@ -295,6 +313,7 @@ mod tests {
         app.commits[idx].hash.clone()
     }
 
+    /// The open confirm: its text, whether it is DANGER, whether Yes is selected.
     fn question(app: &App) -> (String, bool, bool) {
         match app.mode() {
             Mode::Confirm(action, yes) => {
@@ -304,6 +323,7 @@ mod tests {
         }
     }
 
+    /// Paths of the files that have staged changes.
     fn staged(dir: &Path) -> Vec<String> {
         git::load_status(dir)
             .unwrap()

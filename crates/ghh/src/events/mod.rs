@@ -1,3 +1,6 @@
+//! App events: the bus that collects them (`bus`) and what they are
+//! (`models`). The debugger screen and the log file show them.
+
 pub mod bus;
 pub mod models;
 

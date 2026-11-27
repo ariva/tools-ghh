@@ -1,3 +1,8 @@
+//! Commit history: loading the commit list (order from `git rev-list`,
+//! metadata from libgit2), what a commit changed (stats, diff, patch, file
+//! search), and the two rewrites done in-process — editing a commit and
+//! squashing a range.
+
 use crate::git::error::{Error, Result};
 use crate::git::models::{CommitInfo, CommitStats, RefKind, RefLabel};
 use chrono::{NaiveDate, NaiveDateTime};
@@ -7,12 +12,23 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+// ── refs, counts, commit-graph ───────────────────────────────────────────────
+
+/// Where the time of one batch of [`load_commits_progressive`] went. Ends up
+/// in the startup performance metrics.
 #[derive(Debug, Default)]
 pub struct ProgressiveLoadTimings {
+    /// Opening the repository and starting `git rev-list`. Only on the first
+    /// batch; `None` on the later ones.
     pub git_spawn: Option<Duration>,
+    /// Allocating the buffers. Only on the first batch, like `git_spawn`.
     pub data_init: Option<Duration>,
+    /// Reading hashes and commit metadata since the previous batch.
     pub read_parse: Duration,
+    /// Resolving parents and copying the list for a partial batch. Zero for
+    /// the final batch: it hands over the list itself.
     pub snapshot_clone: Duration,
+    /// Not measured: always zero.
     pub process_wait: Duration,
 }
 
@@ -20,6 +36,8 @@ pub struct ProgressiveLoadTimings {
 /// Annotated tags are peeled to their target commit, like gitk does.
 pub fn load_ref_labels(repo_path: &Path) -> HashMap<String, Vec<RefLabel>> {
     let mut map: HashMap<String, Vec<RefLabel>> = HashMap::new();
+    // A repository that cannot be read has no labels: the list is drawn
+    // without them, no error.
     let Ok(repo) = Repository::open(repo_path) else {
         return map;
     };
@@ -39,7 +57,7 @@ pub fn load_ref_labels(repo_path: &Path) -> HashMap<String, Vec<RefLabel>> {
         } else if r.is_tag() {
             RefKind::Tag
         } else {
-            continue;
+            continue; // notes, stashes and other refs are not shown
         };
         let Some(name) = r.shorthand().map(String::from) else {
             continue;
@@ -68,6 +86,9 @@ pub fn load_ref_labels(repo_path: &Path) -> HashMap<String, Vec<RefLabel>> {
     map
 }
 
+/// Number of commits reachable from `HEAD`, counted by git itself: known
+/// long before the whole list is loaded. An error on a branch without
+/// commits.
 pub fn count_head_commits(repo_path: &Path) -> Result<usize> {
     let output = Command::new("git")
         .arg("-C")
@@ -80,6 +101,9 @@ pub fn count_head_commits(repo_path: &Path) -> Result<usize> {
     Ok(String::from_utf8(output.stdout)?.trim().parse()?)
 }
 
+/// Writes a commit-graph file when the repository has none, so the next
+/// history walk starts faster. `Ok(true)` when one was written, `Ok(false)`
+/// when one (single file or split chain) was already there.
 pub fn ensure_commit_graph(repo_path: &Path) -> Result<bool> {
     let monolithic = resolve_git_path(repo_path, "objects/info/commit-graph")?;
     let split_chain = resolve_git_path(repo_path, "objects/info/commit-graphs/commit-graph-chain")?;
@@ -99,6 +123,8 @@ pub fn ensure_commit_graph(repo_path: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// Absolute path of a file inside the git directory, as git itself resolves
+/// it (a linked worktree keeps its objects in the main repository).
 fn resolve_git_path(repo_path: &Path, git_path: &str) -> Result<std::path::PathBuf> {
     let output = Command::new("git")
         .arg("-C")
@@ -123,12 +149,15 @@ fn resolve_git_path(repo_path: &Path, git_path: &str) -> Result<std::path::PathB
 /// is gitk's "Strictly sort by date" option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CommitSort {
+    /// A branch's commits stay together; children always above parents.
     #[default]
     Topo,
+    /// Newest first across branches, children still above their parents.
     Date,
 }
 
 impl CommitSort {
+    /// The same order for the libgit2 walk used when `git rev-list` fails.
     fn libgit2_sorting(self) -> Sort {
         match self {
             Self::Topo => Sort::TOPOLOGICAL,
@@ -136,6 +165,7 @@ impl CommitSort {
         }
     }
 
+    /// The `git rev-list` flag that gives this order.
     fn rev_list_arg(self) -> &'static str {
         match self {
             Self::Topo => "--topo-order",
@@ -143,6 +173,7 @@ impl CommitSort {
         }
     }
 
+    /// The other order.
     pub fn toggled(self) -> Self {
         match self {
             Self::Topo => Self::Date,
@@ -174,6 +205,11 @@ pub fn head_commit_hash(repo_path: &Path) -> Option<String> {
     (!hash.is_empty()).then_some(hash)
 }
 
+// ── loading the commit list ──────────────────────────────────────────────────
+
+/// The whole history of `HEAD` in one blocking call, parents resolved. Used
+/// to reload the list after an action; startup uses
+/// [`load_commits_progressive`] directly. Empty on a branch without commits.
 pub fn load_commits(repo_path: &Path, sort: CommitSort) -> Result<Vec<CommitInfo>> {
     let mut full_history = None;
     if load_commits_progressive(repo_path, sort, &[], |commits, complete, _| {
@@ -186,9 +222,15 @@ pub fn load_commits(repo_path: &Path, sort: CommitSort) -> Result<Vec<CommitInfo
     {
         return Ok(full_history.unwrap_or_default());
     }
+    // The hybrid walk failed (no `git` to run, for one): walk with libgit2
+    // alone.
     load_commits_limit_via_libgit2(repo_path, sort, None).map(|(commits, _)| commits)
 }
 
+/// The list row of one commit plus the ids of its parents. Cheap fields
+/// only: the e-mail and the full message are read when something asks for
+/// them, and `parent_indices` stays `None` until the caller resolves the ids
+/// to list positions.
 fn read_commit_info(repo: &Repository, oid: Oid) -> Result<(CommitInfo, Vec<Oid>)> {
     let commit = repo.find_commit(oid)?;
     let author = commit.author();
@@ -211,13 +253,21 @@ fn read_commit_info(repo: &Repository, oid: Oid) -> Result<(CommitInfo, Vec<Oid>
     ))
 }
 
-/// Hybrid history walk: `git rev-list` (subprocess) streams the commit ORDER
-/// — its topological sort needs the whole history in memory, and in a child
-/// process that memory is returned to the OS when it exits, and the first
-/// lines arrive in milliseconds. Metadata is then read in-process via libgit2
-/// (serially for the first small batches, parallel workers for the bulk), so
-/// no commit text ever crosses a pipe. Parents are resolved to indices during
-/// the walk — the UI never has to ask git for topology again.
+/// Loads the history in two parts. `git rev-list` gives the order of the
+/// commits: sorting needs the whole history in memory, and a child process
+/// gives that memory back when it exits; its first lines also arrive in
+/// milliseconds. libgit2 then reads each commit's data in this process
+/// (the first small batches one by one, the bulk on parallel workers).
+/// Parents are stored as list indices, so the UI never asks git about
+/// topology again.
+///
+/// `emit(commits, complete, timings)` is called once per entry of
+/// `checkpoints` (ascending list lengths) with a copy of the list so far,
+/// then once with the full list and `complete = true`. Each batch starts
+/// with the commits of the one before, in the same order. When `emit`
+/// returns `false` for a partial batch the load stops there. A history
+/// shorter than a checkpoint skips it; a branch without commits gives one
+/// empty, complete batch.
 pub fn load_commits_progressive<F>(
     repo_path: &Path,
     sort: CommitSort,
@@ -237,6 +287,8 @@ where
         .arg(sort.rev_list_arg())
         .arg("HEAD")
         .stdout(std::process::Stdio::piped())
+        // On a branch without commits rev-list only complains: no lines,
+        // an empty history.
         .stderr(std::process::Stdio::null())
         .spawn()?;
     let stdout = child.stdout.take().ok_or(Error::NoRevListOutput)?;
@@ -303,6 +355,7 @@ where
                     process_wait: Duration::ZERO,
                 },
             ) {
+                // The caller does not want the rest.
                 return Ok(());
             }
             next_checkpoint += 1;
@@ -356,6 +409,7 @@ where
                 .map(|handle| handle.join().expect("history reader thread panicked"))
                 .collect()
         });
+        // The first worker error fails the whole load.
         for status in statuses {
             status?;
         }
@@ -384,6 +438,8 @@ where
     Ok(())
 }
 
+/// True when `next` starts with the commits of `current`, in the same
+/// order: a later batch may only add rows below what is already shown.
 pub(crate) fn has_stable_commit_prefix(current: &[CommitInfo], next: &[CommitInfo]) -> bool {
     current.len() <= next.len()
         && current
@@ -392,6 +448,10 @@ pub(crate) fn has_stable_commit_prefix(current: &[CommitInfo], next: &[CommitInf
             .all(|(current, next)| current.hash == next.hash)
 }
 
+/// Fallback loader: the same list from a libgit2 walk alone, no `git`
+/// process. Stops after `limit` commits when one is given; the flag says
+/// whether history went on past the limit. Parents outside the loaded part
+/// are left out of `parent_indices`.
 fn load_commits_limit_via_libgit2(
     repo_path: &Path,
     sort: CommitSort,
@@ -438,6 +498,8 @@ fn load_commits_limit_via_libgit2(
         parent_oids.push(commit_parent_oids);
     }
 
+    // Parents come after their children in the walk, so they can only be
+    // resolved once every row is known.
     let oid_to_index: HashMap<Oid, usize> = commit_oids
         .iter()
         .enumerate()
@@ -453,6 +515,8 @@ fn load_commits_limit_via_libgit2(
     }
     Ok((commits, has_more))
 }
+
+// ── one commit: details, file search ─────────────────────────────────────────
 
 /// What happened to the file(s) matching `patterns` in `hash`, vs its first
 /// parent: A(dded) M(odified) D(eleted) R(enamed). None when the commit
@@ -489,6 +553,8 @@ pub fn file_status_in_commit(
     Ok(status)
 }
 
+/// Author e-mail of a commit; empty when it has none. The list does not
+/// carry it, so it is read when the details or the edit popup need it.
 pub fn get_commit_author_email(repo_path: &Path, hash: &str) -> Result<String> {
     let repo = Repository::discover(repo_path)?;
     let oid = repo
@@ -498,6 +564,8 @@ pub fn get_commit_author_email(repo_path: &Path, hash: &str) -> Result<String> {
     Ok(commit.author().email().unwrap_or("").to_string())
 }
 
+/// The whole commit message, subject and body. The list only carries the
+/// subject.
 pub fn get_commit_full_message(repo_path: &Path, hash: &str) -> Result<String> {
     let repo = Repository::discover(repo_path)?;
     let oid = repo
@@ -507,7 +575,11 @@ pub fn get_commit_full_message(repo_path: &Path, hash: &str) -> Result<String> {
     Ok(commit.message().unwrap_or("").to_string())
 }
 
+/// Hashes of the commits that touched a file matching `patterns` — the
+/// file search of the commit list.
 /// Multiple pathspecs are a union: a commit matches if it touched any of them.
+///
+/// `diff_filter` keeps only one kind of change (`A`, `M`, `D`, `R`).
 ///
 /// `range` limits the walk to those revisions (`"<merge>^1..<merge>"`: the
 /// commits a merge brought in); `None` walks every branch and tag.
@@ -545,6 +617,7 @@ pub fn matching_commit_hashes_for_file(
     Ok(parse_hash_lines(&output.stdout))
 }
 
+/// The full 40-hex hashes among the output lines; anything else is skipped.
 fn parse_hash_lines(stdout: &[u8]) -> HashSet<String> {
     String::from_utf8_lossy(stdout)
         .lines()
@@ -553,6 +626,9 @@ fn parse_hash_lines(stdout: &[u8]) -> HashSet<String> {
         .collect()
 }
 
+/// Every file of the working tree git knows or would add: tracked ones and
+/// untracked ones that are not ignored. Offered as suggestions in the file
+/// search.
 pub fn list_repo_files(repo_path: &Path) -> Result<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
@@ -569,6 +645,9 @@ pub fn list_repo_files(repo_path: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Fills `parent_indices` (and `is_merge`) for the commits in `start..end`
+/// that do not have them yet. Parents that are not in `commits` are left
+/// out. Does nothing, and opens nothing, when the range is already filled.
 pub fn populate_commit_parents(
     repo_path: &Path,
     commits: &mut [CommitInfo],
@@ -608,6 +687,16 @@ pub fn populate_commit_parents(
     Ok(())
 }
 
+// ── history rewrites ─────────────────────────────────────────────────────────
+
+/// Rewrites one commit of the current branch: message, author name, author
+/// e-mail and date, each kept as it is when `None`. Every commit above it is
+/// recreated on top with its own content and dates, so all their hashes
+/// change; then the branch (or a detached `HEAD`) is moved to the new tip.
+/// No tree changes, so the index and the working tree are not touched. The
+/// old commits stay in the object store, which is what undo goes back to.
+///
+/// Fails when `target_hash` is not reachable from `HEAD`.
 pub fn modify_commit(
     repo_path: &Path,
     target_hash: &str,
@@ -631,6 +720,8 @@ pub fn modify_commit(
     revwalk.push(head_oid)?;
     revwalk.set_sorting(Sort::TOPOLOGICAL)?;
 
+    // Everything from HEAD down to the target gets a new hash: collect it,
+    // newest first.
     let mut commits_to_rewrite: Vec<Oid> = Vec::new();
     let mut found = false;
     for oid_result in &mut revwalk {
@@ -646,14 +737,19 @@ pub fn modify_commit(
         return Err(Error::NotInBranchHistory(target_hash.to_string()));
     }
 
+    // Oldest first: a commit can only be recreated after its parents.
+    // Index 0 is the target, the only commit whose fields change.
     commits_to_rewrite.reverse();
 
+    // Old hash → the hash of its rewritten copy.
     let mut oid_map: HashMap<Oid, Oid> = HashMap::new();
 
     for (i, &old_oid) in commits_to_rewrite.iter().enumerate() {
         let old_commit = repo.find_commit(old_oid)?;
         let old_tree = old_commit.tree()?;
 
+        // A parent that was rewritten is replaced by its copy; one below the
+        // target stays.
         let new_parent_oids: Vec<Oid> = old_commit
             .parent_ids()
             .map(|p| oid_map.get(&p).copied().unwrap_or(p))
@@ -715,6 +811,8 @@ pub fn modify_commit(
             &committer_time,
         )?;
 
+        // No ref is moved here: the branch moves once, at the end, when
+        // every commit exists.
         let new_oid = repo.commit(
             None,
             &new_author,
@@ -776,6 +874,16 @@ fn parse_date_to_git_time(date_str: &str, offset_minutes: i32, fill_seconds: u32
 }
 
 /// Squash a set of commits (base + squash_hashes) into one commit.
+///
+/// The new commit has `message`, the author and committer (dates included)
+/// of the base, the content of the newest selected commit and the parents
+/// of the oldest one. Commits above the range are recreated on top and the
+/// branch (or a detached `HEAD`) is moved to the new tip. The content at
+/// the tip is the same as before, so the working tree is not touched.
+///
+/// Refused: an empty selection, the base listed among `squash_hashes`, a
+/// commit not reachable from `HEAD`, a merge commit in the selection, and a
+/// selection with an unselected commit in the middle.
 pub fn squash_commits(
     repo_path: &Path,
     base_hash: &str,
@@ -819,6 +927,8 @@ pub fn squash_commits(
     revwalk.push(head_oid)?;
     revwalk.set_sorting(Sort::TOPOLOGICAL)?;
 
+    // HEAD down to the oldest selected commit, newest first: everything
+    // that gets a new hash.
     let mut chain: Vec<Oid> = Vec::new();
     let mut seen = 0usize;
     for oid_res in &mut revwalk {
@@ -854,6 +964,7 @@ pub fn squash_commits(
     let newest_sel_pos = *sel_positions.iter().min().unwrap();
     let oldest_sel_pos = *sel_positions.iter().max().unwrap();
 
+    // Only a run without holes can become one commit.
     for id in &chain[(newest_sel_pos + 1)..oldest_sel_pos] {
         if !all_selected.contains(id) {
             let c = repo.find_commit(*id)?;
@@ -867,10 +978,13 @@ pub fn squash_commits(
 
     let tip_oid = chain[newest_sel_pos];
     let oldest_sel_oid = chain[oldest_sel_pos];
+    // The newest selected commit already holds the changes of all of them.
     let tip_tree = repo.find_commit(tip_oid)?.tree()?;
 
+    // Oldest first: a commit can only be recreated after its parents.
     chain.reverse();
 
+    // Old hash → the hash that replaces it.
     let mut oid_map: HashMap<Oid, Oid> = HashMap::new();
     let mut new_combined: Option<Oid> = None;
 
@@ -888,6 +1002,7 @@ pub fn squash_commits(
         let new_parents_refs: Vec<&git2::Commit<'_>> = new_parents.iter().collect();
 
         if old_oid == oldest_sel_oid {
+            // The combined commit takes the place of the oldest selected one.
             let base_commit = repo.find_commit(base_oid)?;
             let ba = base_commit.author();
             let bc = base_commit.committer();
@@ -912,8 +1027,11 @@ pub fn squash_commits(
             oid_map.insert(old_oid, new_oid);
             new_combined = Some(new_oid);
         } else if all_selected.contains(&old_oid) {
+            // The other selected commits vanish into the combined one. It
+            // exists by now: the oldest selected commit came first.
             oid_map.insert(old_oid, new_combined.unwrap());
         } else {
+            // A commit above the range: the same commit on its new parents.
             let old_author = old_commit.author();
             let old_committer = old_commit.committer();
             let msg = old_commit.message().unwrap_or("").to_string();
@@ -952,6 +1070,8 @@ pub fn squash_commits(
     Ok(())
 }
 
+/// The id behind a full hash, checked to be a commit of this repository.
+/// Short hashes and ref names are not accepted.
 fn resolve_commit_oid(repo: &Repository, hash: &str) -> Result<Oid> {
     let normalized = hash.trim();
     let oid = Oid::from_str(normalized).map_err(|source| Error::InvalidHash {
@@ -963,6 +1083,10 @@ fn resolve_commit_oid(repo: &Repository, hash: &str) -> Result<Oid> {
         .map_err(Error::CommitUnavailable)
 }
 
+// ── what a commit changed ────────────────────────────────────────────────────
+
+/// Files and lines a commit changed against its first parent; a root commit
+/// is compared with the empty tree.
 pub fn get_commit_stats(repo_path: &Path, hash: &str) -> Result<CommitStats> {
     let repo = Repository::discover(repo_path)?;
     let oid = repo
@@ -999,6 +1123,10 @@ pub(crate) fn diff_stats(diff: &git2::Diff) -> Result<CommitStats> {
     Ok(stats)
 }
 
+/// The diff of a commit against its first parent, as text for the diff
+/// pane. A root commit is compared with the empty tree; a commit without
+/// changes gives a one-line note instead of an empty text. Binary files are
+/// described (size, date) instead of git's "Binary files differ" line.
 pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
     let repo = Repository::discover(repo_path)?;
     let oid = repo
@@ -1013,6 +1141,7 @@ pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
     let mut output = String::new();
     diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
         let origin = line.origin();
+        // A line that is not UTF-8 is left out.
         if let Ok(content) = std::str::from_utf8(line.content()) {
             let content = content.trim_end_matches('\n').trim_end_matches('\r');
             match origin {
@@ -1021,6 +1150,7 @@ pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
                     output.push_str(content);
                     output.push('\n');
                 }
+                // File and hunk headers carry no +/- marker.
                 _ => {
                     output.push_str(content);
                     output.push('\n');
@@ -1044,6 +1174,9 @@ pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
     ))
 }
 
+/// The commit as a patch `git apply` takes: full blob ids and binary
+/// content included, a root commit against the empty tree, and never
+/// through an external diff tool. For copying to the clipboard.
 pub fn get_commit_patch(repo_path: &Path, hash: &str) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -1069,6 +1202,8 @@ pub fn get_commit_patch(repo_path: &Path, hash: &str) -> Result<String> {
 mod tests {
     use super::{CommitSort, Sort, has_stable_commit_prefix, parse_date_to_git_time};
 
+    /// The checked-out branch comes first among a commit's labels, and an
+    /// annotated tag is listed on the commit it points at.
     #[test]
     fn ref_labels_cover_branches_and_peeled_tags() {
         use crate::git::models::RefKind;
@@ -1346,6 +1481,7 @@ mod tests {
         assert_eq!(CommitSort::Topo.toggled().toggled(), CommitSort::Topo);
     }
 
+    /// A list row with only hash and subject set.
     fn commit(hash: &str, message: &str) -> crate::git::CommitInfo {
         crate::git::CommitInfo {
             hash: hash.to_string(),
@@ -1362,6 +1498,8 @@ mod tests {
         }
     }
 
+    /// A longer list with the same start is a stable prefix; the same
+    /// commits in another order are not.
     #[test]
     fn progressive_batches_require_stable_prefix() {
         let first = vec![commit("a", "one"), commit("b", "two")];
@@ -1502,6 +1640,7 @@ mod perf_probe {
     //!   just bench-repo     — stages against the big test repo (if present)
     use std::time::Instant;
 
+    /// A large local repository; the test is skipped where it is missing.
     const BIG_REPO: &str = "/home/arunas/dev/ariva/repos/big-dummy-repo";
 
     fn synthetic_commits(len: usize) -> Vec<crate::git::CommitInfo> {

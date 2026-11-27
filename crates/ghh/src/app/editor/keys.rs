@@ -1,14 +1,13 @@
-//! Shared key handling for every vim-like [`MultilineEditor`] popup.
+//! The keys of every [`MultilineEditor`] popup: the squash message, the
+//! commit message of staging and the message field of Edit Commit. The
+//! bindings are written once, here; each popup only decides what the keys
+//! that leave the editor do (submit, escape, quit, button focus), which
+//! come back as an [`EditorKeyOutcome`].
 //!
-//! The squash-message, staging-commit-message and commit-field editors all
-//! use identical vim-style bindings. This module implements them once; each
-//! mode only decides what to do with the few keys that leave the editor
-//! (submit / escape / quit / button focus), reported as [`EditorKeyOutcome`].
-//!
-//! Editors open in insert mode. There Enter adds a line and Ctrl+Shift+Enter
-//! (or Ctrl+S, for terminals that cannot tell Ctrl+Shift+Enter from Enter)
-//! executes the selected button; Esc goes to the view-only command mode,
-//! where Enter executes the button.
+//! Editors open in insert mode: Enter adds a line, Ctrl+Shift+Enter runs
+//! the selected button (Ctrl+S too, for terminals that cannot tell it from
+//! Enter). Esc goes to the view-only command mode, where Enter runs the
+//! button.
 
 use crate::app::editor::MultilineEditor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -40,6 +39,8 @@ pub fn handle_editor_key(editor: &mut MultilineEditor, key: KeyEvent) -> EditorK
     }
 }
 
+/// Insert mode: keys type. Only Esc (to command mode), the submit keys
+/// and Tab do something else. Ctrl+C is not looked at here.
 fn handle_insert_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyOutcome {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
@@ -56,6 +57,8 @@ fn handle_insert_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyO
         }
         KeyCode::Char('s') if ctrl => return EditorKeyOutcome::Submit,
         KeyCode::Tab | KeyCode::BackTab => return EditorKeyOutcome::SwitchButton,
+        // Only plain and shifted characters are text; one typed with Ctrl
+        // or Alt is dropped, not inserted.
         KeyCode::Char(c)
             if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT =>
         {
@@ -77,6 +80,9 @@ fn handle_insert_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyO
     EditorKeyOutcome::Handled
 }
 
+/// Command (view) mode: letters are commands, nothing is typed. The arms
+/// with a modifier come first, so Alt+j moves the line and plain j the
+/// cursor.
 fn handle_command_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyOutcome {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -139,6 +145,7 @@ fn handle_command_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKey
             if ctrl {
                 editor.move_doc_end();
             } else {
+                // Onto the last character, as `l` stops there too.
                 editor.cursor_col = editor.line_len().saturating_sub(1);
             }
         }
@@ -172,6 +179,8 @@ mod tests {
         assert_eq!(editor.text(), "hi");
     }
 
+    /// The first Esc only leaves insert mode; the caller hears of the
+    /// second one.
     #[test]
     fn esc_leaves_insert_mode_then_reports_escape() {
         let mut editor = MultilineEditor::new("abc");
@@ -282,6 +291,8 @@ mod tests {
         assert_eq!(editor.lines.len(), 2, "j must cancel the pending d");
     }
 
+    /// The keys of command mode that the caller acts on: Enter and Ctrl+S
+    /// submit, Ctrl+C quits, Tab switches the button.
     #[test]
     fn command_mode_exit_keys() {
         let mut editor = MultilineEditor::new("x");
@@ -303,6 +314,8 @@ mod tests {
         );
     }
 
+    /// Enter and Shift+Enter add a line; Ctrl+Shift+Enter and Ctrl+S
+    /// submit and leave the text and the mode as they are.
     #[test]
     fn insert_mode_enter_adds_a_line_and_ctrl_shift_enter_submits() {
         let mut editor = MultilineEditor::new("ab");
@@ -349,6 +362,7 @@ mod tests {
         assert_eq!(editor.text(), "ab", "Tab types nothing");
     }
 
+    /// `o` adds an empty line under the cursor's and types there.
     #[test]
     fn open_line_below_enters_insert_mode() {
         let mut editor = MultilineEditor::new("top");

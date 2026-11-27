@@ -13,15 +13,26 @@ use std::time::{Duration, Instant};
 /// First tiny page so the UI paints immediately, then a bigger batch, then
 /// the rest of the history.
 const INITIAL_COMMIT_LOAD: usize = 5_000;
+/// Size of that first page: about what a few screens show.
 const INITIAL_PAGE_BATCH: usize = 300;
 
+/// What the loader thread sends: a batch, or the error text that ended the load.
 pub(crate) type InitialHistoryResult = std::result::Result<HistoryBatch, String>;
+/// How long writing the commit-graph took; `None` when the repository
+/// already had one and nothing was written.
 pub(crate) type CommitGraphWarmupResult = std::result::Result<Option<Duration>, String>;
+/// Number of commits reachable from HEAD, and how long counting took.
 pub(crate) type HistoryCountResult = std::result::Result<(usize, Duration), String>;
 
+/// One delivery of the loader thread. Every batch carries ALL commits
+/// loaded so far (a snapshot from the newest down), not only the new ones.
 pub(crate) enum HistoryBatch {
+    /// The first `INITIAL_PAGE_BATCH` commits, with the time this batch took.
     FirstPage(Vec<git::CommitInfo>, Duration, git::ProgressiveLoadTimings),
+    /// The first `INITIAL_COMMIT_LOAD` commits.
     Initial(Vec<git::CommitInfo>, Duration, git::ProgressiveLoadTimings),
+    /// The whole history; the load is over. The durations are this
+    /// batch's time and the time of the whole load.
     Full(
         Vec<git::CommitInfo>,
         Duration,
@@ -52,6 +63,8 @@ pub(crate) fn spawn_initial_history_loader(
             |commits, complete, timings| {
                 let duration = last_batch.elapsed();
                 last_batch = Instant::now();
+                // The loader has no names for its checkpoints: the batch kind is
+                // told from `complete` and from the size of the snapshot.
                 let batch = if complete {
                     // Precompute the default (Focused) view's rank table here,
                     // off the UI thread; ~100 ms for 568k commits.
@@ -68,6 +81,7 @@ pub(crate) fn spawn_initial_history_loader(
                 } else {
                     HistoryBatch::Initial(commits, duration, timings)
                 };
+                // False (receiver gone: the app reloads or quits) stops the walk.
                 tx.send(Ok(batch)).is_ok()
             },
         );
@@ -78,7 +92,14 @@ pub(crate) fn spawn_initial_history_loader(
     rx
 }
 
+// ── App impl: event-loop polling, history batches ────────────────
+
 impl App {
+    /// The per-pass poll of the event loop. Despite the name it drives
+    /// every background job, not only history: repository, ref and undo
+    /// watches, settings reload, picture refit, network jobs, then one
+    /// history batch if one is waiting, the commit count, the commit-graph
+    /// warm-up and the late part of the session restore.
     pub fn maybe_finish_history_load(&mut self) {
         self.maybe_poll_repo();
         self.maybe_poll_refs();
@@ -86,6 +107,8 @@ impl App {
         self.maybe_reload_settings();
         self.maybe_refit_pictures();
         self.maybe_finish_net_job();
+        // The receiver is taken out and put back while the load goes on;
+        // leaving it out (full batch, error) is what ends the polling.
         if let Some(rx) = self.initial_history_loader_rx.take() {
             match rx.try_recv() {
                 Ok(Ok(HistoryBatch::FirstPage(commits, load_duration, timings))) => {
@@ -98,6 +121,7 @@ impl App {
                         "Loaded {} commits, loading more...",
                         self.commits.len()
                     ));
+                    // Count the whole history on the side while the rest loads.
                     self.spawn_history_count_loader();
                     self.initial_history_loader_rx = Some(rx);
                 }
@@ -164,6 +188,7 @@ impl App {
                     tracing::warn!("history load failed: {err}");
                     self.status_message = Some(format!("Error loading history: {err}"));
                 }
+                // Nothing new yet: keep waiting.
                 Err(TryRecvError::Empty) => {
                     self.initial_history_loader_rx = Some(rx);
                 }
@@ -215,6 +240,7 @@ impl App {
         self.pending_reselect_hash = selected_hash;
         self.head_hash = git::head_commit_hash(&self.repo_path);
         self.ref_labels = git::load_ref_labels(&self.repo_path);
+        // The list is fresh: whatever the watch noticed is in it.
         self.repo_watch.notice = None;
         self.initial_history_loader_rx = Some(spawn_initial_history_loader(
             self.repo_path.clone(),
@@ -242,6 +268,10 @@ impl App {
         }
     }
 
+    // ── App impl: commit count, commit-graph warm-up ────────────────
+
+    /// Count HEAD's commits on a thread, so the total is known while the
+    /// list still loads. Does nothing when a count runs or is known.
     pub(crate) fn spawn_history_count_loader(&mut self) {
         if self.history_count_rx.is_some() || self.history_total_count.is_some() {
             return;
@@ -258,6 +288,8 @@ impl App {
         self.history_count_rx = Some(rx);
     }
 
+    /// Take the count when it is ready. A failed count is dropped silently:
+    /// the total then becomes known when the full history is in.
     pub(crate) fn maybe_finish_history_count_load(&mut self) {
         let Some(rx) = self.history_count_rx.take() else {
             return;
@@ -272,6 +304,8 @@ impl App {
         }
     }
 
+    /// After the full load: write git's commit-graph file on a thread when
+    /// the repository has none, so the next start walks the history faster.
     pub(crate) fn spawn_commit_graph_warmup(&mut self) {
         if self.commit_graph_warmup_rx.is_some() {
             return;
@@ -288,6 +322,8 @@ impl App {
         self.commit_graph_warmup_rx = Some(rx);
     }
 
+    /// Report the warm-up when it wrote a file; stay quiet when there was
+    /// nothing to write or it failed (it is an optimisation only).
     pub(crate) fn maybe_finish_commit_graph_warmup(&mut self) {
         let Some(rx) = self.commit_graph_warmup_rx.take() else {
             return;
@@ -305,12 +341,18 @@ impl App {
         }
     }
 
+    // ── App impl: applying a batch ────────────────
+
+    /// Push the loader's timings of one batch to the perf metrics, under
+    /// names that carry the stage ("first_page", "initial_5000", anything
+    /// else = "full"). Metric names must be `'static`, hence the table.
     pub(crate) fn record_history_load_timings(
         &mut self,
         stage: &'static str,
         worker_elapsed: Duration,
         timings: git::ProgressiveLoadTimings,
     ) {
+        // Start-up costs come with the first batch only.
         if let Some(duration) = timings.git_spawn {
             self.push_perf_metric("startup.history.git_spawn", duration);
         }
@@ -347,12 +389,18 @@ impl App {
         }
     }
 
+    /// Replace the commit list with a newer snapshot of the same history
+    /// (`commits` must start with the commits already shown) and bring the
+    /// rows up to date. Keeps the user where they are: the selected commit
+    /// (or the working tree row), the scroll offset, and any collapse,
+    /// merge view or filter. `apply_metric` names the perf metric of this call.
     pub(crate) fn apply_progressive_commits(
         &mut self,
         commits: Vec<git::CommitInfo>,
         apply_metric: &'static str,
     ) {
         let started = Instant::now();
+        // Remember where the user is, by hash: row numbers change below.
         let selected_hash = self.selected_commit().map(|commit| commit.hash.clone());
         let on_working_tree = self.working_tree_selected();
         let old_offset = self.list_state.offset();
@@ -379,6 +427,7 @@ impl App {
             // never clear the user's collapse/drill state just because a
             // batch (or the final one) arrived.
             self.rebuild_visible();
+        // Plain list, same start: only the new tail needs rows.
         } else if stable_prefix {
             self.visible
                 .reserve(self.commits.len().saturating_sub(old_len));
@@ -389,6 +438,8 @@ impl App {
                     depth: 0,
                 }));
         } else {
+            // Release builds only (the assert above stops debug ones): the
+            // list changed under the rows, so build them all again.
             self.visible = self
                 .commits
                 .iter()
@@ -400,6 +451,7 @@ impl App {
                 })
                 .collect();
         }
+        // Put the cursor back where it was.
         self.ensure_working_tree_row();
         if on_working_tree && self.working_tree_row_shown() {
             self.list_state.select(Some(0));
@@ -420,6 +472,9 @@ impl App {
         self.push_perf_metric(apply_metric, started.elapsed());
     }
 
+    /// Guard for actions that need every commit: while the history still
+    /// loads it tells the user to wait (naming `action`) and returns true —
+    /// the caller must then do nothing.
     pub(crate) fn full_history_required(&mut self, action: &str) -> bool {
         if self.history_loading {
             self.status_message = Some(format!("History still loading. Wait before {action}."));
@@ -476,7 +531,10 @@ mod tests {
     fn progressive_batch_preserves_drill_scope() {
         let dir = std::env::temp_dir().join(format!("ghh-drill-batch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir, true);
+        let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
 
         app.apply_progressive_commits(merge_chain(), "test.apply");
@@ -511,7 +569,10 @@ mod tests {
     fn drill_back_restores_selection_and_scroll_offset() {
         let dir = std::env::temp_dir().join(format!("ghh-drill-offset-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir, true);
+        let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
         app.apply_progressive_commits(merge_chain(), "test.apply");
 
@@ -555,7 +616,10 @@ mod tests {
     fn test_app_with(commits: Vec<git::CommitInfo>, name: &str) -> App {
         let dir = std::env::temp_dir().join(format!("ghh-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir, true);
+        let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
         app.history_loading = false; // merge_point_of is gated on full load
         app.apply_progressive_commits(commits, "test.apply");
@@ -1039,6 +1103,27 @@ mod tests {
         // The wheel handlers measure bursts from what this frame showed.
         assert_eq!(app.drawn_scroll.diff, app.commit_diff_scroll);
         assert_eq!(app.drawn_scroll.info, app.commit_diff_info_scroll);
+
+        // G / End in the patch and the info pane go to that same end.
+        use crate::app::models::CommitListFocus;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (diff_end, info_end) = (app.commit_diff_scroll, app.commit_diff_info_scroll);
+        for (focus, key) in [
+            (CommitListFocus::Diff, KeyCode::Char('G')),
+            (CommitListFocus::DiffInfo, KeyCode::End),
+        ] {
+            app.commit_list_focus = focus;
+            app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+            app.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+            terminal
+                .draw(|frame| crate::ui::render(frame, &mut app))
+                .unwrap();
+        }
+        assert_eq!(
+            (app.commit_diff_scroll, app.commit_diff_info_scroll),
+            (diff_end, info_end)
+        );
+        assert!(diff_end > 0);
     }
 
     /// The changed files sit in a column beside the patch; picking a file
@@ -1408,7 +1493,7 @@ mod tests {
         assert_eq!(at("b / t"), header + 4);
     }
 
-    /// b after m: back on the commit the jump started from, once.
+    /// M after m: back on the commit the jump started from, once.
     #[test]
     fn merge_jump_back_returns_to_origin_once() {
         let mut app = test_app_with(nested_merge_chain(), "mp-back");
@@ -1420,7 +1505,7 @@ mod tests {
         app.jump_back_from_merge_point();
         assert_eq!(app.list_state.selected(), origin_row, "back on the origin");
 
-        // The origin is used up: a second b stays put and says why.
+        // The origin is used up: a second M stays put and says why.
         app.select_commit_idx(4);
         app.jump_back_from_merge_point();
         assert_eq!(app.list_state.selected(), Some(4), "selection unchanged");
@@ -1432,7 +1517,7 @@ mod tests {
         );
     }
 
-    /// b when m dropped a filter to reach the merge: the origin is selected
+    /// M when m dropped a filter to reach the merge: the origin is selected
     /// in the unfiltered list.
     #[test]
     fn merge_jump_back_works_after_filter_was_dropped() {
@@ -2937,7 +3022,10 @@ mod tests {
     fn non_final_batch_recomputes_graph_prefixes() {
         let dir = std::env::temp_dir().join("ghh-progressive-reset-test");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir, true);
+        let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None; // loader thread is irrelevant here
         app.commit_list_view = CommitListView::Graph; // classic engine, no git needed
 
@@ -2955,5 +3043,179 @@ mod tests {
                 "commit {i} lost its graph prefix after a progressive batch"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use crate::app::App;
+    use crate::git;
+    use crate::git::refs::testing::{commit, repo};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    fn open(dir: &Path) -> App {
+        let mut app = App::new(dir.to_path_buf(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = git::load_commits(dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        app
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Runs the main loop's polling until the background reading is in.
+    fn finish_loading(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while app.history_loading {
+            assert!(Instant::now() < deadline, "the history never loaded");
+            app.maybe_finish_history_load();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn subjects(app: &App) -> Vec<&str> {
+        app.commits
+            .iter()
+            .map(|commit| commit.message.as_str())
+            .collect()
+    }
+
+    /// Removes the repository of a test. A load is followed by work in the
+    /// background (the commit-graph is written, the status is read): that
+    /// is waited for, and the removal is tried again while a git process
+    /// still writes into the folder.
+    fn cleanup(app: &mut App, dir: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.commit_graph_warmup_rx.is_some() && Instant::now() < deadline {
+            app.maybe_finish_commit_graph_warmup();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let root = dir.parent().unwrap();
+        while std::fs::remove_dir_all(root).is_err() && root.exists() && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `r` after a commit made outside ghh: the new commit is in the list
+    /// and the commit that was selected is selected again, one row lower.
+    #[test]
+    fn reload_shows_new_commits_and_keeps_the_selected_commit() {
+        let dir = repo("reload-keeps-selection");
+        let mut app = open(&dir);
+        assert_eq!(subjects(&app), ["main two", "root"]);
+        app.select_commit_idx(0);
+        let selected = app.selected_commit().unwrap().hash.clone();
+        commit(&dir, "new.txt", "made outside");
+
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.history_loading);
+        assert!(app.commits.is_empty(), "the old list is gone at once");
+        finish_loading(&mut app);
+
+        assert_eq!(subjects(&app), ["made outside", "main two", "root"]);
+        assert_eq!(app.selected_commit().unwrap().hash, selected);
+        assert_eq!(app.selected_commit_index(), Some(1));
+        assert_eq!(app.pending_reselect_hash, None);
+        assert_eq!(app.history_total_count, Some(3));
+        assert!(app.initial_history_loader_rx.is_none());
+        // Said when the load ends; the commit-graph that is written in
+        // the background afterwards may already have replaced it.
+        let status = app.status_message.clone().unwrap_or_default();
+        assert!(
+            (status.starts_with("Full history loaded in ") && status.ends_with(": 3 commits."))
+                || status.starts_with("Future history startup optimized in "),
+            "{status:?}"
+        );
+        assert_eq!(
+            app.head_hash,
+            git::head_commit_hash(&dir),
+            "HEAD is where it is now"
+        );
+        assert!(app.selected_stats_due_at.is_some(), "details are read again");
+        cleanup(&mut app, &dir);
+    }
+
+    /// A commit that is gone after the reload (here: reset away): the
+    /// cursor is on the newest commit of what is there now.
+    #[test]
+    fn reload_selects_the_newest_commit_when_the_selected_one_is_gone() {
+        use crate::git::refs::testing::run;
+        let dir = repo("reload-commit-gone");
+        let mut app = open(&dir);
+        app.select_commit_idx(0);
+        run(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
+        press(&mut app, KeyCode::F(5));
+        finish_loading(&mut app);
+        assert_eq!(subjects(&app), ["root"]);
+        assert_eq!(app.selected_commit().unwrap().message, "root");
+        assert!(!app.history_loading);
+        cleanup(&mut app, &dir);
+    }
+
+    /// `o`: strictly by date and back. Here both orders are the same list
+    /// (one line of commits); the order asked for is the one that is set,
+    /// and the list comes back whole with the cursor on its commit.
+    #[test]
+    fn order_key_reloads_in_the_other_order_and_back() {
+        let dir = repo("reload-order");
+        let mut app = open(&dir);
+        let default_order = app.commit_sort;
+        app.select_commit_idx(1);
+        for expected in [default_order.toggled(), default_order] {
+            press(&mut app, KeyCode::Char('o'));
+            assert_eq!(app.commit_sort, expected);
+            finish_loading(&mut app);
+            assert_eq!(subjects(&app), ["main two", "root"]);
+            assert_eq!(app.selected_commit().unwrap().message, "root");
+        }
+        cleanup(&mut app, &dir);
+    }
+
+    /// A directory that is no repository: the reading fails, the failure is
+    /// said, and the keys that need the history work again (they are not
+    /// left waiting for a load that will never end).
+    #[test]
+    fn failed_reload_is_reported_and_ends_the_loading() {
+        let dir = std::env::temp_dir().join(format!("ghh-reload-no-repo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new(dir.clone(), false);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
+        finish_loading(&mut app);
+        let status = app.status_message.clone().unwrap_or_default();
+        assert!(status.starts_with("Error loading history: "), "{status:?}");
+        assert!(app.commits.is_empty());
+        assert!(!app.full_history_required("anything"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_history_guard_names_what_has_to_wait() {
+        let dir = std::env::temp_dir().join(format!("ghh-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new(dir.clone(), false);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
+        app.initial_history_loader_rx = None;
+        app.history_loading = true;
+        app.status_message = None;
+        assert!(app.full_history_required("editing commits"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("History still loading. Wait before editing commits.")
+        );
+        app.history_loading = false;
+        app.status_message = None;
+        assert!(!app.full_history_required("editing commits"));
+        assert_eq!(app.status_message, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

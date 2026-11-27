@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+/// Samples of one kind of work. All zero until the first `record`.
 #[derive(Clone, Default)]
 pub(super) struct Metric {
     pub(super) count: u64,
@@ -16,6 +17,7 @@ impl Metric {
         self.max = self.max.max(duration);
     }
 
+    /// Mean sample in milliseconds; 0 when nothing was recorded.
     pub(super) fn avg_ms(&self) -> f64 {
         if self.count == 0 {
             0.0

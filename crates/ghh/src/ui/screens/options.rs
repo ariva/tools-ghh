@@ -16,6 +16,9 @@ use ratatui::{
 /// Width of the value column of the list.
 const VALUE_WIDTH: usize = 20;
 
+/// The Options screen: the list of settings, the Actions pane with the
+/// restore button under it, the "About this setting" pane beside it (unless
+/// hidden), and the filter line on the status row while it is typed into.
 pub fn render_options(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let chunks = crate::app::layout::main_chunks(area, 0);
@@ -25,6 +28,7 @@ pub fn render_options(frame: &mut Frame, app: &mut App) {
         crate::app::layout::options_regions_in(area, app.splits, show_about);
     let title = Paragraph::new(crate::ui::helpers::view_title(
         &app.title_layout(chunks[0].width),
+        // View 8 in the strip; its key is 7.
         8,
     ));
     frame.render_widget(title, chunks[0]);
@@ -33,6 +37,7 @@ pub fn render_options(frame: &mut Frame, app: &mut App) {
     let Some(view) = app.options.as_ref() else {
         return;
     };
+    // Inside the borders and after the "> " cursor column.
     let width = usize::from(list_rect.width).saturating_sub(4);
     let label_width = width.saturating_sub(VALUE_WIDTH + 4).max(12);
     let (open, closed) = match crate::ui::helpers::ascii_symbols() {
@@ -59,6 +64,8 @@ pub fn render_options(frame: &mut Frame, app: &mut App) {
                 let value = app.option_value(setting);
                 let label = format!("  {:<label_width$}  ", truncate(setting.label, label_width));
                 let mut spans = vec![Span::raw(label)];
+                // The value being typed is drawn with its cursor, in the
+                // selected row only.
                 match view.editing.as_ref().filter(|_| selected == Some(index)) {
                     Some((text, cursor)) => spans.extend(crate::ui::helpers::cursor_spans(
                         text,
@@ -100,6 +107,8 @@ pub fn render_options(frame: &mut Frame, app: &mut App) {
         .title(format!(" Options: {settings} settings listed{filtered} "))
         .borders(Borders::ALL)
         .border_style(focus_border(!view.button_focused));
+    // Everything read from the view is taken out here: the list widget
+    // below needs the view mutably, for its list state.
     let about = about_lines(app, view);
     let button_focused = view.button_focused;
     let filter_line = view.filter_input.then(|| (view.filter.clone(), view.filter_cursor));
@@ -193,7 +202,10 @@ fn takes(setting: &Setting) -> String {
     }
 }
 
-/// The pane beside the list, for the selected row.
+/// The pane beside the list, for the selected row: a setting (what it
+/// means, its value, where the value comes from, the keys that change it),
+/// a group, or a line that is only for reading. With the focus on the
+/// restore button it explains the button instead.
 fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
     let quiet = Style::default().fg(MUTED);
     let heading = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
@@ -310,6 +322,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
+    /// The Options screen drawn 140x30, a row a line.
     fn draw(app: &mut App) -> String {
         let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
         terminal.draw(|frame| super::render_options(frame, app)).unwrap();
@@ -326,6 +339,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ghh-options-ui-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new(dir.clone(), true);
+        // Nothing is left behind in the temp folder: the app needs it
+        // only to start.
+        let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
         app.process_key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::NONE));
         let screen = draw(&mut app);

@@ -5,6 +5,7 @@
 use serde_json::json;
 use std::io::IsTerminal;
 
+/// `docs/FAQ.md` as written, compiled into the binary.
 const SOURCE: &str = include_str!("../../../docs/FAQ.md");
 
 /// One numbered section of the FAQ (`## 3. Changing history`).
@@ -17,6 +18,7 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
+/// One question with its answer: a row of a section's table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     /// `3.7`
@@ -31,6 +33,8 @@ pub struct Row {
 /// is skipped (page intro, table header, the closing notes).
 pub fn parse(source: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
+    // False after a heading without a number (the closing notes): its lines
+    // must not be added to the numbered section before it.
     let mut in_numbered = false;
     for line in source.lines() {
         let line = line.trim();
@@ -54,6 +58,8 @@ pub fn parse(source: &str) -> Vec<Section> {
         };
         if let Some(cells) = line.strip_prefix('|') {
             let cells: Vec<&str> = cells.split('|').map(str::trim).collect();
+            // Only `N.M` in the first cell makes a row: the table header and
+            // the `|---|` line under it are skipped.
             let is_row = cells.len() >= 3
                 && cells[0]
                     .split_once('.')
@@ -66,6 +72,8 @@ pub fn parse(source: &str) -> Vec<Section> {
                 });
             }
         } else if !line.is_empty() && section.rows.is_empty() {
+            // Text before the first row is the intro, joined into one line.
+            // Text after the table is not kept.
             if !section.intro.is_empty() {
                 section.intro.push(' ');
             }
@@ -77,6 +85,7 @@ pub fn parse(source: &str) -> Vec<Section> {
 
 /// The keys an answer names: every `` `…` `` span, as written.
 fn named_keys(answer: &str) -> impl Iterator<Item = &str> {
+    // Split at backticks: the odd pieces are the ones inside a pair.
     answer.split('`').skip(1).step_by(2)
 }
 
@@ -95,6 +104,7 @@ fn word_matches(section: &Section, row: &Row, word: &str) -> bool {
     {
         return named_keys(&row.answer).any(|named| named == key);
     }
+    // A whole number is a section, never a word to look for in the text.
     if let Ok(number) = word.parse::<u32>() {
         return section.number == number;
     }
@@ -116,6 +126,8 @@ pub fn matching(sections: Vec<Section>, words: &[String]) -> Vec<Section> {
     sections
         .into_iter()
         .filter_map(|mut section| {
+            // Taken out first: the filter reads `section` while the rows
+            // are consumed.
             let rows = std::mem::take(&mut section.rows);
             section.rows = rows
                 .into_iter()
@@ -144,6 +156,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 /// Plain text: a heading per section, its intro, then per row the number
 /// and question, with the answer indented under it. Backticks dropped.
 pub fn render_text(sections: &[Section], width: usize) -> String {
+    // Width of the number column (`3.10` and two spaces).
     const INDENT: usize = 6;
     let mut out = String::new();
     for section in sections {
@@ -157,6 +170,7 @@ pub fn render_text(sections: &[Section], width: usize) -> String {
         out.push('\n');
         let text_width = width.saturating_sub(INDENT).max(20);
         for row in &section.rows {
+            // The number stands before the first line of the question only.
             let mut number = Some(row.number.as_str());
             for line in wrap(&row.question, text_width) {
                 out.push_str(&format!("{:<INDENT$}{line}\n", number.take().unwrap_or("")));
@@ -169,6 +183,8 @@ pub fn render_text(sections: &[Section], width: usize) -> String {
     out
 }
 
+/// A JSON array, one object per row: `number`, `section` (the title),
+/// `question`, `answer` (backticks dropped). `[]` when nothing matched.
 pub fn render_json(sections: &[Section]) -> String {
     let rows: Vec<_> = sections
         .iter()
@@ -199,6 +215,7 @@ pub fn run(words: &[String], keys: &[String], as_json: bool) {
         let asked = filters.join(" ");
         println!("No question matches \"{asked}\". `ghh faq` lists them all.");
     } else {
+        // As wide as the terminal, 100 columns at most; 80 when piped.
         let width = if std::io::stdout().is_terminal() {
             crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns))
         } else {
@@ -212,6 +229,7 @@ pub fn run(words: &[String], keys: &[String], as_json: bool) {
 mod tests {
     use super::*;
 
+    /// The numbers of the rows of the real FAQ that pass `words`.
     fn found(words: &[&str]) -> Vec<String> {
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
         matching(parse(SOURCE), &words)
@@ -268,6 +286,8 @@ mod tests {
         assert!(lower.contains(&"3.1".to_string()) && !lower.contains(&"3.6".to_string()));
     }
 
+    /// At 60 columns: the intro under the heading, the number before the
+    /// question, no line too long, no backtick left.
     #[test]
     fn text_output_wraps_and_drops_backticks() {
         let sections = matching(parse(SOURCE), &["3.7".to_string()]);

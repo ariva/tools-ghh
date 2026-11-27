@@ -5,6 +5,8 @@ use super::metric::Metric;
 use std::fmt::Write as _;
 
 impl StatsCollector {
+    /// The whole report: one `name: value` line per measurement, then the
+    /// problem areas. Marks that were never set are left out.
     pub fn report(&self) -> String {
         let mut out = String::new();
         let total_runtime = self.started_at.elapsed();
@@ -92,6 +94,7 @@ impl StatsCollector {
             .into_iter()
             .filter(|(_, m)| m.max_ms() >= STALL_MS)
             .collect();
+        // Worst stall first.
         problems.sort_by(|a, b| b.1.max_ms().total_cmp(&a.1.max_ms()));
         let _ = writeln!(
             out,
@@ -106,6 +109,7 @@ impl StatsCollector {
         }
     }
 
+    /// One line: how often, the mean, the worst and the sum.
     fn write_metric(&self, out: &mut String, name: &str, metric: &Metric) {
         let _ = writeln!(
             out,
@@ -123,6 +127,8 @@ mod tests {
     use super::StatsCollector;
     use std::time::{Duration, Instant};
 
+    /// A metric whose worst sample reached 100 ms is a problem area; one
+    /// that stayed under it is not.
     #[test]
     fn problem_areas_list_stalls_and_skip_fast_metrics() {
         let mut stats = StatsCollector::new(Instant::now());

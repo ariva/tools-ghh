@@ -29,6 +29,7 @@ const UP_LEN: usize = 3;
 /// Number of distinct line colors (must match the renderer palette cycle).
 const NUM_COLORS: u8 = 8;
 
+/// Parents as list positions; none while they are not resolved yet.
 fn parent_indices(commit: &CommitInfo) -> &[usize] {
     commit.parent_indices.as_deref().unwrap_or(&[])
 }
@@ -43,6 +44,9 @@ pub struct TreeLayout {
 }
 
 impl TreeLayout {
+    /// Ranks for the whole list, one pass over commits and edges. Needs
+    /// `parent_indices` filled: a commit without them counts as having no
+    /// parents.
     pub fn build(commits: &[CommitInfo]) -> Self {
         let n = commits.len();
         // Invert parent edges. Scanning newest→oldest keeps children[p][0]
@@ -60,11 +64,18 @@ impl TreeLayout {
         // child has a single parent (gitk appends an empty token digit);
         // a multi-parent hop opens a new group labelled by the parent slot.
         struct Group {
+            /// The group this one forked from at a merge; `None` for a
+            /// group that starts at a branch tip.
             parent: Option<usize>,
+            /// Parent slot of the merge that opened it, counted from 1;
+            /// 0 for a tip group.
             label: usize,
+            /// Creation order, the tie-break among siblings.
             seq: usize,
         }
         let mut groups: Vec<Group> = Vec::new();
+        // Group of each commit. Children come before their parents in the
+        // list, so gid[first child] is set before it is read.
         let mut gid: Vec<usize> = vec![0; n];
         for i in 0..n {
             gid[i] = match children[i].first() {
@@ -125,6 +136,7 @@ impl TreeLayout {
         Self { ranks }
     }
 
+    /// Rank of a commit; a position outside the list sorts last.
     fn rank(&self, commit_idx: usize) -> u32 {
         self.ranks.get(commit_idx).copied().unwrap_or(u32::MAX)
     }
@@ -132,18 +144,23 @@ impl TreeLayout {
 
 // ── lane engine ──────────────────────────────────────────────────────────────
 
+/// One line of the graph on its way down to the next commit on it.
 struct Lane {
     /// Row (in layout space) where this line meets its commit.
     target_row: usize,
     /// Commit index of that target — rank source for sorted insertion.
     target_commit: usize,
+    /// Palette index of the line; stays the same while the line goes on
+    /// through first parents, and across a cut.
     color: u8,
     /// Emit `↑` on the row the lane (re)appears.
     resumed: bool,
     /// `Some(row)`: cut lane — emit `↓` at `row`, then drop.
     stub_until: Option<usize>,
     // Per-row transient render flags.
+    /// The row's commit sits on this lane.
     is_commit: bool,
+    /// A second or later parent of the row's merge goes down this lane.
     merge_here: bool,
 }
 
@@ -152,7 +169,9 @@ pub struct TreeLaneEngine {
     lanes: Vec<Lane>,
     /// Cut lanes waiting to resume: (resume_row, target_row, target_commit, color).
     pending_resume: Vec<(usize, usize, usize, u8)>,
+    /// Next palette index to try for a new line.
     next_color: u8,
+    /// Rows `0..computed_until` have been fed through [`Self::extend`].
     computed_until: usize,
 }
 
@@ -163,6 +182,7 @@ impl Default for TreeLaneEngine {
 }
 
 impl TreeLaneEngine {
+    /// An engine before row 0: no lanes, nothing computed.
     pub fn new() -> Self {
         Self {
             lanes: Vec::new(),
@@ -180,6 +200,8 @@ impl TreeLaneEngine {
     /// index). Writes `graph_prefix`/`graph_prefix_lanes` on the commits.
     pub fn extend(&mut self, commits: &mut [CommitInfo], layout: &TreeLayout, end: usize) {
         let end = end.min(commits.len());
+        // Without hidden rows a commit's row is its list position, so a
+        // parent's (row, commit) pair is the same number twice.
         // Index loop: each iteration reads commits[row], mutates self, then
         // writes commits[row] — iterator form conflicts with the self borrow.
         #[allow(clippy::needless_range_loop)]
@@ -206,6 +228,8 @@ impl TreeLaneEngine {
             .and_then(|i| self.lanes.get(i))
             .map(|l| l.color);
         let right = self.lanes.get(insert_pos).map(|l| l.color);
+        // Two neighbours can rule out two colours at most, so this finds
+        // one; the 0 below is never reached with a palette of 3 or more.
         for _ in 0..NUM_COLORS {
             let c = self.next_color;
             self.next_color = (self.next_color + 1) % NUM_COLORS;
@@ -272,12 +296,14 @@ impl TreeLaneEngine {
             .collect();
         let commit_pos = match expecting.first() {
             Some(&pos) => {
+                // Right to left, so the positions still to remove stay valid.
                 for &extra in expecting.iter().skip(1).rev() {
                     self.lanes.remove(extra);
                 }
                 pos
             }
             None => {
+                // No row above leads here: a new line starts.
                 let pos = self.insert_pos(layout, commit_idx);
                 let color = self.pick_color(pos);
                 self.lanes.insert(
@@ -333,7 +359,8 @@ impl TreeLaneEngine {
             );
         }
 
-        // 4. Render.
+        // 4. Render. Step 3 may have inserted lanes left of the commit, so
+        //    its position is looked up again.
         let commit_pos = self.lanes.iter().position(|l| l.is_commit).unwrap_or(0);
         let left_merge = self.lanes[..commit_pos].iter().position(|l| l.merge_here);
         let right_merge = self
@@ -414,6 +441,7 @@ fn nearest_visible(
     idx: usize,
     memo: &mut [isize],
 ) -> isize {
+    // Hidden commits passed on the way: they all get the same answer.
     let mut chain: Vec<usize> = Vec::new();
     let mut current = idx as isize;
     let result = loop {
@@ -428,6 +456,8 @@ fn nearest_visible(
             break cur as isize;
         }
         chain.push(cur);
+        // Same limit as the classic engine: a longer hidden run drops the
+        // edge.
         if chain.len() > 500 {
             break -1;
         }
@@ -466,7 +496,10 @@ pub fn tree_prefixes_in_window<F>(
         }
     }
 
+    // -2 = not asked yet, -1 = no visible ancestor.
     let mut memo: Vec<isize> = vec![-2; commits.len()];
+    // A fresh engine each call: lanes depend on every row above, so the
+    // walk starts at the top even when the window does not.
     let mut engine = TreeLaneEngine::new();
     let walk_end = visible_end.min(rows.len());
     for (row, &commit_idx) in rows.iter().enumerate().take(walk_end) {
@@ -518,6 +551,7 @@ mod tests {
         }
     }
 
+    /// The graph cells of every row, without hidden rows.
     fn layout_all(commits: &mut [CommitInfo]) -> Vec<String> {
         let layout = TreeLayout::build(commits);
         let mut engine = TreeLaneEngine::new();
@@ -526,6 +560,8 @@ mod tests {
         commits.iter().map(|c| c.graph_prefix.clone()).collect()
     }
 
+    /// With everything hidden but one side branch, a merge inside that
+    /// branch still opens its second lane.
     #[test]
     fn drill_mask_still_draws_subgraph_lanes() {
         // Drill-down view: everything hidden except the side branch of merge 1,
@@ -565,6 +601,8 @@ mod tests {
         assert_eq!(colors, vec![colors[0]; 3], "line keeps one color");
     }
 
+    /// A merge row draws `M ┐`, the side branch gets a colour of its own
+    /// and keeps it on its rows.
     #[test]
     fn simple_merge_draws_connector_and_distinct_color() {
         // 0 = merge of 1 (main) and 2 (side); both parented on 3.
@@ -585,11 +623,11 @@ mod tests {
         assert_eq!(commits[2].graph_prefix_lanes[2], side_color);
     }
 
+    /// Ranks follow the group tree, and with them the main line stays in
+    /// lane 0 with the side branches to its right.
     #[test]
     fn rank_order_keeps_branches_adjacent() {
-        // Two merges on the main line; each side branch is 2 commits long.
-        // main: 0-1-3-5-7(root); side A (from 0): 2,4? — build explicit:
-        // 0 = M(1, 2), 1 = M(3, 4), 2→6, 3→6? Use clear shape:
+        // Two merges on the main line, one side commit each:
         // 0 M(1,4)  1 M(2,5)  2→3  3→6  4→6  5→6  6 root
         let mut commits = vec![
             commit(vec![1, 4]),
@@ -623,9 +661,12 @@ mod tests {
         }
     }
 
+    /// A side lane whose parent is more than `MIN_GAP` rows away is cut
+    /// with `↓`, absent in between and back with `↑` just before the
+    /// parent, in the same colour.
     #[test]
     fn long_gap_cuts_lane_with_arrows() {
-        // 0 = merge of 1 and LAST (far away root). Chain 1..=n-1, n-1 root... build:
+        // 0 = merge of 1 and LAST (far away root).
         // commits 0..=59: 0 = M(1, 59); i in 1..59 → i+1; 59 root.
         let mut commits: Vec<CommitInfo> = Vec::new();
         commits.push(commit(vec![1, 59]));
@@ -649,6 +690,8 @@ mod tests {
         assert_eq!(cut_color, resume_color);
     }
 
+    /// An edge into a hidden commit is drawn to that commit's nearest
+    /// visible first-parent ancestor.
     #[test]
     fn windowed_collapse_resolves_hidden_parents() {
         // 0 = M(1, 2); 1→3; 2→3 (side, hidden); 3 root.
@@ -670,6 +713,7 @@ mod tests {
         assert_eq!(out[2], (3, "*".to_string()), "lines converge on 3");
     }
 
+    /// Rows above the window are walked but not reported.
     #[test]
     fn window_range_limits_callback_not_walk() {
         let commits = vec![commit(vec![1]), commit(vec![2]), commit(vec![])];

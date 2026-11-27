@@ -1,19 +1,24 @@
+//! Small drawing helpers shared by the screens and popups: the quiet
+//! colour, the ASCII fallback for glyphs, cutting text to a width, the
+//! title line of the numbered views, search-hit and question highlighting,
+//! word geometry for the mouse selection, and the one-line input pieces.
+
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The quiet colour: labels of fields, hints, dividers, the border of a
-/// pane that has no focus. A fixed mid gray (xterm 246, #949494) and not
-/// the terminal's "dark gray": that one is close to black in many colour
-/// schemes and what was written in it could hardly be read. One name, so
-/// nothing in the UI goes back to it by habit.
+/// The quiet colour: field labels, hints, dividers, the border of a pane
+/// without focus. A fixed mid gray (xterm 246, #949494), not the
+/// terminal's "dark gray", which is close to black in many colour schemes
+/// and hard to read. It has one name so that the UI uses nothing else.
 pub const MUTED: Color = Color::Indexed(246);
 
 /// ASCII symbol fallback (--ascii / GHH_ASCII=1) for terminals or fonts that
 /// butcher the Unicode graph glyphs. Set once at startup, read per glyph.
 pub static ASCII_SYMBOLS: AtomicBool = AtomicBool::new(false);
 
+/// True when the ASCII fallback is on.
 pub fn ascii_symbols() -> bool {
     ASCII_SYMBOLS.load(Ordering::Relaxed)
 }
@@ -39,6 +44,10 @@ pub fn display_glyph(ch: char) -> char {
     }
 }
 
+// ── Geometry and cutting text to a width ────────────────
+
+/// A popup area in the middle of `r`: `percent_x` percent of its width,
+/// `height` rows (no more than `r` has).
 pub fn centered_rect(percent_x: u16, height: u16, r: Rect) -> Rect {
     let popup_width = r.width * percent_x / 100;
     let popup_x = r.x + r.width.saturating_sub(popup_width) / 2;
@@ -47,6 +56,9 @@ pub fn centered_rect(percent_x: u16, height: u16, r: Rect) -> Rect {
     Rect::new(popup_x, popup_y, popup_width, popup_height)
 }
 
+/// `s` cut to `max_chars` characters (not bytes), the last three of them
+/// `...` when something was cut. A text that fits comes back unchanged.
+/// With `max_chars` under 3 a cut text is still the three dots.
 pub fn truncate(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
     if count <= max_chars {
@@ -74,6 +86,7 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
     };
     let view = Style::default().fg(Color::Cyan);
     let quiet = Style::default().fg(MUTED);
+    // ── Program name ──
     // The program's name first, as it always was: bold yellow. A click
     // on it opens the About popup.
     put(&mut spans, 0, "\u{2502}".into(), quiet);
@@ -86,6 +99,7 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
             .add_modifier(Modifier::BOLD),
     );
     put(&mut spans, layout.name.1 + 1, "\u{2502}".into(), quiet);
+    // ── Strip of views: the one on screen black on cyan ──
     for (index, (text, start, _)) in layout.strip.iter().enumerate() {
         let style = if layout.views.get(index) == Some(&current) {
             Style::default()
@@ -98,6 +112,7 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
         put(&mut spans, *start, text.clone(), style);
     }
     put(&mut spans, layout.divider, "\u{2502}".into(), quiet);
+    // ── Key hints of this page, between the pagers ──
     let (prev_mark, next_mark) = crate::app::layout::pager_marks();
     // Pagers in the colour of the views: both are things to click.
     let pager = view.add_modifier(Modifier::BOLD);
@@ -105,6 +120,8 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
         put(&mut spans, start, prev_mark.into(), pager);
     }
     for (hint, start) in &layout.hints {
+        // `key: what it does` — the key in yellow, the rest in gray. A
+        // hint without that shape is drawn quiet, as one piece.
         match hint.split_once(": ") {
             Some((key, does)) => {
                 put(
@@ -166,10 +183,12 @@ pub fn truncate_keeping_match(s: &str, max_chars: usize, ranges: &[(usize, usize
     } else {
         max_chars.saturating_sub(3)
     };
+    // A first hit that starts inside the plain cut needs no window.
     let first = match ranges.first() {
         Some(&(start, _)) if start >= plain_visible => (start, ranges[0].1),
         _ => return truncate(s, max_chars),
     };
+    // Too narrow for "..." on both sides and something between them.
     if max_chars < 7 {
         return truncate(s, max_chars);
     }
@@ -177,6 +196,7 @@ pub fn truncate_keeping_match(s: &str, max_chars: usize, ranges: &[(usize, usize
     // (and right if text continues past the window).
     let body = max_chars - 3;
     let mut window_start = first.0.saturating_sub(body / 4);
+    // Near the end of the text: pull the window back so it stays full.
     window_start = window_start.min(count.saturating_sub(body));
     let tail_cut = window_start + body < count;
     let take = if tail_cut { body - 3 } else { body };
@@ -189,7 +209,8 @@ pub fn truncate_keeping_match(s: &str, max_chars: usize, ranges: &[(usize, usize
 }
 
 /// Split `text` into spans: `base` style everywhere, `hl` over the given
-/// char ranges (as produced by `search::match_ranges`).
+/// char ranges (as produced by `search::match_ranges`). Ranges are taken
+/// in order; one that reaches past the text is cut at its end.
 pub fn highlight_spans(
     text: &str,
     base: ratatui::style::Style,
@@ -252,6 +273,9 @@ mod highlight_tests {
         assert_eq!(super::MUTED, Color::Indexed(246));
     }
 
+    /// A cut path keeps its file name and as many whole trailing
+    /// directories as fit, counts characters, and is never wider than
+    /// the room.
     #[test]
     fn fit_path_keeps_the_file_name() {
         let path = "crates/ghh/src/app/features/staging.rs";
@@ -276,6 +300,8 @@ mod highlight_tests {
         );
     }
 
+    /// A hit the plain cut would hide moves the window to it; no hit, a
+    /// visible hit or a very narrow width fall back to the plain cut.
     #[test]
     fn truncate_keeping_match_windows_to_first_hit() {
         let text = "prefix prefix prefix TARGET tail";
@@ -295,6 +321,8 @@ mod highlight_tests {
         );
     }
 
+    /// The text comes back whole, split into base and highlighted spans
+    /// at the ranges; no ranges give one span, a range past the end is cut.
     #[test]
     fn highlight_spans_splits_at_ranges() {
         let base = Style::default();
@@ -319,6 +347,11 @@ mod highlight_tests {
     }
 }
 
+// ── Word geometry for the mouse selection ────────────────
+// Read from the drawn buffer: only what is on screen says where a word is.
+
+/// True when the drawn cell holds something other than whitespace. A cell
+/// outside the buffer counts as blank.
 fn cell_has_text(buffer: &ratatui::buffer::Buffer, column: u16, row: u16) -> bool {
     buffer
         .cell((column, row))
@@ -375,6 +408,7 @@ mod selection_geometry_tests {
     use super::{next_word_end, word_bounds_at};
     use ratatui::{Terminal, backend::TestBackend, widgets::Paragraph};
 
+    /// A 30x3 screen buffer with `text` drawn from its top left corner.
     fn buffer_with(text: &str) -> ratatui::buffer::Buffer {
         let backend = TestBackend::new(30, 3);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -384,6 +418,8 @@ mod selection_geometry_tests {
         terminal.backend().buffer().clone()
     }
 
+    /// A click inside a word gives the first and last column of that
+    /// word; a click on a blank cell gives nothing.
     #[test]
     fn word_bounds_expand_over_the_word_only() {
         let buffer = buffer_with("fix search bug");
@@ -400,6 +436,8 @@ mod selection_geometry_tests {
         assert_eq!(word_bounds_at(&buffer, 0, 29, 3, 0), None, "blank cell");
     }
 
+    /// Growing a selection by a word jumps the gap and lands on the last
+    /// column of the next word; after the last word there is nothing.
     #[test]
     fn next_word_end_skips_gap_and_stops_at_word_end() {
         let buffer = buffer_with("fix search bug");
@@ -420,6 +458,8 @@ mod selection_geometry_tests {
         );
     }
 }
+
+// ── Questions: colours for what a popup names ────────────────
 
 /// Names of the branches and tags ghh knows, with what each is: the
 /// names a question in a popup can be about.
@@ -460,6 +500,8 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
             })
     };
     let mut spans: Vec<Span<'static>> = Vec::new();
+    // Text in the base style gathers in `plain` and goes out as one span
+    // right before each coloured one (and at the end).
     let mut plain = String::new();
     let flush = |spans: &mut Vec<Span<'static>>, plain: &mut String| {
         if !plain.is_empty() {
@@ -467,6 +509,7 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
         }
     };
     // A word without what a sentence puts around it: "(main)", "topic?".
+    // The colour it gets, or None for an ordinary word.
     let colour_of = |word: &str| -> Option<Color> {
         if let Some(kind) = refs.get(word) {
             return Some(kind_colour(kind));
@@ -488,6 +531,8 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
         {
             return Some(REMOTE);
         }
+        // A commit hash: 7 to 40 hex characters with at least one digit,
+        // so a word like "deadbeef" or "accedes" stays plain.
         let hash = (7..=40).contains(&word.len())
             && word.chars().all(|c| c.is_ascii_hexdigit())
             && word.chars().any(|c| c.is_ascii_digit());
@@ -519,6 +564,7 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
             }
             continue;
         }
+        // The next word: up to whitespace, or to a quote inside it.
         let stop = rest
             .char_indices()
             .find(|(at, c)| c.is_whitespace() || (*c == '"' && *at > 0))
@@ -555,10 +601,8 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
     spans
 }
 
-/// A one-line input with its cursor, for a field `width` cells wide: the
-/// character under the cursor is shown black on yellow (a yellow cell
-/// after the last one), and a text longer than the field scrolls so the
-/// cursor stays in sight.
+// ── One-line inputs: suggestions row and cursor ────────────────
+
 /// The row of suggestions under an input, as the search popup draws
 /// them: the candidates in gray with the typed words picked out, `...`
 /// when not all of them fit in `width`. A walk through the history shows
@@ -577,6 +621,8 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
     let mut spans = vec![Span::styled(LABEL, gray)];
     let mut used = LABEL.len();
     for (index, candidate) in offer.candidates.iter().enumerate() {
+        // Longest a candidate may be: the setting, or the default when
+        // the offer carries no limit (0).
         let most = match offer.limit {
             0 => crate::app::features::input_history::SUGGESTION_WIDTH,
             limit => limit,
@@ -618,6 +664,10 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
     Line::from(spans)
 }
 
+/// A one-line input with its cursor, for a field `width` cells wide: the
+/// character under the cursor is shown black on yellow (a yellow cell
+/// after the last one), and a text longer than the field scrolls so the
+/// cursor stays in sight.
 pub fn cursor_spans(text: &str, cursor: usize, width: usize, style: Style) -> Vec<Span<'static>> {
     let (shown, at) = crate::app::editor::line::window(text, cursor, width);
     let chars: Vec<char> = shown.chars().collect();

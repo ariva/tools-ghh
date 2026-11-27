@@ -278,7 +278,7 @@ The commit list's menu (`.` or a right click) has "Reset branch to here, keep ch
 
 Keys: `U`, `u` or `0`
 
-`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.
+`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back, and so is a squash, an edit of a commit, a move or a dropped stash. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.
 
 <p><img src="assets/features/undo-list.png" alt="Undo list: recorded changes, what the undo will do, the changes" width="860"></p>
 
@@ -313,6 +313,8 @@ A binary file in a diff says how large it was and is, and from when. When it is 
 Keys: `↑` `↓`, `Tab`, `Alt+p` `Alt+n`
 
 What you typed as commit messages, branch names and tag names is remembered per repository. In a popup that asks for a name, `↑` and `↓` walk the earlier ones, typing narrows them and `Tab` completes. In a message editor `Alt+p` and `Alt+n` bring back earlier messages. A setting also offers what the repository already has: commit subjects, branches and tags.
+
+<p><img src="assets/features/input-history.png" alt="New branch: the name typed before is suggested under the input" width="860"></p>
 
 ### Every screen lists its own keys
 

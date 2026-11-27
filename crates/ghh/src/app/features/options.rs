@@ -23,6 +23,7 @@ pub enum OptionRow {
         count: usize,
         folded: bool,
     },
+    /// A setting that can be changed.
     Setting(&'static Setting),
     /// Something to read, not to change.
     Info { label: &'static str, value: String },
@@ -34,6 +35,7 @@ pub const RESTORE_BUTTON: &str = "Restore default settings";
 /// Where the value of a setting comes from, last one wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
+    /// Set nowhere: the default built into ghh.
     BuiltIn,
     /// Global file, `defaults`.
     Defaults,
@@ -49,19 +51,24 @@ pub enum Source {
 
 /// What the view shows of one setting.
 pub struct OptionValue {
+    /// The value in use now, as text; empty: not set.
     pub value: String,
     /// What it is without this repository's own value.
     pub inherited: String,
+    /// The place the value in use comes from.
     pub source: Source,
 }
 
+/// The Options view: the rows on screen and what is being typed.
 pub struct OptionsState {
+    /// The lines of the list, built by `App::refresh_options`.
     pub rows: Vec<OptionRow>,
     pub list_state: ratatui::widgets::ListState,
     /// Groups whose settings are not listed.
     pub folded: BTreeSet<&'static str>,
     /// Words that must all be in a setting's label, key or text.
     pub filter: String,
+    /// Cursor in the filter, in characters.
     pub filter_cursor: usize,
     /// The filter is being typed.
     pub filter_input: bool,
@@ -75,10 +82,12 @@ pub struct OptionsState {
 }
 
 impl OptionsState {
+    /// The row under the cursor.
     pub fn selected(&self) -> Option<&OptionRow> {
         self.rows.get(self.list_state.selected()?)
     }
 
+    /// Move the cursor by `delta` rows, stopping at the first and the last.
     pub fn select_by(&mut self, delta: isize) {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
@@ -104,6 +113,7 @@ fn row_id(row: &OptionRow) -> &'static str {
 }
 
 impl App {
+    /// Open the Options view (`O`, `7`), the cursor on the first setting.
     pub(crate) fn enter_options(&mut self) {
         self.options = Some(OptionsState {
             rows: Vec::new(),
@@ -126,10 +136,13 @@ impl App {
         self.status_message = None;
     }
 
+    /// The Options view is on screen and text is being typed in it (the
+    /// filter or a value): letters are text, not keys.
     pub(crate) fn options_typing(&self) -> bool {
         matches!(self.mode(), Mode::Options) && self.options.as_ref().is_some_and(|view| view.typing())
     }
 
+    /// The rows of the "More Information" group: label and value.
     fn option_infos(&self) -> Vec<(&'static str, String)> {
         let (global, local) = self.settings.paths();
         let canonical = (self.repo_path.canonicalize()).unwrap_or_else(|_| self.repo_path.clone());
@@ -177,6 +190,8 @@ impl App {
         let Some(view) = self.options.as_mut() else {
             return;
         };
+        // The row to stay on, by what it is: its index changes when a group
+        // folds or the filter changes.
         let keep = view.selected().map(row_id);
         let words: Vec<String> = (view.filter.split_whitespace())
             .map(str::to_lowercase)
@@ -205,6 +220,7 @@ impl App {
                 rows.extend(found.into_iter().map(OptionRow::Setting));
             }
         }
+        // The rows that only tell come last, as one more group.
         let found: Vec<(&'static str, String)> = (infos.into_iter())
             .filter(|(label, value)| matches(format!("{label} {value}")))
             .collect();
@@ -219,6 +235,7 @@ impl App {
                 rows.extend(found.into_iter().map(|(label, value)| OptionRow::Info { label, value }));
             }
         }
+        // The same row as before; when it is gone, the same position.
         let at = keep
             .and_then(|id| rows.iter().position(|row| row_id(row) == id))
             .or(view.list_state.selected())
@@ -237,6 +254,9 @@ impl App {
             true => settings_list::get(&layers.defaults, key),
             false => setting.default.to_string(),
         };
+        // The strongest place first: `overrides`, then a change not written
+        // yet, the repository's own file, its entry in the global file, the
+        // global defaults, and last what is built in.
         let source = if settings_list::is_set(&layers.overrides, key) {
             Source::Overrides
         } else if value != settings_list::get(&self.settings.on_file, key) {
@@ -269,6 +289,7 @@ impl App {
             return;
         }
         let value = value.trim();
+        // A main branch must exist, as a local or a remote branch.
         if setting.key == "main_branch" && !value.is_empty() {
             let found = crate::git::main_branch(&self.repo_path, Some(value));
             let is_it = |full: &String| {
@@ -287,6 +308,8 @@ impl App {
         self.settings.resolved = next;
         self.apply_settings();
         self.save_settings();
+        // What the setting is after the change: said as it is read back,
+        // not as it was typed.
         let now = settings_list::get(&self.current_settings(), setting.key);
         let shown = if now.is_empty() { "not set" } else { &now };
         let when = match setting.at_once {
@@ -323,6 +346,7 @@ impl App {
                 let next = if forward { number.saturating_add(1) } else { number.saturating_sub(1) };
                 next.clamp(low, high).to_string()
             }
+            // A text has no next value: it is typed.
             Kind::Text => return self.start_typing_option(),
         };
         self.set_option(setting, &next);
@@ -434,6 +458,8 @@ impl App {
         });
     }
 
+    /// Keys of the Options view. `true`: quit ghh. While the filter or a
+    /// value is typed every key but Ctrl+C is text or ends the typing.
     pub(crate) fn handle_options(&mut self, key: KeyEvent) -> bool {
         let Some(view) = self.options.as_mut() else {
             self.nav.reset(Mode::Normal);
@@ -504,6 +530,7 @@ impl App {
             }
             return false;
         }
+        // The keys every view shares (digits, arrows, U, f, F).
         if self.handle_view_key(key) {
             return false;
         }
@@ -514,6 +541,7 @@ impl App {
         };
         match key.code {
             KeyCode::Char('q') => return true,
+            // Esc clears the filter first; a second Esc leaves the view.
             KeyCode::Esc | KeyCode::Backspace if !view.filter.is_empty() => {
                 view.filter.clear();
                 view.filter_cursor = 0;
@@ -558,6 +586,8 @@ impl App {
                     self.refresh_options();
                 }
                 Some(OptionRow::Setting(setting)) => {
+                    // Enter types a number or a text; Space steps a number and
+                    // types a text (a text has no next value).
                     let typed = matches!(setting.kind, Kind::Number(..) | Kind::Text);
                     if typed && key.code == KeyCode::Enter {
                         self.start_typing_option();
@@ -614,6 +644,7 @@ mod tests {
         app
     }
 
+    /// Put the cursor on the setting with this key.
     fn select(app: &mut App, key: &str) {
         let view = app.options.as_mut().unwrap();
         let at = (view.rows.iter())
@@ -622,6 +653,7 @@ mod tests {
         view.list_state.select(Some(at));
     }
 
+    /// The settings file as it is on disk now.
     fn on_file(dir: &Path) -> crate::settings::SettingsFile {
         json5::from_str(&std::fs::read_to_string(dir.join("ghh-settings.json")).unwrap()).unwrap()
     }

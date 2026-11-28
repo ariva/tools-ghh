@@ -645,6 +645,8 @@ impl App {
             self.switch_view_to(5);
         }
         self.schedule_selected_stats_load();
+        // The cursor may be far from the top now: the rows around it.
+        self.preload_details();
         let mut said = String::from("Session restored.");
         if search_waits {
             said.push_str(" Last search is in the search fields: / Enter runs it.");
@@ -745,9 +747,12 @@ mod tests {
         next.restore_session();
         next.maybe_restore_session_late();
         assert_eq!(next.current_view(), Some(2));
-        next.load_selected_stats(); // what the main loop does once the cursor rests
+        // The restore asked the background reader for the selected commit
+        // and the rows around it.
+        next.settle_details();
         let hash = next.selected_hash().unwrap();
         assert!(next.commit_diff_cache.contains_key(&hash));
+        assert!(next.commit_diff_cache.len() > 1, "its neighbours too");
 
         next.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(next.current_view(), Some(1));

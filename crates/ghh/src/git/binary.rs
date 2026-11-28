@@ -360,6 +360,12 @@ fn disk_picture(repo: &Path, path: &str, size: u64, fit: (u32, u32)) -> Option<P
     Some(picture)
 }
 
+/// A patch as git prints it has a binary file in it: `describe_binaries`
+/// has work to do on it.
+pub fn has_binaries(patch: &str) -> bool {
+    patch.contains("Binary files ")
+}
+
 /// `patch` with every "Binary files … differ" line replaced by:
 ///
 /// ```text
@@ -371,7 +377,7 @@ fn disk_picture(repo: &Path, path: &str, size: u64, fit: (u32, u32)) -> Option<P
 /// An added file has no `before`, a deleted one no `after`. A patch
 /// without a binary file comes back as it is, and costs nothing.
 pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> String {
-    if !patch.contains("Binary files ") {
+    if !has_binaries(&patch) {
         return patch;
     }
     // Date and short hash of a commit, asked once per side.

@@ -2,6 +2,7 @@
 //! loading, merge-branch collapsing, and graph-prefix computation.
 
 use crate::app::App;
+use crate::app::features::diff_preload::READ_AHEAD_REST;
 use crate::app::models::{CommitListFocus, CommitListView, VisibleRow, parse_diff_files};
 use crate::events::{ActionKind, AppEvent, EventTime};
 use crate::git;
@@ -9,8 +10,10 @@ use crate::git::GraphEngine;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// How long the cursor must rest on a row before its stats and diff are
-/// read: holding an arrow key must not start a git call for every row passed.
+/// How long the cursor must rest on a row before the UI thread reads
+/// what the row shows: the uncommitted changes, and a commit when there
+/// is no background reader. Holding an arrow key must not start a git
+/// call for every row passed.
 const SELECTED_STATS_DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// One drill-down level into a collapsed branch ("cd" into its hidden
@@ -95,14 +98,21 @@ impl App {
         self.selected_stats_due_at = None;
     }
 
-    /// Ask for the selected row's details once the cursor has rested
-    /// (`SELECTED_STATS_DEBOUNCE`). Each call restarts the wait.
+    /// The cursor is on another row, or what its row shows has changed.
+    /// A commit is asked of the background reader at once, and the rows
+    /// around it once the cursor has rested (`READ_AHEAD_REST`). What the
+    /// UI thread reads itself waits for `SELECTED_STATS_DEBOUNCE`. Each
+    /// call restarts the wait.
     pub fn schedule_selected_stats_load(&mut self) {
-        self.selected_stats_due_at = Some(Instant::now() + SELECTED_STATS_DEBOUNCE);
+        let wait = match self.request_selected_details() {
+            true => READ_AHEAD_REST,
+            false => SELECTED_STATS_DEBOUNCE,
+        };
+        self.selected_stats_due_at = Some(Instant::now() + wait);
     }
 
-    /// Called on every pass of the event loop: runs the scheduled load when
-    /// its time has come, does nothing otherwise.
+    /// Called on every pass of the event loop: the cursor has rested long
+    /// enough. Does nothing before that.
     pub fn maybe_load_selected_stats(&mut self) {
         if self
             .selected_stats_due_at
@@ -110,7 +120,13 @@ impl App {
             .unwrap_or(false)
         {
             let started = Instant::now();
-            self.load_selected_stats();
+            // A commit the background reader has, or will have: nothing
+            // is read here.
+            match self.request_selected_details() {
+                true => self.selected_stats_due_at = None,
+                false => self.load_selected_stats(),
+            }
+            self.read_details_ahead();
             self.push_perf_metric("commit_list.deferred_stats_load", started.elapsed());
         }
     }
@@ -279,14 +295,17 @@ impl App {
 
     /// Show or hide the diff pane. Either way the focus returns to the
     /// list and the pane's scroll starts at the top; showing it reads the
-    /// selected row's diff right away.
+    /// selected row's diff is asked for right away.
     pub(crate) fn toggle_commit_diff(&mut self) {
         self.show_commit_diff = !self.show_commit_diff;
         self.commit_diff_scroll = 0;
         self.commit_diff_info_scroll = 0;
         self.commit_list_focus = CommitListFocus::List;
         if self.show_commit_diff {
-            self.load_selected_stats();
+            // The uncommitted changes, or no background reader: read here.
+            if !self.request_selected_details() {
+                self.load_selected_stats();
+            }
         } else {
             self.clear_text_selection();
         }
@@ -1507,6 +1526,8 @@ mod repo_tests {
         let hash = select(&mut app, "topic two");
         app.toggle_commit_diff();
         assert!(app.show_commit_diff);
+        assert!(!app.commit_diff_cache.contains_key(&hash), "not read by the key press");
+        app.settle_details();
         let lines = app.commit_diff_cache.get(&hash).expect("the patch");
         assert!(lines.iter().any(|line| line == "diff --git a/t.txt b/t.txt"));
         assert!(lines.iter().any(|line| line == "+topic two"));
@@ -1526,12 +1547,40 @@ mod repo_tests {
         cleanup(&dir);
     }
 
-    /// The numbers are read a moment after the cursor stops, not on every
-    /// row it passes.
+    /// A commit is asked of the background reader the moment the cursor
+    /// is on it. Nothing about it is read by the key press or by the turn
+    /// of the loop: it is there when the reader has answered. Pane open
+    /// or closed, all of it is read.
+    #[test]
+    fn details_of_the_selected_commit_come_from_the_background_reader() {
+        let dir = merged_repo("list-background");
+        let mut app = open(&dir);
+        let hash = select(&mut app, "topic two");
+        assert!(!app.show_commit_diff);
+        app.schedule_selected_stats_load();
+        assert!(app.stats_cache.is_empty() && app.commit_diff_cache.is_empty());
+        app.selected_stats_due_at = Some(Instant::now());
+        app.maybe_load_selected_stats();
+        assert_eq!(app.selected_stats_due_at, None);
+        assert!(app.stats_cache.is_empty(), "the UI thread read nothing");
+
+        app.settle_details();
+        assert_eq!(app.stats_cache[&hash].lines_inserted, 1);
+        assert!(app.commit_diff_cache[&hash].iter().any(|line| line == "+topic two"));
+        assert_eq!(app.commit_diff_file_cache[&hash].len(), 1);
+        let commit = app.selected_commit().unwrap();
+        assert_eq!(commit.author_email, "t@t");
+        assert_eq!(commit.full_message.as_deref().map(str::trim), Some("topic two"));
+        cleanup(&dir);
+    }
+
+    /// Without a background reader the numbers are read on the UI thread
+    /// a moment after the cursor stops, not on every row it passes.
     #[test]
     fn details_are_read_only_when_their_time_has_come() {
         let dir = merged_repo("list-debounce");
         let mut app = open(&dir);
+        app.preload.stop();
         select(&mut app, "topic two");
         app.selected_stats_due_at = None;
         app.maybe_load_selected_stats();
@@ -1827,6 +1876,7 @@ mod feature_tests {
         assert!(app.text_selection.is_none());
         // No repository here: the diff could not be read, and says so.
         app.toggle_commit_diff();
+        app.settle_details();
         let lines = &app.commit_diff_cache["hash1"];
         assert!(lines[0].starts_with("Error loading diff:"), "{lines:?}");
     }

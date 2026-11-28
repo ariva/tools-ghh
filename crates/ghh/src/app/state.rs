@@ -108,6 +108,8 @@ pub struct App {
     /// switch, an undo): shown again when the reload is in, instead of
     /// "Full history loaded", which would replace the result.
     pub(crate) result_after_reload: Option<String>,
+    /// The reading of commit details off the UI thread.
+    pub(crate) preload: crate::app::features::diff_preload::Preload,
     /// This ghh's id and the session it started from, when it keeps one.
     pub session_guard: Option<crate::app::features::session::SessionGuard>,
     /// A popup answered "quit": the key that closed it ends the program.
@@ -270,6 +272,7 @@ impl App {
         let commit_sort = git::CommitSort::default();
         let head_hash = git::head_commit_hash(&repo_path);
         let ref_labels = git::load_ref_labels(&repo_path);
+        let preload = crate::app::features::diff_preload::Preload::start(repo_path.clone());
         let initial_history_loader_rx =
             spawn_initial_history_loader(repo_path.clone(), commit_sort);
         let settings = Settings::load(&repo_path);
@@ -340,6 +343,7 @@ impl App {
             input_walk: None,
             subject_tab: None,
             move_before: None,
+            preload,
             session_guard: None,
             result_after_reload: None,
             quit_now: false,

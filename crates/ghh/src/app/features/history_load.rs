@@ -126,6 +126,8 @@ impl App {
                     ));
                     // Count the whole history on the side while the rest loads.
                     self.spawn_history_count_loader();
+                    // The first rows are on screen: read what is behind them.
+                    self.preload_details();
                     self.initial_history_loader_rx = Some(rx);
                 }
                 Ok(Ok(HistoryBatch::Initial(commits, load_duration, timings))) => {
@@ -184,6 +186,7 @@ impl App {
                     // The row under the cursor is a new one after a reload:
                     // its numbers are read, not left at "loading".
                     self.schedule_selected_stats_load();
+                    self.preload_details();
                     self.spawn_commit_graph_warmup();
                 }
                 Ok(Err(err)) => {
@@ -205,6 +208,7 @@ impl App {
         self.maybe_finish_history_count_load();
         self.maybe_finish_commit_graph_warmup();
         self.maybe_restore_session_late();
+        self.maybe_finish_details();
     }
 
     /// Switch between topological and strict-date ordering (gitk's "Strictly

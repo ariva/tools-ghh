@@ -145,6 +145,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "Several ghh on one repository: another one saved its session since this one started. ask: asked on quit, keeping the other is preselected. keep: the other's session stays. overwrite: the last to quit wins.",
     },
     Setting {
+        key: "preload_diffs",
+        group: "Behaviour",
+        label: "Diffs read ahead at start",
+        kind: Kind::Number(0, 500),
+        default: "50",
+        at_once: true,
+        text: "How many commits around the cursor have their details and diff read in the background at start, so that moving to them shows the diff at once. Afterwards the 20 rows each side of the cursor are kept read. 0 = none of both; the selected commit is still read in the background, never on a key press.",
+    },
+    Setting {
         key: "watch_secs",
         group: "Behaviour",
         label: "Seconds between checks for changes",

@@ -4,7 +4,7 @@
 //! squashing a range.
 
 use crate::git::error::{Error, Result};
-use crate::git::models::{CommitInfo, CommitStats, RefKind, RefLabel};
+use crate::git::models::{CommitDetails, CommitInfo, CommitStats, RefKind, RefLabel};
 use chrono::{NaiveDate, NaiveDateTime};
 use git2::{Oid, Repository, Signature, Sort, Time};
 use std::collections::{HashMap, HashSet};
@@ -1105,9 +1105,14 @@ pub fn get_commit_stats(repo_path: &Path, hash: &str) -> Result<CommitStats> {
 /// index against HEAD, the working tree against the index.
 pub(crate) fn diff_stats(diff: &git2::Diff) -> Result<CommitStats> {
     let lines = diff.stats()?;
+    Ok(stats_of(diff, lines.insertions(), lines.deletions()))
+}
+
+/// The files of a diff by kind, with line counts the caller has already.
+fn stats_of(diff: &git2::Diff, lines_inserted: usize, lines_deleted: usize) -> CommitStats {
     let mut stats = CommitStats {
-        lines_inserted: lines.insertions(),
-        lines_deleted: lines.deletions(),
+        lines_inserted,
+        lines_deleted,
         ..Default::default()
     };
     for delta in diff.deltas() {
@@ -1120,7 +1125,7 @@ pub(crate) fn diff_stats(diff: &git2::Diff) -> Result<CommitStats> {
             _ => stats.files_modified += 1,
         }
     }
-    Ok(stats)
+    stats
 }
 
 /// The diff of a commit against its first parent, as text for the diff
@@ -1129,18 +1134,91 @@ pub(crate) fn diff_stats(diff: &git2::Diff) -> Result<CommitStats> {
 /// described (size, date) instead of git's "Binary files differ" line.
 pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
     let repo = Repository::discover(repo_path)?;
-    let oid = repo
-        .revparse_single(hash)
-        .map_err(|_| Error::CommitNotFound(hash.to_string()))?;
-    let commit = oid.peel_to_commit()?;
-    let tree = commit.tree()?;
+    let (_, diff) = commit_with_diff(&repo, hash)?;
+    // Without a limit there is always a text.
+    Ok(patch_text(repo_path, hash, &diff, None)?.text.unwrap_or_default())
+}
 
+/// Everything the panes show about a commit and the list does not carry,
+/// read in one go: for the background reader of the commit list.
+/// `max_diff_lines` is given when the commit is read ahead of the user:
+/// a patch longer than this is not built to its end (`diff` is `None`,
+/// the rest is still there), and binary files are not described — sizes
+/// and pictures cost git calls and time (`binaries_pending`).
+pub fn get_commit_details(
+    repo_path: &Path,
+    hash: &str,
+    max_diff_lines: Option<usize>,
+) -> Result<CommitDetails> {
+    let repo = Repository::discover(repo_path)?;
+    let (commit, diff) = commit_with_diff(&repo, hash)?;
+    // Comparing the files' contents is the expensive part: the lines are
+    // counted while the patch is written, not in a second comparison.
+    let patch = patch_text(repo_path, hash, &diff, max_diff_lines)?;
+    let stats = match patch.counted {
+        Some((inserted, deleted)) => stats_of(&diff, inserted, deleted),
+        None => diff_stats(&diff)?,
+    };
+    Ok(CommitDetails {
+        stats,
+        author_email: commit.author().email().unwrap_or("").to_string(),
+        full_message: commit.message().unwrap_or("").to_string(),
+        diff: patch.text,
+        binaries_pending: patch.binaries_pending,
+    })
+}
+
+/// The commit `hash` names and its changes against its first parent (a
+/// root commit: against the empty tree).
+fn commit_with_diff<'repo>(
+    repo: &'repo Repository,
+    hash: &str,
+) -> Result<(git2::Commit<'repo>, git2::Diff<'repo>)> {
+    let commit = repo
+        .revparse_single(hash)
+        .map_err(|_| Error::CommitNotFound(hash.to_string()))?
+        .peel_to_commit()?;
+    let tree = commit.tree()?;
     let parent_tree = commit.parent(0).and_then(|p| p.tree()).ok();
     let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
+    Ok((commit, diff))
+}
 
+/// What one walk over a commit's diff gives.
+struct Patch {
+    /// As the diff pane shows it. `None`: over the caller's limit.
+    text: Option<String>,
+    /// Lines added and removed. `None`: the walk stopped at the limit.
+    counted: Option<(usize, usize)>,
+    /// Binary files are still as git prints them.
+    binaries_pending: bool,
+}
+
+/// The patch of a commit's diff. With `max_lines`: no text when it has
+/// more lines (the walk stops at that line), and binary files are not
+/// described.
+fn patch_text(
+    repo_path: &Path,
+    hash: &str,
+    diff: &git2::Diff,
+    max_lines: Option<usize>,
+) -> Result<Patch> {
     let mut output = String::new();
-    diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
+    let mut lines = 0usize;
+    let (mut inserted, mut deleted) = (0usize, 0usize);
+    let mut too_long = false;
+    let printed = diff.print(git2::DiffFormat::Patch, |_delta, _hunk, line| {
+        lines += 1;
+        if max_lines.is_some_and(|max| lines > max) {
+            too_long = true;
+            return false; // ends the walk; `print` then reports an error
+        }
         let origin = line.origin();
+        match origin {
+            '+' => inserted += 1,
+            '-' => deleted += 1,
+            _ => {}
+        }
         // A line that is not UTF-8 is left out.
         if let Ok(content) = std::str::from_utf8(line.content()) {
             let content = content.trim_end_matches('\n').trim_end_matches('\r');
@@ -1158,20 +1236,41 @@ pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
             }
         }
         true
-    })?;
+    });
+    if too_long {
+        return Ok(Patch {
+            text: None,
+            counted: None,
+            binaries_pending: false,
+        });
+    }
+    printed?;
+    let counted = Some((inserted, deleted));
 
     if output.is_empty() {
         output = format!("(no diff for commit {hash})");
     }
+    if max_lines.is_some() && super::binary::has_binaries(&output) {
+        return Ok(Patch {
+            text: Some(output),
+            counted,
+            binaries_pending: true,
+        });
+    }
 
-    Ok(super::binary::describe_binaries(
+    let described = super::binary::describe_binaries(
         repo_path,
         output,
         &super::binary::BinarySides::Revs {
             before: None,
             after: hash.to_string(),
         },
-    ))
+    );
+    Ok(Patch {
+        text: Some(described),
+        counted,
+        binaries_pending: false,
+    })
 }
 
 /// The commit as a patch `git apply` takes: full blob ids and binary
@@ -1201,6 +1300,45 @@ pub fn get_commit_patch(repo_path: &Path, hash: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{CommitSort, Sort, has_stable_commit_prefix, parse_date_to_git_time};
+
+    /// One read gives what the four single readers give. A patch over the
+    /// limit is left out; the rest of the details is still there.
+    #[test]
+    fn details_of_a_commit_are_read_in_one_go_with_a_limit_on_the_patch() {
+        use crate::git::refs::testing::{commit, repo, run};
+        let dir = repo("details-in-one-go");
+        std::fs::write(dir.join("long.txt"), "line\n".repeat(50)).unwrap();
+        run(&dir, &["add", "long.txt"]);
+        commit(&dir, "a.txt", "fifty lines and one");
+
+        let whole = super::get_commit_details(&dir, "HEAD", None).unwrap();
+        assert_eq!(whole.stats, super::get_commit_stats(&dir, "HEAD").unwrap());
+        assert_eq!(whole.author_email, "t@t");
+        assert_eq!(whole.full_message.trim(), "fifty lines and one");
+        let patch = super::get_commit_diff(&dir, "HEAD").unwrap();
+        assert_eq!(whole.diff.as_deref(), Some(patch.as_str()));
+        let lines = patch.lines().count();
+
+        // The limit counts the lines git hands over; the text has no more.
+        let fits = super::get_commit_details(&dir, "HEAD", Some(lines + 20)).unwrap();
+        assert_eq!(fits.diff, whole.diff);
+        let cut = super::get_commit_details(&dir, "HEAD", Some(10)).unwrap();
+        assert_eq!(cut.diff, None, "not kept");
+        assert_eq!((cut.stats, cut.author_email), (whole.stats, whole.author_email));
+
+        // A binary file: not described when read ahead, however short.
+        std::fs::write(dir.join("data.bin"), [0u8, 1, 2, 0, 255]).unwrap();
+        run(&dir, &["add", "data.bin"]);
+        commit(&dir, "a.txt", "with a binary file");
+        let ahead = super::get_commit_details(&dir, "HEAD", Some(1000)).unwrap();
+        assert!(ahead.binaries_pending);
+        assert!(ahead.diff.unwrap().contains("Binary files /dev/null and b/data.bin differ"));
+        assert_eq!(ahead.stats.files_added, 1);
+        let selected = super::get_commit_details(&dir, "HEAD", None).unwrap();
+        assert!(!selected.binaries_pending && !whole.binaries_pending);
+        assert!(selected.diff.unwrap().contains("Binary file data.bin"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     /// The checked-out branch comes first among a commit's labels, and an
     /// annotated tag is listed on the commit it points at.

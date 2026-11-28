@@ -120,6 +120,22 @@ pub struct CommitStats {
     pub lines_deleted: usize,
 }
 
+/// What the panes show about a commit and the list does not carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommitDetails {
+    pub stats: CommitStats,
+    /// Empty when the commit has none.
+    pub author_email: String,
+    /// Subject and body.
+    pub full_message: String,
+    /// The patch as the diff pane shows it. `None`: longer than the
+    /// caller wanted to keep, and not read.
+    pub diff: Option<String>,
+    /// The patch has binary files that are not described yet: it still
+    /// has git's "Binary files … differ" lines, no sizes and no pictures.
+    pub binaries_pending: bool,
+}
+
 /// Which group of uncommitted files an entry belongs to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StageState {

@@ -310,6 +310,11 @@ pub struct RepoSettings {
     /// commit list is shown. 0 = never check. Default 2, at most 60.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watch_secs: Option<u64>,
+    /// How many commits around the cursor have their details and diff
+    /// read in the background at start (0-500). 0: none, and no reading
+    /// ahead while moving. Default 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preload_diffs: Option<usize>,
     /// Branch the Refs screen measures "merged" against (`main`,
     /// `origin/develop`). Default: what the remote calls its main branch,
     /// else `main`, else `master`.
@@ -391,6 +396,7 @@ impl RepoSettings {
         take!(splits);
         take!(side_panes);
         take!(watch_secs);
+        take!(preload_diffs);
         take!(main_branch);
         take!(undo_journal);
         take!(pull_mode);
@@ -676,6 +682,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.watch_secs, &defaults.watch_secs, 2) {
         entry.watch_secs = None;
+    }
+    if same(&entry.preload_diffs, &defaults.preload_diffs, 50) {
+        entry.preload_diffs = None;
     }
     // No built-in value to compare with: only what `defaults` says too.
     if entry.main_branch == defaults.main_branch {
@@ -1097,6 +1106,13 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // commits, branch switch) while the commit list is shown. The check
       // runs in the background. 0 = never check. Default: 2, at most 60.
       watch_secs: 2,
+
+      // How many commits around the cursor have their details and diff
+      // read in the background at start, so that they are shown at once.
+      // Afterwards the 20 rows each side of the cursor are kept read.
+      // 0-500. 0 = none of both; the selected commit is still read in the
+      // background. Default: 50.
+      preload_diffs: 50,
 
       // Branch the branches screen (B) measures "merged" against, e.g.
       // "main" or "origin/develop". Default: the remote's main branch,

@@ -176,6 +176,8 @@ impl App {
                         "           search, branches sort / filter (ghh --fresh: not once;",
                         "           setting restore_session). confirm_quit: q asks first.",
                         "           Another ghh saved a session meanwhile: q asks which to keep",
+                        "diffs      read in the background: the selected commit first, then",
+                        "           the rows around the cursor (setting preload_diffs)",
                         "r, F5      reload the list (after a commit, pull or branch",
                         "           switch outside ghh; row 0 and labels follow alone)",
                         "h / ?      open help",

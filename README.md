@@ -18,6 +18,9 @@ screen, `Z` drops the search.
 **The fastest Git CLI tool on large repositories.** History streams in while
 you already work, rows are built only when they scroll into view, and
 whole-graph answers, like the PR merge of every commit, take a single pass.
+Diffs are read in the background, the selected commit first and the rows
+around the cursor ahead of you (`preload_diffs`), so a key never waits for
+one.
 
 ![ghh on a made-up repository: the commit list and its diff pane, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, the undo list](docs/assets/demo.gif)
 

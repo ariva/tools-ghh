@@ -128,8 +128,31 @@ the UI thread never does a pass over the whole history. Graph prefixes
 extended as the user scrolls: keeping them for every commit costs
 hundreds of megabytes on a large repository for rows nobody looks at.
 
-Per-commit stats and diffs are also lazy: loaded when a commit is
-selected, not when it is listed.
+Per-commit stats and diffs are also lazy, and never read on the UI
+thread: two worker threads (`app/features/diff_preload.rs`) read them.
+The UI thread writes what it wants into one shared request — the selected
+commit, and the rows near the cursor — and overwrites it when the cursor
+moves; there is no queue, so a held arrow key leaves nothing to work off.
+The selected commit is taken before any other, and one of the two
+threads reads nothing else, so it is never held up by a row read ahead.
+Results come back over a channel and go into the caches once per loop
+turn.
+
+| When | Asked of the worker |
+|---|---|
+| the cursor lands on a commit | that commit, whole |
+| the list is there (start, reload, restored session) | `preload_diffs` rows around the cursor (default 50) |
+| the cursor has rested 150 ms | 20 rows each side, the side it moves to first |
+
+A patch of more than 40 000 lines is not read ahead; its commit is read
+when it is selected. Binary files are not described ahead (sizes and
+pictures cost git calls and time): the patch is kept as git prints it,
+shown at once, and replaced by the whole one when its commit is
+selected. A commit's diff is computed once: the added and removed lines
+are counted while the patch is written. The cache keeps the 400 commits (400 000 patch
+lines) nearest to the cursor. The uncommitted changes row is still read
+on the UI thread, after the cursor has rested 400 ms. These numbers are
+the constants at the top of `diff_preload.rs`.
 
 ## Following the repository
 

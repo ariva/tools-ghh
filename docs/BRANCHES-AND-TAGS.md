@@ -135,13 +135,15 @@ The cursor stays on its ref when the order changes.
   a sentence, so the short form in the list needs no guessing:
 
   ```text
-  Merged: no +27 — 27 commits of v2.4.1 are not in main (marked + in the commits pane).
+  Is Merged: no +27 commits of v2.4.1 are not in main (marked + in the commits pane).
   main has 310 commits that v2.4.1 does not have.
   ```
 
-  `Merged: yes — every commit of release/0.4 is in main; deleting
-  release/0.4 loses none.` · `Merged: main — this is the main branch; the
-  others are measured against it.` A tag with `no +N` usually sits on a
+  `Is Merged: yes — every commit of release/0.4 is in main; deleting
+  release/0.4 loses none.` · `Is Merged: main — this is the main branch; the
+  others are measured against it.` The value has the colour of its cell
+  in the list (`yes` green, `main` cyan); for a ref that is not merged
+  the whole line is yellow. A tag with `no +N` usually sits on a
   release or hotfix branch that was never merged back.
 
 ### Keys

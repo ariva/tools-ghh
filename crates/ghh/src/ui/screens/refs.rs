@@ -401,6 +401,13 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         None => " Commits ".to_string(),
     };
     let width = usize::from(rect.width).saturating_sub(2);
+    // As wide as the longest hash, and a blank: git makes its short hash
+    // longer in a bigger repository (8 and more characters, not 7).
+    let hash_width = (state.preview.iter())
+        .map(|commit| commit.short_hash.chars().count())
+        .max()
+        .unwrap_or(7)
+        + 1;
     let lines: Vec<Line<'static>> = state
         .preview
         .iter()
@@ -409,7 +416,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         .take(rows)
         .map(|(row, commit)| {
             // Mark, hash, date and author columns come off the width.
-            let subject_room = width.saturating_sub(2 + 8 + DATE_WIDTH + 1 + 11);
+            let subject_room = width.saturating_sub(2 + hash_width + DATE_WIDTH + 1 + 11);
             let cursor = if row == selected {
                 Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
             } else {
@@ -421,7 +428,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
                     Style::default().fg(Color::Yellow),
                 ),
                 Span::styled(
-                    format!("{:<8}", commit.short_hash),
+                    format!("{:<hash_width$}", commit.short_hash),
                     Style::default().fg(Color::Yellow),
                 ),
                 Span::styled(
@@ -477,7 +484,8 @@ fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
 
 /// Bottom pane for the selected ref: full name and hash with what it is
 /// tied to (upstream, tracking local branch, kind of tag), a worktree
-/// notice, the "Merged" cell in a sentence, and its last commit.
+/// notice, the "Merged" cell in a sentence ("Is Merged: …", coloured
+/// as the cell), and its last commit.
 fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -539,48 +547,88 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
         // ref, and what follows from it.
         let name = &entry.name;
         let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
-        let merged: Vec<String> = if state.main.as_deref() == Some(entry.full_name.as_str()) {
-            vec![
-                "Merged: main \u{2014} this is the main branch; the others are measured against it."
-                    .to_string(),
-            ]
-        } else {
-            match state.merge.get(&entry.full_name) {
-                Some(MergeInfo { merged: true, .. }) => vec![format!(
-                    "Merged: yes \u{2014} every commit of {name} is in {main_name}; deleting {name} loses none."
-                )],
-                Some(MergeInfo {
-                    ahead: Some(ahead),
-                    behind,
-                    ..
-                }) => {
-                    let mut said = vec![format!(
-                        "Merged: no +{ahead} \u{2014} {} of {name} {} not in {main_name} (marked + in the commits pane).",
-                        commits(*ahead),
-                        if *ahead == 1 { "is" } else { "are" }
-                    )];
-                    match behind.unwrap_or(0) {
-                        0 => said.push(format!("{name} has everything {main_name} has.")),
-                        behind => said.push(format!(
-                            "{main_name} has {} that {name} does not have.",
-                            commits(behind)
-                        )),
-                    }
-                    said
+        // (value, its colour as in the column, the sentence, a second line).
+        // Not merged: the sentence is yellow too, it says what is missing.
+        let muted = crate::ui::helpers::MUTED;
+        let merged: Option<(String, Color, String, Option<String>)> =
+            if state.main.as_deref() == Some(entry.full_name.as_str()) {
+                Some((
+                    "main".into(),
+                    Color::Cyan,
+                    "this is the main branch; the others are measured against it.".into(),
+                    None,
+                ))
+            } else {
+                match state.merge.get(&entry.full_name) {
+                    Some(MergeInfo { merged: true, .. }) => Some((
+                        "yes".into(),
+                        Color::Green,
+                        format!("every commit of {name} is in {main_name}; deleting {name} loses none."),
+                        None,
+                    )),
+                    Some(MergeInfo {
+                        ahead: Some(ahead),
+                        behind,
+                        ..
+                    // Read in one go: "no +2 commits of x are not in main".
+                    }) => Some((
+                        "no".into(),
+                        Color::Yellow,
+                        format!(
+                            "+{} of {name} {} not in {main_name} (marked + in the commits pane).",
+                            commits(*ahead),
+                            if *ahead == 1 { "is" } else { "are" }
+                        ),
+                        Some(match behind.unwrap_or(0) {
+                            0 => format!("{name} has everything {main_name} has."),
+                            behind => format!(
+                                "{main_name} has {} that {name} does not have.",
+                                commits(behind)
+                            ),
+                        }),
+                    )),
+                    Some(_) => Some((
+                        "no".into(),
+                        Color::Yellow,
+                        format!("not every commit of {name} is in {main_name} (this git cannot count them)."),
+                        None,
+                    )),
+                    None if state.main.is_none() => Some((
+                        "unknown".into(),
+                        muted,
+                        "no main branch found (setting: main_branch).".into(),
+                        None,
+                    )),
+                    None if state.merge_loading() => Some((
+                        "\u{2026}".into(),
+                        muted,
+                        format!("checking against {main_name}."),
+                        None,
+                    )),
+                    None => None,
                 }
-                Some(_) => vec![format!(
-                    "Merged: no \u{2014} not every commit of {name} is in {main_name} (this git cannot count them)."
-                )],
-                None if state.main.is_none() => {
-                    vec!["Merged: unknown \u{2014} no main branch found (setting: main_branch).".into()]
-                }
-                None if state.merge_loading() => {
-                    vec![format!("Merged: \u{2026} \u{2014} checking against {main_name}.")]
-                }
-                None => Vec::new(),
-            }
-        };
-        lines.extend(merged.into_iter().map(Line::raw));
+            };
+        if let Some((value, color, sentence, second)) = merged {
+            let sentence_style = if color == Color::Yellow {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(vec![
+                label("Is Merged: "),
+                Span::styled(value, Style::default().fg(color)),
+                // The count of missing commits follows its "no" directly.
+                Span::styled(
+                    if sentence.starts_with('+') {
+                        format!(" {sentence}")
+                    } else {
+                        format!(" \u{2014} {sentence}")
+                    },
+                    sentence_style,
+                ),
+            ]));
+            lines.extend(second.map(Line::raw));
+        }
         lines.push(Line::from(vec![
             label("Last: "),
             Span::styled(
@@ -731,7 +779,7 @@ mod tests {
             "+ 7c1d2aa",
             "refs/heads/feature/search",
             "origin/feature/search (2 to push, 1 to pull)",
-            "Merged: no +7 \u{2014} 7 commits of feature/search are not in main (marked + in the commits pane).",
+            "Is Merged: no +7 commits of feature/search are not in main (marked + in the commits pane).",
             "main has 3 commits that feature/search does not have.",
             "Last: 2026-11-25 23:29",
         ] {
@@ -784,20 +832,85 @@ mod tests {
                 .join("\n")
         };
         app.refs.as_mut().unwrap().select_by(isize::MIN);
-        assert!(details(&mut app).contains("Merged: main \u{2014} this is the main branch"));
+        assert!(details(&mut app).contains("Is Merged: main \u{2014} this is the main branch"));
         app.refs.as_mut().unwrap().select_by(1);
         set(&mut app, "feature/search", Some(1), Some(0), false);
         let text = details(&mut app);
-        assert!(text.contains("Merged: no +1 \u{2014} 1 commit of feature/search is not in main"), "{text}");
+        assert!(text.contains("Is Merged: no +1 commit of feature/search is not in main"), "{text}");
         assert!(text.contains("feature/search has everything main has."), "{text}");
         set(&mut app, "feature/search", None, None, false);
-        assert!(details(&mut app).contains("Merged: no \u{2014} not every commit of feature/search is in main"));
+        assert!(details(&mut app).contains("Is Merged: no \u{2014} not every commit of feature/search is in main"));
         app.refs.as_mut().unwrap().select_by(1);
         let text = details(&mut app);
         assert!(
-            text.contains("Merged: yes \u{2014} every commit of release/0.4 is in main; deleting release/0.4 loses none."),
+            text.contains("Is Merged: yes \u{2014} every commit of release/0.4 is in main; deleting release/0.4 loses none."),
             "{text}"
         );
+    }
+
+    /// The "Is Merged" line of the details: a muted label, the value in
+    /// the colour of its cell in the list, and for a ref that is not
+    /// merged the sentence in yellow too.
+    #[test]
+    fn is_merged_line_is_coloured_like_the_column() {
+        use ratatui::style::Color;
+        let mut app = app_with_refs("merged-colours");
+        // (label, value, sentence) colours of the line, for the selected ref.
+        let colours = |app: &mut crate::app::App, value: &str, word: &str| {
+            let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+            terminal
+                .draw(|frame| super::render_refs(frame, app))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let (y, row) = (0..20u16)
+                .map(|y| {
+                    let row: Vec<String> =
+                        (0..160u16).map(|x| buffer[(x, y)].symbol().to_string()).collect();
+                    (y, row)
+                })
+                .find(|(_, row)| row.concat().contains("Is Merged: "))
+                .unwrap();
+            let at = |needle: &str| {
+                let text = row.concat();
+                let column = text[..text.find(needle).unwrap()].chars().count() as u16;
+                buffer[(column, y)].fg
+            };
+            assert!(row.concat().contains(&format!("Is Merged: {value} ")));
+            let text = row.concat();
+            let value_at = text[..text.find("Is Merged: ").unwrap()].chars().count() as u16 + 11;
+            (at("Is Merged: "), buffer[(value_at, y)].fg, at(word))
+        };
+        let muted = crate::ui::helpers::MUTED;
+        app.refs.as_mut().unwrap().select_by(isize::MIN);
+        let (label, value, sentence) = colours(&mut app, "main", "this is");
+        assert_eq!((label, value), (muted, Color::Cyan));
+        assert_ne!(sentence, Color::Yellow);
+        app.refs.as_mut().unwrap().select_by(1);
+        let (label, value, sentence) = colours(&mut app, "no", "+7 commits");
+        assert_eq!(
+            (label, value, sentence),
+            (muted, Color::Yellow, Color::Yellow),
+            "not merged: yellow, the explanation too"
+        );
+        app.refs.as_mut().unwrap().select_by(1);
+        let (_, value, sentence) = colours(&mut app, "yes", "every commit");
+        assert_eq!(value, Color::Green);
+        assert_ne!(sentence, Color::Yellow, "merged: plain");
+    }
+
+    /// A short hash of any length keeps a blank before the date: git
+    /// gives 8 and more characters in a bigger repository.
+    #[test]
+    fn commits_pane_keeps_a_blank_between_hash_and_date() {
+        for hash in ["7c1d2aa", "7c1d2aa9", "7c1d2aa9f04"] {
+            let mut app = app_with_refs("hash-width");
+            app.refs.as_mut().unwrap().preview[0].short_hash = hash.into();
+            let screen = draw(&mut app, 160);
+            assert!(
+                screen.contains(&format!("+ {hash} 2026-11-25 23:29 ")),
+                "{hash}:\n{screen}"
+            );
+        }
     }
 
     /// Narrow panes drop columns from the right; name, date and merged stay.

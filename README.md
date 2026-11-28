@@ -646,7 +646,8 @@ you back there on the next start:
   loaded — on a large repository a moment later.
 - What is gone by then — a rewritten commit, a deleted branch — falls
   back to the default for that one thing; the status line says
-  `Session restored. No longer there: the selected commit.`
+  `Session restored. No longer there: the selected commit.` How long the
+  history took to load follows on the same line.
 - A search with a file pattern over the whole repository is not run by
   itself (it asks git for every branch: seconds on a large repository).
   Its inputs are back; `/` `Enter` runs it.

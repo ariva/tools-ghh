@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 const INITIAL_COMMIT_LOAD: usize = 5_000;
 /// Size of that first page: about what a few screens show.
 const INITIAL_PAGE_BATCH: usize = 300;
+/// How the status line begins when a load ends. The session restore that
+/// follows in the same turn finds that message by it and says it again.
+pub(crate) const LOADED_PREFIX: &str = "Full history loaded in ";
 
 /// What the loader thread sends: a batch, or the error text that ended the load.
 pub(crate) type InitialHistoryResult = std::result::Result<HistoryBatch, String>;
@@ -173,7 +176,7 @@ impl App {
                     self.status_message = Some(match self.result_after_reload.take() {
                         Some(result) => result,
                         None => format!(
-                            "Full history loaded in {:.2}s: {} commits.",
+                            "{LOADED_PREFIX}{:.2}s: {} commits.",
                             crate::app::state::shown(total_load_duration).as_secs_f64(),
                             self.commits.len(),
                         ),
@@ -810,6 +813,55 @@ mod tests {
             app.selected_stats_due_at.is_some(),
             "details reload must be scheduled after a rewrite"
         );
+    }
+
+    /// The diff pane got another size (another view, a resized terminal,
+    /// a dragged border): only diffs with pictures were made for the old
+    /// one. Text stays in the cache — the pane shows it at once — and a
+    /// diff that was dropped is asked for again, or the pane shows
+    /// "Loading commit data..." until the cursor moves.
+    #[test]
+    fn a_new_pane_size_drops_only_diffs_with_pictures_and_reads_them_again() {
+        let mut app = test_app_with(merge_chain(), "refit-pictures");
+        let text = app.commits[0].hash.clone();
+        let picture = app.commits[1].hash.clone();
+        let cache = |app: &mut App, hash: &str, lines: Vec<String>| {
+            app.commit_diff_file_cache.insert(hash.to_string(), Vec::new());
+            app.commit_diff_cache.insert(hash.to_string(), lines);
+        };
+        cache(&mut app, &text, vec!["+a line".into()]);
+        cache(
+            &mut app,
+            &picture,
+            vec!["Binary file".into(), format!("{}0000ff", git::binary::PICTURE_ROW)],
+        );
+
+        // Text only in the cache: nothing to make again, nothing asked for.
+        app.commit_diff_cache.remove(&picture);
+        app.selected_stats_due_at = None;
+        app.picture_pane = u32::MAX; // no pane has this size: it changed
+        app.maybe_refit_pictures();
+        assert!(app.commit_diff_cache.contains_key(&text), "text does not depend on the pane");
+        assert!(app.commit_diff_file_cache.contains_key(&text));
+        assert_eq!(app.selected_stats_due_at, None);
+
+        // With a picture: that diff goes, with its files, and is read again.
+        cache(
+            &mut app,
+            &picture,
+            vec!["Binary file".into(), format!("{}0000ff", git::binary::PICTURE_ROW)],
+        );
+        app.picture_pane = u32::MAX;
+        app.maybe_refit_pictures();
+        assert!(app.commit_diff_cache.contains_key(&text));
+        assert!(!app.commit_diff_cache.contains_key(&picture));
+        assert!(!app.commit_diff_file_cache.contains_key(&picture));
+        assert!(app.selected_stats_due_at.is_some(), "the dropped diff is read again");
+
+        // The same size: nothing is looked at.
+        app.selected_stats_due_at = None;
+        app.maybe_refit_pictures();
+        assert_eq!(app.selected_stats_due_at, None);
     }
 
     /// Breadcrumb click: drill_back_to unwinds level by level, so jumping

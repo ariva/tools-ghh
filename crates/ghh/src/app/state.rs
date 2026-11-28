@@ -515,15 +515,24 @@ impl App {
 
     /// Once per main-loop turn: the diff pane has another size than the
     /// pictures were made for (a dragged border, another view, a resized
-    /// terminal) — the diffs are read again, so their pictures fit.
+    /// terminal) — the diffs with pictures are read again, so their
+    /// pictures fit. Text is the same at any size and stays.
     pub(crate) fn maybe_refit_pictures(&mut self) {
         let pane = crate::git::binary::PANE.load(std::sync::atomic::Ordering::Relaxed);
         if pane == self.picture_pane {
             return;
         }
         self.picture_pane = pane;
-        self.commit_diff_cache.clear();
-        self.commit_diff_file_cache.clear();
+        let kept = self.commit_diff_cache.len();
+        (self.commit_diff_cache)
+            .retain(|_, lines| !lines.iter().any(|line| line.starts_with(crate::git::binary::PICTURE_ROW)));
+        if self.commit_diff_cache.len() < kept {
+            let cache = &self.commit_diff_cache;
+            self.commit_diff_file_cache.retain(|key, _| cache.contains_key(key));
+            // Nothing else asks again while the cursor rests: without this
+            // the pane stays on "Loading commit data...".
+            self.schedule_selected_stats_load();
+        }
         let repo = self.repo_path.clone();
         if let Some(staging) = self.staging.as_mut() {
             staging.refresh_diff(&repo);

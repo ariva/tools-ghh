@@ -567,6 +567,11 @@ impl App {
         let Some(session) = self.session_pending.take() else {
             return;
         };
+        let started = std::time::Instant::now();
+        // The load that ended this turn said how long it took; the steps
+        // below replace the status, so it is kept and said again after them.
+        let loaded = (self.status_message.take())
+            .filter(|said| said.starts_with(crate::app::features::history_load::LOADED_PREFIX));
         // What the session names and the repository no longer has.
         let mut missing: Vec<&str> = Vec::new();
 
@@ -647,7 +652,17 @@ impl App {
         if !missing.is_empty() {
             said.push_str(&format!(" No longer there: {}.", missing.join(", ")));
         }
+        // Last: on a narrow terminal it is the load time that is cut off,
+        // not what the user has to know about the session.
+        if let Some(loaded) = loaded {
+            said.push(' ');
+            said.push_str(&loaded);
+        }
         self.status_message = Some(said);
+        // A line of the Debug screen (`D`), like "history loaded".
+        let took = started.elapsed();
+        tracing::info!("session restored in {:.2}s", took.as_secs_f64());
+        self.push_perf_metric("startup.session.restore_late", took);
     }
 
     /// The row a session restored, for its tests.
@@ -711,6 +726,34 @@ mod tests {
         let hash = hash_of(app, message);
         let idx = app.commit_position(&hash).unwrap();
         app.select_commit_idx(idx);
+    }
+
+    /// A start in the branches view, then `Esc`: the commit list's diff
+    /// pane has another size than the one of the branches. The diff of
+    /// the selected commit, read at the start, is still there — it was
+    /// thrown away and never read again ("Loading commit data...").
+    #[test]
+    fn a_start_in_the_branches_view_keeps_the_diff_of_the_selected_commit() {
+        let (mut app, dir) = fixture("session-refs-diff");
+        app.show_commit_diff = true;
+        select(&mut app, "merge topic");
+        press(&mut app, '2');
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.show_commit_diff = true;
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert_eq!(next.current_view(), Some(2));
+        next.load_selected_stats(); // what the main loop does once the cursor rests
+        let hash = next.selected_hash().unwrap();
+        assert!(next.commit_diff_cache.contains_key(&hash));
+
+        next.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(next.current_view(), Some(1));
+        next.picture_pane = u32::MAX; // the list's pane: another size
+        next.maybe_refit_pictures();
+        assert!(next.commit_diff_cache.contains_key(&hash), "text: shown at once");
     }
 
     /// Everything the session holds comes back on the next start.
@@ -863,13 +906,20 @@ mod tests {
         collapsed.save(&dir);
         let mut next = started(&dir);
         next.restore_session();
+        // The load ended in the same turn: how long it took stays, last.
+        next.status_message = Some("Full history loaded in 0.10s: 3 commits.".into());
         next.maybe_restore_session_late();
         assert_eq!(next.current_view(), Some(7));
         assert!(next.drill_stack.is_empty());
         assert_eq!(
             next.status_message.as_deref(),
-            Some("Session restored. No longer there: the merge view, the selected commit.")
+            Some(
+                "Session restored. No longer there: the merge view, the selected commit. \
+                 Full history loaded in 0.10s: 3 commits."
+            )
         );
+        let metrics = next.drain_perf_metrics();
+        assert!(metrics.iter().any(|(name, _)| *name == "startup.session.restore_late"));
 
         // A search with a file pattern over the whole repository is not
         // run by itself: its inputs are back, and the status says so.

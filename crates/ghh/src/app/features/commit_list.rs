@@ -147,6 +147,11 @@ impl App {
 
     /// Engine used by the active view, if the view draws a graph at all.
     fn active_engine_kind(&self) -> Option<git::GraphEngineKind> {
+        // Rows in date order with parents missing: lanes would be wrong
+        // and change when the ordered list replaces them.
+        if self.provisional_history {
+            return None;
+        }
         match self.commit_list_view {
             CommitListView::Simple => None,
             CommitListView::Graph => Some(git::GraphEngineKind::Classic),

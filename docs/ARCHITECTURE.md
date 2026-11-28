@@ -113,7 +113,7 @@ once, even on a repository with hundreds of thousands of commits
 
 1. `App::new` starts the loader and returns with an empty list.
 2. The loader reads `git rev-list` output as a stream and sends three
-   batches over an mpsc channel: a first page (300 commits), an initial
+   batches over an mpsc channel: a first page (500 commits), an initial
    batch (5 000), then the full history.
 3. The event loop drains the channel between frames
    (`maybe_finish_history_load`) and swaps the list in, keeping the
@@ -121,6 +121,18 @@ once, even on a repository with hundreds of thousands of commits
 4. Two more threads run beside it: one counts the commits
    (`rev-list --count`) so the total is known early, one writes git's
    commit-graph file so the next start is faster.
+
+The ordered walk (`rev-list --topo-order`) prints its first line at once
+only when the repository has a commit-graph. Without one git walks the
+whole history first: ten seconds on the Linux kernel (1.5 million
+commits). That is the first start of ghh in a repository, before step 4
+has written the file, or a repository with `core.commitGraph=false`. The
+loader then sends one batch before the three: the newest 500 commits in
+git's default order (`git::load_newest_commits`, 33 ms on the kernel).
+They are shown without a graph, the status line says why, and the first
+ordered batch replaces them — it is not their continuation — with the
+cursor kept on its commit. What needs the whole history is refused
+meanwhile, as during any load.
 
 The rank table for the default view is built on the loader thread, so
 the UI thread never does a pass over the whole history. Graph prefixes
@@ -153,6 +165,43 @@ are counted while the patch is written. The cache keeps the 400 commits (400 000
 lines) nearest to the cursor. The uncommitted changes row is still read
 on the UI thread, after the cursor has rested 400 ms. These numbers are
 the constants at the top of `diff_preload.rs`.
+
+### Measured load times
+
+2026-11-29, ghh 0.4.1 release build, git 2.43.0, Linux, Xeon W-1290
+(20 threads), 128 GB RAM, file cache warm, both repositories with a
+commit-graph. Median of three starts; the times say when a batch left
+the loader thread, counted from its start.
+
+| | big-dummy-repo | Linux kernel (`linux.git`, bare) |
+|---|---|---|
+| size on disk | 386 MB (pack 289 MiB) | 6.7 GB (pack 6.54 GiB) |
+| commits on HEAD | 568 506 | 1 509 117 |
+| objects | 2 296 073 | 12 043 736 |
+| refs | 1 023 | 957 |
+| first page (500 commits) | 12 ms | 48 ms |
+| initial batch (5 000) | 50 ms | 138 ms |
+| full history | 3.07 s | 9.15 s |
+| UI thread taking the full list in | 122 ms | 387 ms |
+
+The list is usable from the first page on; the full history is what
+searching, jumping to the bottom and rewriting wait for. Without a
+commit-graph (the very first start; the kernel's history in a scratch
+repository with `core.commitGraph=false`) the 500 newest commits came
+after 33 ms, the first ordered page after 10.2 s and the full history
+after 17.2 s.
+
+Measured with `--stats` (the `startup.history.*` lines). A run with
+`--auto` keeps no session: none is read, none is written. `--fresh`
+alone only skips the restore; an interactive run still saves on quit.
+
+```bash
+script -qec "./target/release/ghh --path <repo> --fresh --stats \
+  --auto 'SLEEP 25000,SLEEP 300,SLEEP 300,SLEEP 300,SLEEP 300,LOWER_Q'" run.log > /dev/null
+grep -aE 'startup\.history.*(worker|ui_apply)' run.log
+```
+
+Not measured: a cold file cache, macOS, a slow or network disk.
 
 ## Following the repository
 

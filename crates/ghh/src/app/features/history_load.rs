@@ -4,6 +4,7 @@
 
 use crate::app::App;
 use crate::app::models::VisibleRow;
+use crate::app::state::count_text;
 use crate::git;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -14,7 +15,10 @@ use std::time::{Duration, Instant};
 /// the rest of the history.
 const INITIAL_COMMIT_LOAD: usize = 5_000;
 /// Size of that first page: about what a few screens show.
-const INITIAL_PAGE_BATCH: usize = 300;
+const INITIAL_PAGE_BATCH: usize = 500;
+/// Rows shown in date order while git cannot give the ordered list yet
+/// (`HistoryBatch::Provisional`).
+const PROVISIONAL_ROWS: usize = 500;
 /// How the status line begins when a load ends. The session restore that
 /// follows in the same turn finds that message by it and says it again.
 pub(crate) const LOADED_PREFIX: &str = "Full history loaded in ";
@@ -30,6 +34,12 @@ pub(crate) type HistoryCountResult = std::result::Result<(usize, Duration), Stri
 /// One delivery of the loader thread. Every batch carries ALL commits
 /// loaded so far (a snapshot from the newest down), not only the new ones.
 pub(crate) enum HistoryBatch {
+    /// The newest `PROVISIONAL_ROWS` commits in git's default order, and
+    /// how long reading them took. Sent first, and only when the ordered
+    /// walk cannot start at once (no commit-graph: git walks the whole
+    /// history before its first line). Not a part of the list: the next
+    /// batch replaces these rows.
+    Provisional(Vec<git::CommitInfo>, Duration),
     /// The first `INITIAL_PAGE_BATCH` commits, with the time this batch took.
     FirstPage(Vec<git::CommitInfo>, Duration, git::ProgressiveLoadTimings),
     /// The first `INITIAL_COMMIT_LOAD` commits.
@@ -58,6 +68,15 @@ pub(crate) fn spawn_initial_history_loader(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let history_started = Instant::now();
+        // Something to look at during a first start in a large
+        // repository. A failure here is not one of the load.
+        if !git::commit_graph_usable(&repo_path)
+            && let Ok(newest) = git::load_newest_commits(&repo_path, PROVISIONAL_ROWS)
+            && !newest.is_empty()
+            && (tx.send(Ok(HistoryBatch::Provisional(newest, history_started.elapsed())))).is_err()
+        {
+            return;
+        }
         let mut last_batch = Instant::now();
         let result = git::load_commits_progressive(
             &repo_path,
@@ -113,7 +132,33 @@ impl App {
         // The receiver is taken out and put back while the load goes on;
         // leaving it out (full batch, error) is what ends the polling.
         if let Some(rx) = self.initial_history_loader_rx.take() {
-            match rx.try_recv() {
+            let received = rx.try_recv();
+            // The ordered list is here: the rows shown meanwhile go.
+            if matches!(received, Ok(Ok(ref batch)) if !matches!(batch, HistoryBatch::Provisional(..))) {
+                self.drop_provisional_rows();
+            }
+            match received {
+                Ok(Ok(HistoryBatch::Provisional(commits, load_duration))) => {
+                    tracing::info!(
+                        "provisional first page: {} commits in {:.2}s",
+                        commits.len(),
+                        load_duration.as_secs_f64(),
+                    );
+                    self.push_perf_metric("startup.history.provisional", load_duration);
+                    self.provisional_history = true;
+                    self.apply_progressive_commits(
+                        commits,
+                        "startup.history.chunk.provisional.ui_apply",
+                    );
+                    self.status_message = Some(format!(
+                        "No commit-graph yet: git is ordering the whole history. Meanwhile the newest {} commits, by date.",
+                        count_text(self.commits.len())
+                    ));
+                    // How many commits git has to order, for the status line.
+                    self.spawn_history_count_loader();
+                    self.preload_details();
+                    self.initial_history_loader_rx = Some(rx);
+                }
                 Ok(Ok(HistoryBatch::FirstPage(commits, load_duration, timings))) => {
                     self.record_history_load_timings("first_page", load_duration, timings);
                     self.apply_progressive_commits(
@@ -122,7 +167,7 @@ impl App {
                     );
                     self.status_message = Some(format!(
                         "Loaded {} commits, loading more...",
-                        self.commits.len()
+                        count_text(self.commits.len())
                     ));
                     // Count the whole history on the side while the rest loads.
                     self.spawn_history_count_loader();
@@ -138,7 +183,7 @@ impl App {
                     );
                     self.status_message = Some(format!(
                         "Loaded {} commits, loading more...",
-                        self.commits.len()
+                        count_text(self.commits.len())
                     ));
                     self.initial_history_loader_rx = Some(rx);
                 }
@@ -167,6 +212,8 @@ impl App {
                     unsafe {
                         libc::malloc_trim(0);
                     }
+                    // Not in the whole history: these commits are gone.
+                    self.details_kept.clear();
                     self.history_loading = false;
                     self.history_total_count = Some(self.commits.len());
                     self.initial_history_loader_rx = None;
@@ -180,7 +227,7 @@ impl App {
                         None => format!(
                             "{LOADED_PREFIX}{:.2}s: {} commits.",
                             crate::app::state::shown(total_load_duration).as_secs_f64(),
-                            self.commits.len(),
+                            count_text(self.commits.len()),
                         ),
                     });
                     // The row under the cursor is a new one after a reload:
@@ -229,6 +276,7 @@ impl App {
     /// brings it back.
     pub(crate) fn reload_history(&mut self, status: String) {
         let selected_hash = self.selected_commit().map(|commit| commit.hash.clone());
+        self.keep_commit_details();
         // Drop the whole list: the new one may share no prefix with the old
         // one, so `apply_progressive_commits` must start from empty.
         self.commits.clear();
@@ -244,6 +292,7 @@ impl App {
         self.list_state = Default::default();
         self.history_total_count = None;
         self.history_loading = true;
+        self.provisional_history = false;
         self.pending_reselect_hash = selected_hash;
         self.head_hash = git::head_commit_hash(&self.repo_path);
         self.ref_labels = git::load_ref_labels(&self.repo_path);
@@ -255,6 +304,28 @@ impl App {
         ));
         self.refresh_working_tree();
         self.status_message = Some(status);
+    }
+
+    /// The rows of `HistoryBatch::Provisional` leave the list, so that the
+    /// first ordered batch starts from empty (it shares no prefix with
+    /// them). The cursor goes back to its commit when a batch has it.
+    fn drop_provisional_rows(&mut self) {
+        if !std::mem::take(&mut self.provisional_history) {
+            return;
+        }
+        let selected = self.selected_commit().map(|commit| commit.hash.clone());
+        self.keep_commit_details();
+        self.commits.clear();
+        self.reindex_commits();
+        self.visible.clear();
+        self.reset_graph_cache();
+        // Search matches are positions in the list that just went away.
+        self.search.clear_matches();
+        self.search.filter_active = false;
+        self.list_state = Default::default();
+        if self.pending_reselect_hash.is_none() {
+            self.pending_reselect_hash = selected;
+        }
     }
 
     /// After a reload the previously selected commit reappears in a different
@@ -417,8 +488,10 @@ impl App {
             stable_prefix,
             "progressive history batch changed canonical prefix"
         );
+        self.keep_commit_details();
         self.commits = commits;
         self.reindex_commits();
+        self.restore_commit_details();
         // The new array's prefix fields are empty, so the engines'
         // computed_until would lie about rows 0..N being valid; any
         // rebuild_visible would then copy empty prefixes into rows that
@@ -477,6 +550,40 @@ impl App {
         *self.list_state.offset_mut() = old_offset.min(self.visible.len().saturating_sub(1));
         self.apply_pending_reselect();
         self.push_perf_metric(apply_metric, started.elapsed());
+    }
+
+    /// Before the list entries go away: note the author e-mail and whole
+    /// message of those that have them. They are read per commit, a batch
+    /// brings entries without them, and the selected commit would show
+    /// "<loading...>" and be read a second time.
+    pub(crate) fn keep_commit_details(&mut self) {
+        for commit in &mut self.commits {
+            if commit.full_message.is_some() || !commit.author_email.is_empty() {
+                self.details_kept.push((
+                    commit.hash.clone(),
+                    std::mem::take(&mut commit.author_email),
+                    commit.full_message.take(),
+                ));
+            }
+        }
+    }
+
+    /// Put what `keep_commit_details` noted on the entries of the same
+    /// commits. A hash names the same commit after any reload, so its
+    /// e-mail and message are still right. What the list does not have
+    /// yet waits for a later batch.
+    pub(crate) fn restore_commit_details(&mut self) {
+        let kept = std::mem::take(&mut self.details_kept);
+        for (hash, email, message) in kept {
+            match self.commit_position(&hash) {
+                Some(idx) => {
+                    let commit = &mut self.commits[idx];
+                    commit.author_email = email;
+                    commit.full_message = message;
+                }
+                None => self.details_kept.push((hash, email, message)),
+            }
+        }
     }
 
     /// Guard for actions that need every commit: while the history still
@@ -817,6 +924,116 @@ mod tests {
             app.selected_stats_due_at.is_some(),
             "details reload must be scheduled after a rewrite"
         );
+    }
+
+    /// No commit-graph: the newest commits come first, by date, and are
+    /// shown without a graph. The ordered list replaces them — it is not
+    /// their continuation — and the cursor stays on its commit.
+    #[test]
+    fn rows_shown_meanwhile_are_replaced_by_the_ordered_list() {
+        let mut app = test_app_with(vec![commit(0, vec![])], "provisional");
+        app.commits.clear();
+        app.reindex_commits();
+        app.visible.clear();
+        app.list_state = Default::default();
+        app.history_loading = true;
+        let (tx, rx) = mpsc::channel();
+        app.initial_history_loader_rx = Some(rx);
+        let hashes = |app: &App| -> Vec<String> {
+            app.commits.iter().map(|commit| commit.hash.clone()).collect()
+        };
+
+        let by_date = vec![commit(0, vec![]), commit(2, vec![]), commit(1, vec![])];
+        tx.send(Ok(HistoryBatch::Provisional(by_date, Duration::ZERO))).unwrap();
+        app.maybe_finish_history_load();
+        assert!(app.provisional_history && app.history_loading);
+        assert_eq!(hashes(&app), ["hash0", "hash2", "hash1"]);
+        let status = app.status_message.clone().unwrap();
+        assert!(status.starts_with("No commit-graph yet:") && status.contains(" 3 commits"), "{status}");
+        assert_eq!(app.commit_list_view, CommitListView::Focused);
+        app.ensure_graph_prefixes_for_visible_range(0, 3);
+        assert!(app.commits.iter().all(|commit| commit.graph_prefix.is_empty()), "no graph yet");
+        assert!(app.full_history_required("editing commits"), "nothing is rewritten on these rows");
+        app.select_commit_idx(1);
+        assert_eq!(app.selected_commit().unwrap().hash, "hash2");
+
+        // The ordered list: another order, and more of it.
+        let ordered = vec![
+            commit(0, vec![1]),
+            commit(1, vec![2]),
+            commit(2, vec![3]),
+            commit(3, vec![]),
+        ];
+        tx.send(Ok(HistoryBatch::FirstPage(ordered, Duration::ZERO, Default::default()))).unwrap();
+        app.maybe_finish_history_load();
+        assert!(!app.provisional_history);
+        assert_eq!(hashes(&app), ["hash0", "hash1", "hash2", "hash3"]);
+        assert_eq!(app.selected_commit().unwrap().hash, "hash2", "the cursor kept its commit");
+        assert_eq!(app.pending_reselect_hash, None);
+        app.ensure_graph_prefixes_for_visible_range(0, 4);
+        assert!(app.commits.iter().all(|commit| !commit.graph_prefix.is_empty()), "the graph is drawn");
+        let metrics = app.drain_perf_metrics();
+        assert!(metrics.iter().any(|(name, _)| *name == "startup.history.provisional"));
+    }
+
+    /// The loader sends the rows for meanwhile only when git cannot start
+    /// the ordered walk at once: without a commit-graph.
+    #[test]
+    fn the_loader_sends_rows_for_meanwhile_only_without_a_commit_graph() {
+        use crate::git::refs::testing::repo;
+        let dir = repo("provisional-loader");
+        let first = |dir: &std::path::Path| {
+            let rx = spawn_initial_history_loader(dir.to_path_buf(), git::CommitSort::Topo);
+            rx.recv_timeout(Duration::from_secs(60)).unwrap().unwrap()
+        };
+        let HistoryBatch::Provisional(newest, _) = first(&dir) else {
+            panic!("the rows for meanwhile come first");
+        };
+        assert_eq!(newest.len(), git::load_commits(&dir, git::CommitSort::Topo).unwrap().len());
+
+        assert!(git::ensure_commit_graph(&dir).unwrap());
+        assert!(!matches!(first(&dir), HistoryBatch::Provisional(..)), "the ordered walk starts at once");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A batch brings list entries without e-mail and whole message.
+    /// What was read for a commit stays on it — over a batch and over a
+    /// reload — so the details pane does not fall back to "<loading...>"
+    /// and nothing is asked of the reader a second time.
+    #[test]
+    fn details_of_a_commit_stay_when_a_batch_or_a_reload_replaces_the_list() {
+        let mut app = test_app_with(vec![commit(0, vec![1]), commit(1, vec![])], "keep-details");
+        let read = |app: &mut App, idx: usize| {
+            app.commits[idx].author_email = format!("a{idx}@x");
+            app.commits[idx].full_message = Some(format!("subject {idx}\n\nbody"));
+        };
+        let details = |app: &App, hash: &str| {
+            let commit = app.commit_by_hash(hash).unwrap();
+            (commit.author_email.clone(), commit.full_message.clone())
+        };
+        read(&mut app, 1);
+        let before = details(&app, "hash1");
+
+        // The next batch: the same commits and more.
+        app.history_loading = true;
+        let more = vec![commit(0, vec![1]), commit(1, vec![2]), commit(2, vec![])];
+        app.apply_progressive_commits(more.clone(), "test.apply");
+        assert_eq!(details(&app, "hash1"), before);
+        assert_eq!(details(&app, "hash0"), (String::new(), None), "never read: still not there");
+        assert!(app.details_kept.is_empty());
+
+        // The rows shown meanwhile go, the ordered list comes in two parts.
+        read(&mut app, 2);
+        let last = details(&app, "hash2");
+        app.provisional_history = true;
+        app.drop_provisional_rows();
+        assert!(app.commits.is_empty());
+        app.apply_progressive_commits(more[..2].to_vec(), "test.apply");
+        assert_eq!(details(&app, "hash1"), before);
+        assert_eq!(app.details_kept.len(), 1, "hash2 is not in the list yet");
+        app.apply_progressive_commits(more, "test.apply");
+        assert_eq!(details(&app, "hash2"), last);
+        assert!(app.details_kept.is_empty());
     }
 
     /// The diff pane got another size (another view, a resized terminal,

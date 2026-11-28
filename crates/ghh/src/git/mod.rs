@@ -21,7 +21,8 @@ pub use error::{Error, Result};
 pub use graph::{compute_merge_points, find_branch_commit_indices};
 pub use graph_engine::{ClassicEngine, GraphEngine, GraphEngineKind, TreeEngine};
 pub use history::{
-    CommitSort, ProgressiveLoadTimings, count_head_commits, ensure_commit_graph,
+    CommitSort, ProgressiveLoadTimings, commit_graph_usable, count_head_commits,
+    ensure_commit_graph, load_newest_commits,
     file_status_in_commit, get_commit_author_email, get_commit_details, get_commit_diff,
     get_commit_full_message,
     get_commit_patch, get_commit_stats, head_commit_hash, list_repo_files, load_commits,

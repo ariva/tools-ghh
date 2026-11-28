@@ -1,13 +1,13 @@
 # GIT Handy Helper
 [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
-`ghh` (git handy helper) is like `gitk` for the terminal, with more features:
+`ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
-history. It shows a commit graph with merged branches you can collapse or
-drill into, the diff of any commit, and the merge (pull request) that brought
-a commit to the main line in one key. It also rewrites history, asking first:
-edit a commit's message, author or date, squash, move a commit up or
-down; and it stages, commits and browses stashes.
+history. It shows the commit graph with merged branches you can collapse or
+drill into, the diff of any commit, and, in one key, the merge (pull request)
+that brought a commit to the main line. It rewrites history too, always
+asking first: edit a commit's message, author or date, squash commits, move
+a commit up or down. It also stages, commits and browses stashes.
 
 **An investigative tool for complex searches.** When you need to find out
 who changed what, when and where, press `/` and narrow history down by any
@@ -20,7 +20,10 @@ you already work, rows are built only when they scroll into view, and
 whole-graph answers, like the PR merge of every commit, take a single pass.
 Diffs are read in the background, the selected commit first and the rows
 around the cursor ahead of you (`preload_diffs`), so a key never waits for
-one.
+one. The very first start in a huge repository shows the newest commits
+at once, by date, while git puts the whole history in order; ghh then
+writes git's commit-graph, and every later start is ordered from the
+first row.
 
 ![ghh on a made-up repository: the commit list and its diff pane, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, the undo list](docs/assets/demo.gif)
 
@@ -646,7 +649,15 @@ you back there on the next start:
 
 - The view and the inputs are there at once; what needs the history (the
   selection, the merge view, the search, staging) follows when it has
-  loaded — on a large repository a moment later.
+  loaded — on a large repository a moment later. The selected commit
+  does not wait for that: it is selected as soon as the part of the
+  history already loaded has it (not for a session with a merge view,
+  collapsed merges, a filter or another order: those wait).
+- Moved in the commit list while the history was loading? Your place
+  stays: the saved selection, merge view, collapsed merges, search and
+  staging are not put over it, and the status line says
+  `Session restored, but not the place in the list: you had moved.`
+  The search inputs, the order and the other views are back all the same.
 - What is gone by then — a rewritten commit, a deleted branch — falls
   back to the default for that one thing; the status line says
   `Session restored. No longer there: the selected commit.` How long the

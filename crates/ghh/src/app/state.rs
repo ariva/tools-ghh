@@ -100,6 +100,13 @@ pub struct App {
     pub net_job: Option<crate::app::features::remote_actions::NetJob>,
     /// Session read at start whose second step waits for the history.
     pub session_pending: Option<crate::app::features::session::Session>,
+    /// The user moved in the commit list while that session waited: its
+    /// place in the list is not put back over theirs.
+    pub(crate) session_cursor_moved: bool,
+    /// The commit that session's cursor was put on before the history
+    /// was whole (`restore_session_cursor_early`). `None`: not done, the
+    /// cursor is where a start puts it.
+    pub(crate) session_cursor_home: Option<String>,
     /// What the branches lists remember while their screen is closed.
     pub refs_memo: crate::app::features::session::RefsMemo,
     /// A commit message typed and not committed, for the next staging.
@@ -108,6 +115,13 @@ pub struct App {
     /// switch, an undo): shown again when the reload is in, instead of
     /// "Full history loaded", which would replace the result.
     pub(crate) result_after_reload: Option<String>,
+    /// The list shows `HistoryBatch::Provisional` rows: the newest commits
+    /// by date, until git has the ordered list. No graph is drawn.
+    pub(crate) provisional_history: bool,
+    /// Author e-mail and whole message of commits whose list entry went
+    /// away with a new batch or a reload, by hash: put on the entry that
+    /// comes for the same commit (`keep_commit_details`).
+    pub(crate) details_kept: Vec<(String, String, Option<String>)>,
     /// The reading of commit details off the UI thread.
     pub(crate) preload: crate::app::features::diff_preload::Preload,
     /// This ghh's id and the session it started from, when it keeps one.
@@ -253,6 +267,41 @@ pub(crate) fn shown(duration: std::time::Duration) -> std::time::Duration {
     }
 }
 
+/// A count with its thousands apart: 1509117 → "1,509,117".
+pub(crate) fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// A count as the status line shows it: the whole number, and from a
+/// thousand on a short form to read at a glance: "10,000 (10K)",
+/// "1,509,117 (1.5M)". One decimal under ten of a unit, none above.
+pub(crate) fn count_text(count: usize) -> String {
+    const UNITS: [&str; 3] = ["K", "M", "B"];
+    if count < 1000 {
+        return grouped(count);
+    }
+    let mut value = count as f64 / 1000.0;
+    let mut unit = 0;
+    // 999,600 is "1M", not "1000K".
+    while value >= 999.5 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let short = match value < 9.95 {
+        true => format!("{value:.1}").trim_end_matches(".0").to_string(),
+        false => format!("{value:.0}"),
+    };
+    format!("{} ({short}{})", grouped(count), UNITS[unit])
+}
+
 /// The screen is being recorded for the documentation (`GHH_DEMO`):
 /// what differs from run to run or build to build is not shown as it is.
 pub(crate) fn recording() -> bool {
@@ -319,6 +368,7 @@ impl App {
             head_hash,
             ref_labels,
             pending_reselect_hash: None,
+            provisional_history: false,
             nav: Navigator::new(),
             edit: None,
             staging: None,
@@ -332,6 +382,9 @@ impl App {
             net_job: None,
             pull_state: None,
             session_pending: None,
+            session_cursor_moved: false,
+            details_kept: Vec::new(),
+            session_cursor_home: None,
             refs_memo: Default::default(),
             commit_draft_memo: String::new(),
             confirm_quit: false,
@@ -643,10 +696,15 @@ impl App {
     /// Replace the full commit list after a history-rewriting operation
     /// (commit, squash, edit) and rebuild all derived state.
     pub(crate) fn replace_commits(&mut self, commits: Vec<git::CommitInfo>) {
+        // The commits a rewrite did not touch keep their hash, and with
+        // it what was read for them.
+        self.keep_commit_details();
         self.commits = commits;
         self.head_hash = git::head_commit_hash(&self.repo_path);
         self.ref_labels = git::load_ref_labels(&self.repo_path);
         self.reindex_commits();
+        self.restore_commit_details();
+        self.details_kept.clear(); // the rewritten ones are gone
         // Collapses and drill levels name commits of the old list.
         self.collapsed_merges.clear();
         self.drill_stack.clear();
@@ -855,5 +913,34 @@ impl App {
             self.cancel_multiline_editor();
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::{count_text, grouped};
+
+    /// Thousands are set apart; the short form starts at a thousand and
+    /// never says "1000K".
+    #[test]
+    fn counts_are_grouped_and_get_a_short_form_from_a_thousand_on() {
+        for (count, text) in [(0, "0"), (999, "999"), (1000, "1,000"), (1_509_117, "1,509,117")] {
+            assert_eq!(grouped(count), text);
+        }
+        for (count, text) in [
+            (3, "3"),
+            (999, "999"),
+            (1000, "1,000 (1K)"),
+            (1234, "1,234 (1.2K)"),
+            (5000, "5,000 (5K)"),
+            (9960, "9,960 (10K)"),
+            (10_000, "10,000 (10K)"),
+            (568_506, "568,506 (569K)"),
+            (999_600, "999,600 (1M)"),
+            (1_509_117, "1,509,117 (1.5M)"),
+            (2_000_000_000, "2,000,000,000 (2B)"),
+        ] {
+            assert_eq!(count_text(count), text);
+        }
     }
 }

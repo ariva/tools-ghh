@@ -548,9 +548,16 @@ impl App {
         self.session_pending = Some(session);
     }
 
-    /// Once per main-loop turn: when the history is there, the second step.
+    /// Once per main-loop turn while a session waits. During the load: the
+    /// saved commit as soon as the list has it. When the history is
+    /// there: the second step, unless the user has moved meanwhile.
     pub(crate) fn maybe_restore_session_late(&mut self) {
-        if self.history_loading || self.session_pending.is_none() {
+        if self.session_pending.is_none() {
+            return;
+        }
+        self.note_session_cursor_moved();
+        if self.history_loading {
+            self.restore_session_cursor_early();
             return;
         }
         // Another order of the list is another load of it: asked for
@@ -572,6 +579,21 @@ impl App {
         // below replace the status, so it is kept and said again after them.
         let loaded = (self.status_message.take())
             .filter(|said| said.starts_with(crate::app::features::history_load::LOADED_PREFIX));
+        self.session_cursor_home = None;
+        if std::mem::take(&mut self.session_cursor_moved) {
+            // Everything below moves the cursor or changes the rows under
+            // it. The user is somewhere else in the list by now: it stays
+            // theirs. What the first step put back is not touched.
+            let mut said =
+                String::from("Session restored, but not the place in the list: you had moved.");
+            if let Some(loaded) = loaded {
+                said.push(' ');
+                said.push_str(&loaded);
+            }
+            self.status_message = Some(said);
+            tracing::info!("session: the list is left where the user moved to");
+            return;
+        }
         // What the session names and the repository no longer has.
         let mut missing: Vec<&str> = Vec::new();
 
@@ -667,6 +689,62 @@ impl App {
         self.push_perf_metric("startup.session.restore_late", took);
     }
 
+    /// While a session waits: has the user taken the commit list over?
+    /// The cursor starts on the newest commit, or on the commit
+    /// `restore_session_cursor_early` put it on, and during a load
+    /// nothing but the user moves it from there, enters a merge or
+    /// searches. Kept once seen: back on that commit, the list is still
+    /// theirs.
+    fn note_session_cursor_moved(&mut self) {
+        // A reload is putting the cursor back on its commit: not the user.
+        if self.pending_reselect_hash.is_some() {
+            return;
+        }
+        let home = (self.session_cursor_home.as_ref()).or(self.commits.first().map(|c| &c.hash));
+        let selected = self.selected_commit().map(|commit| &commit.hash);
+        if self.working_tree_selected()
+            || (selected.is_some() && selected != home)
+            || !self.drill_stack.is_empty()
+            || !self.search.matches.is_empty()
+        {
+            self.session_cursor_moved = true;
+        }
+    }
+
+    /// During the load: the saved commit is selected as soon as a batch
+    /// has it, not when the whole history is in. Only for a session whose
+    /// rows are the plain list in the order being loaded: a merge view, a
+    /// collapsed merge or a filter gives other rows, and those need the
+    /// whole history. The second step does the same again, and the rest.
+    fn restore_session_cursor_early(&mut self) {
+        if self.session_cursor_moved || self.session_cursor_home.is_some() {
+            return;
+        }
+        let Some(session) = self.session_pending.as_ref() else {
+            return;
+        };
+        let plain = session.merge_views.is_empty()
+            && session.collapsed_merges.is_empty()
+            && !session.search.filter
+            && (session.commit_order.is_empty() || session.commit_order == self.commit_sort.label());
+        let (Some(hash), true) = (session.selected_commit.clone(), plain) else {
+            return;
+        };
+        let offset = session.list_offset;
+        let Some(idx) = self.commit_position(&hash) else {
+            return;
+        };
+        self.select_commit_idx(idx);
+        if self.selected_commit_index() != Some(idx) {
+            return;
+        }
+        let rows = self.visible.len().saturating_sub(1);
+        *self.list_state.offset_mut() = offset.min(rows);
+        self.session_cursor_home = Some(hash);
+        self.schedule_selected_stats_load();
+        self.preload_details();
+    }
+
     /// The row a session restored, for its tests.
     #[cfg(test)]
     pub(crate) fn selected_hash(&self) -> Option<String> {
@@ -759,6 +837,128 @@ mod tests {
         next.picture_pane = u32::MAX; // the list's pane: another size
         next.maybe_refit_pictures();
         assert!(next.commit_diff_cache.contains_key(&hash), "text: shown at once");
+    }
+
+    /// The history of a large repository takes seconds. A user who moved
+    /// in the list meanwhile stays where they are: no jump to the saved
+    /// commit, no merge view, no search, no other view. Back on the first
+    /// row they have still taken the list over.
+    #[test]
+    fn a_user_who_moved_during_the_load_keeps_their_place() {
+        let (mut app, dir) = fixture("session-moved");
+        let merge = hash_of(&app, "merge topic");
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        select(&mut app, "topic one");
+        app.open_search();
+        app.search.values[SearchField::Quick.index()] = "topic".into();
+        app.execute_search();
+        app.save_session();
+        assert_eq!(Session::load(&dir).unwrap().merge_views, [merge]);
+
+        for back_to_top in [false, true] {
+            let mut next = started(&dir);
+            next.restore_session();
+            next.history_loading = true;
+            next.maybe_restore_session_late(); // a turn of the loop, still loading
+            assert!(!next.session_cursor_moved, "nothing moved yet");
+            press(&mut next, 'j'); // onto the newest commit: where a start is
+            press(&mut next, 'j');
+            next.maybe_restore_session_late();
+            if back_to_top {
+                press(&mut next, 'k');
+                next.maybe_restore_session_late();
+            }
+            let place = (next.list_state.selected(), next.selected_hash());
+            assert_eq!(place.0, Some(if back_to_top { 0 } else { 1 }));
+
+            next.history_loading = false;
+            next.status_message = Some("Full history loaded in 0.10s: 3 commits.".into());
+            next.maybe_restore_session_late();
+            assert!(next.session_pending.is_none() && !next.session_cursor_moved);
+            assert_eq!((next.list_state.selected(), next.selected_hash()), place);
+            assert!(next.drill_stack.is_empty() && next.search.matches.is_empty());
+            assert_eq!(next.current_view(), Some(1));
+            // What needs no history is back all the same.
+            assert_eq!(next.search.values[SearchField::Quick.index()], "topic");
+            assert_eq!(
+                next.status_message.as_deref(),
+                Some(
+                    "Session restored, but not the place in the list: you had moved. \
+                     Full history loaded in 0.10s: 3 commits."
+                )
+            );
+        }
+
+        // Untouched: the list as it was left.
+        let mut next = started(&dir);
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert_eq!(next.drill_stack.len(), 1);
+        assert_eq!(next.selected_hash(), Some(hash_of(&app, "topic one")));
+    }
+
+    /// The saved commit is selected as soon as the list has it, while the
+    /// history still loads. Moving from it afterwards keeps the user's
+    /// place; staying on it, the second step finishes the restore. A
+    /// session inside a merge view waits for the whole history.
+    #[test]
+    fn the_saved_commit_is_selected_while_the_history_still_loads() {
+        let (mut app, dir) = fixture("session-early");
+        select(&mut app, "topic one");
+        let saved = hash_of(&app, "topic one");
+        app.save_session();
+
+        let loading = |dir: &Path| {
+            let mut next = started(dir);
+            next.restore_session();
+            next.history_loading = true;
+            next.maybe_restore_session_late(); // a turn of the loop
+            next
+        };
+        let mut next = loading(&dir);
+        assert_eq!(next.selected_hash().as_deref(), Some(saved.as_str()));
+        assert!(next.session_pending.is_some() && !next.session_cursor_moved);
+        next.maybe_restore_session_late();
+        assert!(!next.session_cursor_moved, "on the saved commit: not moved");
+        next.history_loading = false;
+        next.maybe_restore_session_late();
+        assert_eq!(next.selected_hash().as_deref(), Some(saved.as_str()));
+        assert_eq!(next.status_message.as_deref(), Some("Session restored."));
+        assert_eq!(next.session_cursor_home, None);
+
+        // Moved from the saved commit: the place is the user's.
+        let mut next = loading(&dir);
+        press(&mut next, 'j');
+        let place = next.selected_hash();
+        assert_ne!(place.as_deref(), Some(saved.as_str()));
+        next.maybe_restore_session_late();
+        next.history_loading = false;
+        next.maybe_restore_session_late();
+        assert_eq!(next.selected_hash(), place);
+        assert!(next.status_message.as_deref().unwrap().contains("you had moved"));
+
+        // Not in the list yet: nothing is selected for it, and nothing
+        // counts as moved.
+        let mut next = started(&dir);
+        next.restore_session();
+        next.history_loading = true;
+        let all = std::mem::take(&mut next.commits);
+        let at = all.iter().position(|c| c.hash == saved).unwrap();
+        next.replace_commits(all[..at].to_vec());
+        next.history_loading = true;
+        next.maybe_restore_session_late();
+        assert_eq!(next.session_cursor_home, None);
+        assert!(!next.session_cursor_moved);
+
+        // Inside a merge view: its rows need the whole history.
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        select(&mut app, "topic one");
+        app.save_session();
+        let next = loading(&dir);
+        assert_eq!(next.session_cursor_home, None);
+        assert!(next.drill_stack.is_empty() && !next.session_cursor_moved);
     }
 
     /// Everything the session holds comes back on the next start.

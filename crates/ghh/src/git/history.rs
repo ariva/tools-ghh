@@ -105,9 +105,7 @@ pub fn count_head_commits(repo_path: &Path) -> Result<usize> {
 /// history walk starts faster. `Ok(true)` when one was written, `Ok(false)`
 /// when one (single file or split chain) was already there.
 pub fn ensure_commit_graph(repo_path: &Path) -> Result<bool> {
-    let monolithic = resolve_git_path(repo_path, "objects/info/commit-graph")?;
-    let split_chain = resolve_git_path(repo_path, "objects/info/commit-graphs/commit-graph-chain")?;
-    if monolithic.is_file() || split_chain.is_file() {
+    if has_commit_graph(repo_path)? {
         return Ok(false);
     }
 
@@ -121,6 +119,58 @@ pub fn ensure_commit_graph(repo_path: &Path) -> Result<bool> {
         return Err(Error::command("git commit-graph write", &output.stderr));
     }
     Ok(true)
+}
+
+/// The repository has a commit-graph: a single file or a split chain.
+fn has_commit_graph(repo_path: &Path) -> Result<bool> {
+    let monolithic = resolve_git_path(repo_path, "objects/info/commit-graph")?;
+    let split_chain = resolve_git_path(repo_path, "objects/info/commit-graphs/commit-graph-chain")?;
+    Ok(monolithic.is_file() || split_chain.is_file())
+}
+
+/// Git can put the history in topological order without walking all of
+/// it first: there is a commit-graph and `core.commitGraph` does not
+/// switch it off. Without one `git rev-list --topo-order` prints nothing
+/// until it has seen every commit — seconds on a very large repository.
+/// False also when it cannot be told.
+pub fn commit_graph_usable(repo_path: &Path) -> bool {
+    let switched_off = Repository::discover(repo_path)
+        .and_then(|repo| repo.config())
+        .and_then(|config| config.get_bool("core.commitGraph"))
+        .is_ok_and(|on| !on);
+    !switched_off && has_commit_graph(repo_path).unwrap_or(false)
+}
+
+/// The newest `count` commits of HEAD in git's default order (by commit
+/// date, as the walk meets them). Unlike an ordered walk this starts at
+/// once on any repository: for a first page to show while the ordered
+/// list is not there yet. Parents outside the result are left out of
+/// `parent_indices`.
+pub fn load_newest_commits(repo_path: &Path, count: usize) -> Result<Vec<CommitInfo>> {
+    let repo = Repository::discover(repo_path)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["rev-list", "-n", &count.to_string(), "HEAD"])
+        .output()?;
+    // A branch without commits: rev-list fails, the history is empty.
+    let oids: Vec<Oid> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| Oid::from_str(line.trim()).ok())
+        .collect();
+    let index: HashMap<Oid, usize> = oids.iter().enumerate().map(|(i, oid)| (*oid, i)).collect();
+    let mut commits = Vec::with_capacity(oids.len());
+    for oid in oids {
+        let (mut info, parents) = read_commit_info(&repo, oid)?;
+        info.parent_indices = Some(
+            parents
+                .iter()
+                .filter_map(|parent| index.get(parent).copied())
+                .collect(),
+        );
+        commits.push(info);
+    }
+    Ok(commits)
 }
 
 /// Absolute path of a file inside the git directory, as git itself resolves
@@ -1300,6 +1350,31 @@ pub fn get_commit_patch(repo_path: &Path, hash: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{CommitSort, Sort, has_stable_commit_prefix, parse_date_to_git_time};
+
+    /// A commit-graph is usable when it is there and not switched off.
+    /// The newest commits are read without one, newest first.
+    #[test]
+    fn newest_commits_are_read_without_a_commit_graph() {
+        use crate::git::refs::testing::{commit, repo, run};
+        let dir = repo("newest-commits");
+        commit(&dir, "a.txt", "newer");
+        commit(&dir, "a.txt", "newest");
+        assert!(!super::commit_graph_usable(&dir));
+
+        let two = super::load_newest_commits(&dir, 2).unwrap();
+        let subjects: Vec<&str> = two.iter().map(|c| c.message.as_str()).collect();
+        assert_eq!(subjects, ["newest", "newer"]);
+        assert_eq!(two[0].parent_indices.as_deref(), Some(&[1usize][..]));
+        assert_eq!(two[1].parent_indices.as_deref(), Some(&[][..]), "its parent is not read");
+        let all = super::load_newest_commits(&dir, 500).unwrap();
+        assert_eq!(all.len(), super::load_commits(&dir, CommitSort::Topo).unwrap().len());
+
+        assert!(super::ensure_commit_graph(&dir).unwrap());
+        assert!(super::commit_graph_usable(&dir));
+        run(&dir, &["config", "core.commitGraph", "false"]);
+        assert!(!super::commit_graph_usable(&dir), "switched off");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     /// One read gives what the four single readers give. A patch over the
     /// limit is left out; the rest of the details is still there.

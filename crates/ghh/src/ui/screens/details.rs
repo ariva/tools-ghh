@@ -1,6 +1,7 @@
 //! The Details pane under the commit list (a commit, or the files of the
 //! uncommitted changes) and the status row at the bottom of every view.
 
+use crate::app::state::{count_text, grouped};
 use crate::app::{App, VisibleRow};
 use crate::git::{CommitInfo, CommitStats};
 use ratatui::{
@@ -295,7 +296,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
         Line::from(vec![
             Span::styled("Loading ", Style::default().fg(Color::Yellow)),
             Span::styled(
-                format!("{} commits shown", app.commits.len()),
+                format!("{} commits shown", count_text(app.commits.len())),
                 Style::default().fg(Color::White),
             ),
             Span::styled(
@@ -372,10 +373,13 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
                 match app.history_total_count {
                     Some(total) => format!(
                         "loading full history... {} / {} commits",
-                        app.commits.len(),
-                        total
+                        grouped(app.commits.len()),
+                        count_text(total)
                     ),
-                    None => format!("loading full history... {} commits", app.commits.len()),
+                    None => format!(
+                        "loading full history... {} commits",
+                        count_text(app.commits.len())
+                    ),
                 },
                 Style::default().fg(Color::Yellow),
             ));
@@ -581,6 +585,11 @@ mod tests {
         );
         app.history_total_count = Some(500);
         assert!(status_text(&app).ends_with("  |  loading full history... 3 / 500 commits"));
+        // Large counts: thousands apart, the total with its short form.
+        app.history_total_count = Some(1_509_117);
+        assert!(
+            status_text(&app).ends_with("loading full history... 3 / 1,509,117 (1.5M) commits")
+        );
         app.history_loading = false;
         assert_eq!(status_text(&app), "Loaded 3 commits, loading more...");
     }

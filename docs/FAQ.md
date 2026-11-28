@@ -61,6 +61,7 @@ file, and `just check` fails on a number out of order.
 | 1.42 | A diff only says a file is binary. How big is it, and from when? | the diff names it with size and date before and after: `before  48.2 KB  2026-03-01 14:20  (commit a1b2c3d)` / `after …`. The date of a committed version is its commit's; of a staged or changed file, the file's time on disk | [README](../README.md#changed-files-beside-the-diff) |
 | 1.43 | Can I see an image that changed, not only its size? | yes: under the size and date lines of a png, jpg, gif, webp or bmp the diff shows the picture, before and after side by side, drawn with coloured half blocks (coarse: two pixels per character). Switch it off with `image_preview: "off"` (`O`: Pictures of image files in a diff) | [README](../README.md#changed-files-beside-the-diff) |
 | 1.44 | How do I make a branch or a tag at a commit I see in the list? | put the cursor on it and press `b` (branch) or `t` (tag); a name is asked. Also in the `.` menu. `U` undoes it | [README](../README.md#branches-and-tags-b-t) |
+| 1.45 | What does a double click do? | on a row of a list, what its main key does: `Enter` in the commit list on row 0 (opens staging), on a merge or a hidden row (its merge view), on a branch or tag (switch) and on a setting (change it), and in the undo list; `Space` on a file in staging (stage / unstage); `p` on a stash (pop, asks first). On a plain commit and in the text panes it selects the word under the pointer, more with each further click | [README](../README.md#uncommitted-changes-row-0) |
 
 ## 2. Finding commits
 

@@ -2,7 +2,9 @@
 //! mode-aware scrolling.
 
 use crate::app::App;
-use crate::app::models::{CommitListFocus, ContextMenuAction, Mode, ResizeTarget, TextSelection};
+use crate::app::models::{
+    CommitListFocus, ContextMenuAction, Mode, ResizeTarget, TextSelection, VisibleRow,
+};
 use ratatui::layout::Rect;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::time::{Duration, Instant};
@@ -95,10 +97,109 @@ impl App {
         if let Some(handled) = self.mouse_resize(mouse) {
             return handled;
         }
+        if left_click && let Some(handled) = self.mouse_double_click_on_row(mouse) {
+            return handled;
+        }
         if let Some(handled) = self.mouse_text_selection(mouse) {
             return handled;
         }
         self.mouse_scroll_and_click(mouse)
+    }
+
+    /// A double click on a row of a list is the key of that list: `Enter`
+    /// (open staging or a merge view, switch to a branch, change a
+    /// setting), `p` on a stash (pop, which asks) and `Space` on a file in
+    /// staging, where `Enter` would commit. On a plain commit `Enter` does nothing, so there the
+    /// double click is left to the text selection. `None`: not a double click on the selected row, the
+    /// click goes on as a single one.
+    ///
+    /// The first click has selected the row and given the list the focus,
+    /// so the key acts on what is under the pointer. The undo view has its
+    /// own (`mouse_in_undo`).
+    fn mouse_double_click_on_row(&mut self, mouse: MouseEvent) -> Option<bool> {
+        // The row of a framed list under the pointer, counted from the
+        // first row of the list.
+        let row_in = |rect: Rect, offset: usize| {
+            Some(rect)
+                .filter(|rect| Self::rect_contains(*rect, mouse.column, mouse.row))
+                .and_then(|rect| crate::app::layout::undo_row_at(rect, mouse.row))
+                .map(|row| offset + row)
+        };
+        let (selected_row_clicked, key) = match self.mode() {
+            // Only where Enter does something: on a plain commit it does
+            // nothing, and the double click stays the word under it.
+            Mode::Normal => (
+                self.commit_list_row_at(mouse.column, mouse.row)
+                    .is_some_and(|row| self.list_state.selected() == Some(row))
+                    && (self.working_tree_selected()
+                        || match self.visible.get(self.list_state.selected().unwrap_or(0)) {
+                            Some(VisibleRow::CollapsedBranch { .. }) => true,
+                            Some(VisibleRow::Commit { idx, .. }) => self.commits[*idx].is_merge,
+                            _ => false,
+                        }),
+                KeyCode::Enter,
+            ),
+            Mode::Staging => (
+                self.staging.as_ref().zip(self.staging_regions()).is_some_and(
+                    |(staging, (files, ..))| {
+                        let row = row_in(files, staging.list_state.offset());
+                        row.is_some() && row == staging.list_state.selected()
+                    },
+                ),
+                KeyCode::Char(' '),
+            ),
+            Mode::Stash => (
+                self.stash.as_ref().zip(self.stash_regions()).is_some_and(
+                    |(stash, (list, ..))| {
+                        let row = row_in(list, stash.list_state.offset());
+                        row.is_some() && row == stash.list_state.selected()
+                    },
+                ),
+                // The stash list has no Enter: pop is its main action,
+                // and it asks first.
+                KeyCode::Char('p'),
+            ),
+            Mode::Refs if !self.refs_filter_input() => (
+                self.refs.as_ref().zip(self.refs_regions()).is_some_and(
+                    |(refs, (list, ..))| {
+                        Self::rect_contains(list, mouse.column, mouse.row)
+                            && crate::app::layout::refs_row_at(list, mouse.row)
+                                .map(|row| refs.list_state.offset() + row)
+                                .is_some_and(|row| refs.list_state.selected() == Some(row))
+                    },
+                ),
+                KeyCode::Enter,
+            ),
+            Mode::Options if !self.options_typing() => (
+                self.options.as_ref().zip(self.options_regions()).is_some_and(
+                    |(view, (list, ..))| {
+                        let row = row_in(list, view.list_state.offset());
+                        row.is_some() && row == view.list_state.selected()
+                    },
+                ),
+                KeyCode::Enter,
+            ),
+            _ => return None,
+        };
+        let now = Instant::now();
+        let double_click = selected_row_clicked
+            && self.last_left_click.is_some_and(|(last, column, row)| {
+                now.duration_since(last) <= DOUBLE_CLICK_INTERVAL
+                    && row == mouse.row
+                    && column.abs_diff(mouse.column) <= 1
+            });
+        if !double_click {
+            // The commit list and staging remember the click themselves
+            // (`mouse_text_selection`).
+            if !matches!(self.mode(), Mode::Normal | Mode::Staging) {
+                self.last_left_click = Some((now, mouse.column, mouse.row));
+            }
+            return None;
+        }
+        // Forget the click, so a third one does not press the key again.
+        self.last_left_click = None;
+        self.text_selection = None;
+        Some(self.handle_key(KeyEvent::new(key, KeyModifiers::NONE)))
     }
 
     // ── App impl: popups and menus ───────────────────────────────────────
@@ -725,8 +826,9 @@ impl App {
     }
 
     /// Options view: the wheel moves the selection, a click selects the
-    /// line under it. A value is changed with the keys only: a stray
-    /// click must not change a setting. A click on the button asks.
+    /// line under it. One click never changes a value (a stray click must
+    /// not change a setting); a double click is Enter
+    /// (`mouse_double_click_on_row`). A click on the button asks.
     fn mouse_in_options(&mut self, mouse: MouseEvent) {
         let Some((list_rect, _, button_rect)) = self.options_regions() else {
             return;
@@ -1203,6 +1305,15 @@ mod tests {
         click(&mut app, diff.x + 4, diff.y + 2);
         assert!(app.stash.as_ref().unwrap().diff_focused);
         assert!(message(&app).contains("idea 1"), "the selection stays");
+        // A double click on a stash asks to pop it, as `p` does.
+        click(&mut app, list.x + 4, list.y + 1 + 1);
+        assert!(matches!(app.mode(), Mode::Stash), "one click only selects");
+        click(&mut app, list.x + 4, list.y + 1 + 1);
+        assert!(
+            matches!(app.mode(), Mode::Confirm(ConfirmAction::StashPop { .. }, _)),
+            "{:?}",
+            app.mode()
+        );
         end_other_view(&dir);
     }
 
@@ -1236,14 +1347,24 @@ mod tests {
         click(&mut app, commits.x + 4, commits.y + 1);
         assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::Commits);
         assert_eq!(selected(&app), before);
+        // A double click on a branch is Enter: it switches to it.
+        let other = names
+            .iter()
+            .position(|name| Some(name) != crate::git::current_branch(&dir).as_ref())
+            .unwrap();
+        for _ in 0..2 {
+            click(&mut app, list.x + 6, list.y + 2 + other as u16);
+        }
+        assert_eq!(crate::git::current_branch(&dir).as_ref(), Some(&names[other]));
         end_other_view(&dir);
     }
 
-    /// Options: a click on a line selects it and changes no value; a
+    /// Options: a click on a line selects it and changes no value, a
+    /// double click is Enter; a
     /// click on the button under the list presses it (it asks, or says
     /// that there is nothing to restore); the wheel moves the selection.
     #[test]
-    fn a_click_selects_an_option_and_never_changes_it() {
+    fn a_click_selects_an_option_and_a_double_click_changes_it() {
         let (mut app, dir) = other_view_app("mouse-options");
         press(&mut app, KeyCode::Char('O'));
         let (list, _, button) = app.options_regions().unwrap();
@@ -1252,9 +1373,8 @@ mod tests {
         click(&mut app, list.x + 6, list.y + 1 + 4);
         assert_eq!(selected(&app), Some(4));
         click(&mut app, list.x + 6, list.y + 1 + 2);
-        click(&mut app, list.x + 6, list.y + 1 + 2);
-        assert_eq!(selected(&app), Some(2), "a second click is no Enter here");
-        assert_eq!(app.current_settings(), before, "no value changed");
+        assert_eq!(selected(&app), Some(2));
+        assert_eq!(app.current_settings(), before, "a click changes no value");
         mouse(&mut app, MouseEventKind::ScrollDown, list.x + 6, list.y + 3);
         assert_eq!(selected(&app), Some(3));
         mouse(&mut app, MouseEventKind::ScrollUp, list.x + 6, list.y + 3);
@@ -1264,10 +1384,16 @@ mod tests {
         assert!(app.options.as_ref().unwrap().button_focused);
         assert!(matches!(app.mode(), Mode::Options));
         assert!(app.status_message.as_deref().is_some_and(|said| said.contains("already")), "{:?}", app.status_message);
-        // With something to restore, the click asks — No preselected.
+        // A double click is Enter: the value changes, once.
         click(&mut app, list.x + 6, list.y + 1 + 2);
-        press(&mut app, KeyCode::Char(' '));
-        assert_ne!(app.current_settings(), before);
+        assert_eq!(app.current_settings(), before, "a click changes no value");
+        click(&mut app, list.x + 6, list.y + 1 + 2);
+        let changed = app.current_settings();
+        assert_ne!(changed, before, "a double click is Enter");
+        click(&mut app, list.x + 6, list.y + 1 + 2);
+        assert_eq!(app.current_settings(), changed, "a third click starts over");
+        // With something to restore, the click on the button asks — No
+        // preselected.
         click(&mut app, button.x + 6, button.y + 2);
         assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::RestoreOptions { .. }, false)));
         end_other_view(&dir);
@@ -1944,6 +2070,40 @@ mod tests {
         // Esc drops the selection.
         press(&mut app, KeyCode::Esc);
         assert!(app.text_selection.is_none());
+    }
+
+    /// A double click is Enter where Enter does something: on the
+    /// "Uncommitted changes" row it opens staging, on a merge its merge
+    /// view. (On a plain commit it selects the word: the test above.)
+    #[test]
+    fn double_click_on_a_row_is_enter() {
+        let mut app = app_with(merge_chain(), "mouse-double-merge");
+        set_screen(100, 30);
+        let merge = app.commits.iter().position(|commit| commit.is_merge).unwrap();
+        app.select_commit_idx(merge);
+        let row = 2 + app.list_state.selected().unwrap() as u16 - app.list_state.offset() as u16;
+        click(&mut app, 10, row);
+        assert!(app.drill_stack.is_empty(), "one click only selects");
+        click(&mut app, 10, row);
+        assert_eq!(app.drill_stack.len(), 1, "the merge view");
+        assert!(app.text_selection.is_none());
+        click(&mut app, 10, row);
+        assert_eq!(app.drill_stack.len(), 1, "a third click starts over");
+
+        let mut app = list(5, "mouse-double-worktree");
+        app.working_tree.files = crate::app::features::commit_list::testing::dirty_files();
+        app.rebuild_visible();
+        app.list_state.select(Some(1));
+        click(&mut app, 10, 2);
+        assert!(app.working_tree_selected());
+        assert!(matches!(app.mode(), Mode::Normal));
+        click(&mut app, 10, 2);
+        // No repository behind this app: staging says why it cannot
+        // open, which only Enter does.
+        assert!(
+            matches!(app.mode(), Mode::Staging) || app.status_message.is_some(),
+            "Enter was pressed"
+        );
     }
 
     /// With text selected the right click offers to copy it, first.

@@ -308,7 +308,7 @@ numbered 0, above the newest commit:
 - `v` (diff pane): the files in the Files column (click one to see only its
   changes), their changes beside it — staged first, then unstaged, then untracked files as
   additions. An untracked file over 1 MB or a binary one is named, not shown.
-- `Enter` on the row opens staging, same as `s`.
+- `Enter` on the row opens staging, same as `s`; so does a double click on it.
 - In staging: `Enter` (or `c`) writes a message and makes a new commit;
   `m` puts the staged changes **into the last commit** instead — no
   message, that commit keeps its own and gets a new hash (what a commit
@@ -348,7 +348,8 @@ for it.
 - Staging follows the same way: its file list and the diff of the selected
   file update by themselves. The cursor stays on its file, not on its row; when
   that file is gone (reverted or committed outside) the cursor stays on the row
-  and the diff shows the file now there — look before pressing `Space`. `r`
+  and the diff shows the file now there — look before pressing `Space`
+  (a double click on a file is `Space` too: it stages or unstages it). `r`
   there reads the status at once. A moved HEAD is not reported in staging; the
   notice is on the commit list when you go back.
 - Staging never waits for the working tree: it opens with the file list of
@@ -554,7 +555,8 @@ per-file stat).
 | `r` | reload list |
 | `Esc`, `Backspace` | back |
 
-Mouse: click selects / focuses, wheel scrolls the pane under the cursor. Pop and drop
+Mouse: click selects / focuses, a double click on a stash asks to pop it
+(as `p`), wheel scrolls the pane under the cursor. Pop and drop
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
 
@@ -585,7 +587,7 @@ added from another terminal can't make them hit the wrong one.
 | Key | Does |
 |---|---|
 | `j` / `k`, `PgUp` / `PgDn` (`P` / `p`), `g` / `G` | move in the list |
-| `Space`, `Enter` | change: yes / no flips, one of several goes to the next, a number goes one up; on a group heading: fold / unfold |
+| `Space`, `Enter`, a double click on the line | change: yes / no flips, one of several goes to the next, a number goes one up; on a group heading: fold / unfold |
 | `Enter` on a number or a text | type the value in its row (`Enter` sets, `Esc` leaves it); a number is kept inside its range |
 | `+` / `-` | next / previous value, a number one up / down (`-` is not "previous branch" in this view) |
 | `d` | back to the default; on the Layout heading: every size and pane |

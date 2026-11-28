@@ -1043,6 +1043,28 @@ mod tests {
         assert_eq!(app.staging.as_ref().unwrap().focus, StagingFocus::Diff);
         assert_eq!(selected(&app), "file03.txt");
 
+        // A double click on a file stages it, as Space does (Enter would
+        // commit); a third click is a first one again.
+        mouse(&mut app, left, files.x + 5, files.y + 1 + 3);
+        assert!(!app.staging.as_ref().unwrap().has_staged(), "one click stages nothing");
+        mouse(&mut app, left, files.x + 5, files.y + 1 + 3);
+        assert!(app.staging.as_ref().unwrap().has_staged(), "the double click stages");
+        assert!(matches!(app.mode(), Mode::Staging), "no commit is started");
+        let staged = |app: &App| -> Vec<String> {
+            let files = &app.staging.as_ref().unwrap().files;
+            files
+                .iter()
+                .filter(|file| file.stage_state == crate::git::StageState::Staged)
+                .map(|file| file.path.clone())
+                .collect()
+        };
+        assert_eq!(staged(&app), ["file03.txt"]);
+        let pointed = selected(&app);
+        // The third click lands on whatever row is there now: it selects,
+        // and toggles nothing.
+        mouse(&mut app, left, files.x + 5, files.y + 1 + 3);
+        assert_eq!(staged(&app), ["file03.txt"], "a third click toggles nothing: {pointed}");
+
         // Scrolled down: the row under the pointer counts from the first
         // one that is drawn.
         *app.staging.as_mut().unwrap().list_state.offset_mut() = 10;

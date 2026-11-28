@@ -173,8 +173,9 @@ shown: on remote branches there is no `w`, `R`, `d` or `^` (a remote
 branch is not pushed, renamed or deleted locally, and tracks nothing), on
 tags no `^`. Pressed there anyway, they say so on the status line.
 
-Mouse: a click selects a ref or focuses a pane, the wheel moves the
-selection in the list and scrolls the commits.
+Mouse: a click selects a ref or focuses a pane, a double click on a ref
+is `Enter` (switch to it), the wheel moves the selection in the list and
+scrolls the commits.
 
 The lists are read when the screen opens and after every change made
 here. A branch or tag created, moved or deleted in another terminal shows

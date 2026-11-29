@@ -61,6 +61,71 @@ impl App {
         should_quit
     }
 
+    /// A view with a diff pane is on screen (and no popup over it): the
+    /// keys and the wheel that change how a diff is shown act.
+    pub(crate) fn diff_on_screen(&self) -> bool {
+        match self.mode() {
+            Mode::Normal | Mode::Squash | Mode::Move => self.show_commit_diff,
+            Mode::Staging | Mode::Stash | Mode::UndoList => true,
+            Mode::Refs => self.refs.as_ref().is_some_and(|refs| !refs.side.hidden),
+            _ => false,
+        }
+    }
+
+    /// Columns one key press or wheel step moves a diff sideways.
+    pub(crate) const DIFF_SIDEWAYS_STEP: usize = 8;
+
+    /// Moves the diff on screen sideways by `columns` (negative: left).
+    /// The drawing stops it at the longest line shown. With wrapped
+    /// lines there is nothing to move, and that is said.
+    pub(crate) fn shift_diff(&mut self, columns: isize) {
+        if self.settings.resolved.diff_wrap == Some(true) {
+            self.status_message =
+                Some("Long lines are wrapped: nothing to scroll sideways. ~ turns wrapping off.".into());
+            return;
+        }
+        let before = self.diff_look.shift;
+        self.diff_look.shift = before.saturating_add_signed(columns);
+        // A selection is cells of the screen: the text under it moved.
+        if self.diff_look.shift != before {
+            self.clear_text_selection();
+        }
+    }
+
+    /// `~` wraps long lines of a diff or cuts them, `#` shows line
+    /// numbers; `Shift+←` / `Shift+→` (or `(` / `)`) move a cut diff
+    /// sideways, `Shift+Home` / `Shift+End` (or `^` / `$`) to its start /
+    /// end. `true`: the key was one of these and a diff is on screen.
+    fn handle_diff_look_key(&mut self, key: KeyEvent) -> bool {
+        if !self.diff_on_screen()
+            || key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return false;
+        }
+        let step = Self::DIFF_SIDEWAYS_STEP as isize;
+        let shifted = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::Char(toggle @ ('~' | '#')) => {
+                let key = if toggle == '~' { "diff_wrap" } else { "diff_line_numbers" };
+                if let Some(setting) = crate::settings_list::find(key) {
+                    let now = crate::settings_list::get(&self.current_settings(), key);
+                    self.set_option(setting, if now == "yes" { "no" } else { "yes" });
+                }
+            }
+            KeyCode::Left if shifted => self.shift_diff(-step),
+            KeyCode::Right if shifted => self.shift_diff(step),
+            KeyCode::Char('(') => self.shift_diff(-step),
+            KeyCode::Char(')') => self.shift_diff(step),
+            KeyCode::Home if shifted => self.shift_diff(isize::MIN),
+            KeyCode::End if shifted => self.shift_diff(isize::MAX),
+            // In the branches views `^` sets what a branch tracks.
+            KeyCode::Char('^') if !matches!(self.mode(), Mode::Refs) => self.shift_diff(isize::MIN),
+            KeyCode::Char('$') => self.shift_diff(isize::MAX),
+            _ => return false,
+        }
+        true
+    }
+
     /// Routes one key: first the overlays (context menu, About, help), then
     /// the keys that work everywhere (help, Esc on a text selection, Ctrl+L,
     /// Ctrl+V, Ctrl+C on a selection, `D`), then the handler of the current
@@ -216,6 +281,11 @@ impl App {
             || self.options_typing();
         if key.code == KeyCode::Char('D') && !typing {
             self.toggle_debugger();
+            return false;
+        }
+        // How the diff on screen is shown: the same keys in every view
+        // that has one.
+        if !typing && self.handle_diff_look_key(key) {
             return false;
         }
         match self.mode() {
@@ -566,9 +636,6 @@ impl App {
             // On the "Uncommitted changes" row Enter opens staging, like `s`.
             KeyCode::Enter if self.working_tree_selected() => {
                 self.commit_list_focus = CommitListFocus::List;
-                if self.full_history_required("opening staging") {
-                    return false;
-                }
                 self.mark_perf_action("commit_list.action.enter_staging");
                 self.enter_staging()
             }
@@ -2389,19 +2456,16 @@ mod commit_list_tests {
         assert!(app.drill_stack.is_empty());
     }
 
-    /// Staging does not open while the history is still being read.
+    /// Staging opens while the history is still being read: files and
+    /// diffs need none of it. Only a commit waits (see staging's tests).
     #[test]
-    fn staging_from_the_uncommitted_changes_row_waits_for_the_full_history() {
+    fn staging_from_the_uncommitted_changes_row_does_not_wait_for_the_history() {
         let mut app = list(3, "keys-row0-enter-loading");
         app.set_working_tree(dirty_files());
         app.list_state.select(Some(0));
         app.history_loading = true;
         press(&mut app, KeyCode::Enter);
-        assert!(matches!(app.mode(), Mode::Normal));
-        assert_eq!(
-            status(&app),
-            "History still loading. Wait before opening staging."
-        );
+        assert!(matches!(app.mode(), Mode::Staging));
     }
 
     /// With the focus in the Details pane of row 0 the move keys scroll

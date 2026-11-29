@@ -257,6 +257,22 @@ the diff:
 - One rule for the keys in every view with more than one pane: `j`/`k`,
   `PgUp`/`PgDn`, `p`/`P`, `g`/`G`, `Home`/`End` act on the pane that has
   the focus; `Tab` moves the focus. (In stashes `p` is pop.)
+- A line longer than the pane, and line numbers: the same keys in every
+  view with a diff (commit list, staging, stashes, branches and tags,
+  undo), from whichever pane has the focus.
+
+  | Key | What it does |
+  |---|---|
+  | `Shift+←` / `Shift+→`, or `(` / `)` | move the diff sideways, 8 columns a press; it stops where the longest line on screen ends. The border under the pane says from which column it shows (`‹ col 25`). The sideways wheel, or `Shift` with the wheel, does the same |
+  | `Shift+Home` / `Shift+End`, or `^` / `$` | to the start / the end of the lines (`^` not in the branches views: there it sets what a branch tracks) |
+  | `~` | wrap long lines instead: a line goes on in the next rows, each marked `↪` at its start; nothing is cut and nothing moves sideways. Setting `diff_wrap` |
+  | `#` | hide / show the line numbers before each line: in the file before the change and after it. A removed line has only the first, an added line only the second. Setting `diff_line_numbers` |
+
+  Line numbers are on at first, wrapping is off; both are kept, and
+  both are in the Options view (`O`, group Looks). Another commit or file starts at the first column
+  again. Scrolling stays by line: a wrapped line is never started in its
+  middle. The numbers are not text: a selection by the mouse leaves them
+  out. Pictures are not moved or wrapped.
 - A binary file in a diff (commit, staging, row 0, stash, the changes of
   a branch or an undo entry) is named with its size and date, before and
   after, instead of git's bare "Binary files differ":
@@ -402,6 +418,11 @@ for it.
   `Space` moves the file to its group at once; `a`, `A` and `r` show their
   result when the reading is in. A commit asks the index itself, so a list
   that is a moment old can never commit something else than is staged.
+- Nor does it wait for the history: in a very large repository staging
+  opens while the commits are still being read, and files, diffs, `Space`
+  and the message editor all work. Only the commit itself waits (`Enter`,
+  `c`, `m` say `History still loading. Wait before committing.`); a
+  message written meanwhile is kept.
 - Not checked while another screen is open (stash, squash, move, edit, search,
   the commit message editor); one check runs when you come back.
 - `watch_secs` in the settings sets the interval (default 2, at most 60);

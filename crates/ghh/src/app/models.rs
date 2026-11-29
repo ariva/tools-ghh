@@ -931,3 +931,24 @@ mod menu_and_view_tests {
         assert_eq!(labels, ["focused", "graph", "simple"]);
     }
 }
+
+/// How the diff panes show their text, and where the one on screen
+/// stands sideways. Wrapping and line numbers are settings (`diff_wrap`,
+/// `diff_line_numbers`), the same for every pane; the rest is what the
+/// last frame drew.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffLook {
+    /// Long lines go on in the next rows.
+    pub wrap: bool,
+    /// The old and the new line number stand before each line.
+    pub numbers: bool,
+    /// Columns cut off at the left. Keys only add to it; the drawing
+    /// stops it at the longest line on screen. Nothing with wrapping.
+    pub shift: usize,
+    /// Which text the shift belongs to (where its lines are kept and how
+    /// many they are): another commit or file starts at column 0 again.
+    pub shown: (usize, usize),
+    /// Columns the line numbers took in the last frame: no text there,
+    /// so a selection by the mouse starts after them.
+    pub gutter: u16,
+}

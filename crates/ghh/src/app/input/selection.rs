@@ -36,11 +36,22 @@ impl App {
         }
         // Step inside the border on every side; a pane too small for that
         // still gives one cell.
+        // The line numbers of a diff are no text: its pane starts after
+        // them.
+        let diff_pane = match self.mode() {
+            Mode::Normal => self.commit_diff_regions().map(|(_, diff)| diff),
+            Mode::Staging => self.staging_regions().map(|(_, diff, _)| diff),
+            _ => None,
+        };
         let region = regions
             .into_iter()
             .find(|region| Self::rect_contains(*region, column, row))
             .or_else(Self::screen_area)?;
-        let left = region.x.saturating_add(1);
+        let gutter = match diff_pane == Some(region) {
+            true => self.diff_look.gutter,
+            false => 0,
+        };
+        let left = region.x.saturating_add(1).saturating_add(gutter);
         let top = region.y.saturating_add(1);
         let right = region.right().saturating_sub(2).max(left);
         let bottom = region.bottom().saturating_sub(2).max(top);
@@ -80,17 +91,16 @@ impl App {
         _scroll_down: bool,
         _amount: usize,
     ) {
-        let pane_start_column = pane.x.saturating_add(1);
-        let pane_start_row = pane.y.saturating_add(1);
-        let pane_end_column = pane.right().saturating_sub(2).max(pane_start_column);
-        let pane_end_row = pane.bottom().saturating_sub(2).max(pane_start_row);
-        // A selection remembers the bounds of its pane; the same bounds
-        // mean the same pane.
+        // A selection remembers the bounds of its pane (in a diff: after
+        // the line numbers); the same bounds mean the same pane.
+        let bounds = self.text_selection_panel_bounds(pane.x.saturating_add(1), pane.y.saturating_add(1));
         let selection_belongs_to_pane = self.text_selection.as_ref().is_some_and(|selection| {
-            (selection.panel_start_column, selection.panel_start_row)
-                == (pane_start_column, pane_start_row)
-                && (selection.panel_end_column, selection.panel_end_row)
-                    == (pane_end_column, pane_end_row)
+            Some((
+                selection.panel_start_column,
+                selection.panel_start_row,
+                selection.panel_end_column,
+                selection.panel_end_row,
+            )) == bounds
         });
         if selection_belongs_to_pane {
             self.clear_text_selection();

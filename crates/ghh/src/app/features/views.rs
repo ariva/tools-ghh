@@ -389,10 +389,8 @@ impl App {
             self.sync_refs_side();
             return;
         }
-        // Checked before leaving: a refusal keeps the view that is open.
-        if target == 5 && self.full_history_required("opening staging") {
-            return;
-        }
+        // Staging opens while the history is still being read too: only a
+        // commit waits for it (`commit_waits_for_history`).
         match self.mode() {
             Mode::Refs => {
                 self.remember_refs();
@@ -576,10 +574,13 @@ mod tests {
         assert!(matches!(app.mode(), Mode::RefChoice));
         arrow(&mut app, KeyCode::Esc);
 
-        // Staging while history loads: refused, the view stays.
+        // While history loads the arrows still go round every view:
+        // staging opens (only a commit waits), and the stashes after it.
         app.history_loading = true;
         arrow(&mut app, KeyCode::Right);
-        assert_eq!(app.current_view(), Some(4));
+        assert_eq!(app.current_view(), Some(5));
+        arrow(&mut app, KeyCode::Right);
+        assert_eq!(app.current_view(), Some(6));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -1300,15 +1301,13 @@ mod tests {
         );
         app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
+        // Staging opens while the history still loads, and the arrows go
+        // on from it: no view is out of reach during a long load.
         app.history_loading = true;
         press(&mut app, '5');
-        assert_eq!(app.current_view(), Some(2), "refused: still on branches");
-        assert!(
-            app.status_message
-                .as_deref()
-                .unwrap()
-                .contains("History still loading")
-        );
+        assert_eq!(app.current_view(), Some(5), "staging does not wait for the history");
+        app.process_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(app.current_view(), Some(6), "on to the stashes");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

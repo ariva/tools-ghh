@@ -60,7 +60,8 @@ pub use staging::{
     unstage_file, working_tree_patch,
 };
 pub use stash::{
-    StashEntry, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat, stash_store,
+    StashEntry, is_bare, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat,
+    stash_store,
 };
 pub use tree_layout::{TreeLaneEngine, TreeLayout};
 pub use watch::{RepoSnapshot, repo_snapshot, repo_snapshot_with_stats};

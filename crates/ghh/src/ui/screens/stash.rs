@@ -1,7 +1,6 @@
 //! Stash view (6): the list of stashes, the changes of the selected one,
 //! and its details.
 
-use super::diff::{render_diff_window, scroll_label};
 use crate::app::App;
 use crate::ui::helpers::truncate;
 use ratatui::{
@@ -27,6 +26,8 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     frame.render_widget(title, chunks[0]);
     super::details::render_view_status(frame, app, chunks[3]);
 
+    app.refresh_diff_look();
+    let look = &mut app.diff_look;
     let Some(stash) = app.stash.as_mut() else {
         return;
     };
@@ -67,20 +68,18 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     frame.render_stateful_widget(list, list_rect, &mut stash.list_state);
 
     // ── Changes pane ──
-    let meta = scroll_label(stash.diff_scroll, stash.diff_lines.len(), diff_rect.height);
-    let diff = Paragraph::new(render_diff_window(
-        &stash.diff_lines,
-        stash.diff_scroll,
-        diff_rect.height,
-    ))
-    .block(
+    let meta = super::diff::diff_label(&stash.diff_lines, stash.diff_scroll, diff_rect, look);
+    super::diff::render_diff_pane(
+        frame,
+        diff_rect,
         Block::default()
             .title(format!(" Changes [{meta}] "))
             .borders(Borders::ALL)
             .border_style(border(stash.diff_focused)),
+        &stash.diff_lines,
+        stash.diff_scroll,
+        look,
     );
-    frame.render_widget(diff, diff_rect);
-    super::diff::overlay_pictures(frame, &stash.diff_lines, stash.diff_scroll, diff_rect);
 
     // ── Details pane ──
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));

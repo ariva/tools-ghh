@@ -2,7 +2,7 @@
 //! its columns, the last commits of the selected ref, and its details.
 
 use crate::app::App;
-use super::diff::{render_diff_window, scroll_label};
+use crate::app::models::DiffLook;
 use crate::app::features::refs::{PREVIEW_COMMITS, RefsFocus, RefsState};
 use crate::git::{MergeInfo, RefEntry, RefGroup};
 use crate::ui::helpers::{display_glyph, fit_path, truncate};
@@ -101,13 +101,15 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     ));
     frame.render_widget(title, chunks[0]);
 
+    app.refresh_diff_look();
+    let look = &mut app.diff_look;
     let Some(state) = app.refs.as_mut() else {
         return;
     };
     render_list(frame, state, list_rect);
     if preview_rect.width > 0 {
         render_preview(frame, state, preview_rect);
-        render_changes(frame, state, changes_rect);
+        render_changes(frame, state, changes_rect, look);
     }
     render_details(frame, state, details_rect);
 
@@ -456,7 +458,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
 }
 
 /// Under the commits: header, stat and patch of the commit under the cursor.
-fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
+fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect, look: &mut DiffLook) {
     let side = &state.side;
     let wanted = state.preview.get(side.selected).map(|commit| &commit.short_hash);
     let reading = [String::from("Reading…")];
@@ -469,17 +471,18 @@ fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect) {
         Some(_) => (&reading[..], 0),
         None => (&[][..], 0),
     };
-    let meta = scroll_label(scroll, text.len(), rect.height);
-    frame.render_widget(
-        Paragraph::new(render_diff_window(text, scroll, rect.height)).block(
-            Block::default()
-                .title(format!(" Changes [{meta}] "))
-                .borders(Borders::ALL)
-                .border_style(border(side.focus == RefsFocus::Changes)),
-        ),
+    let meta = super::diff::diff_label(text, scroll, rect, look);
+    super::diff::render_diff_pane(
+        frame,
         rect,
+        Block::default()
+            .title(format!(" Changes [{meta}] "))
+            .borders(Borders::ALL)
+            .border_style(border(side.focus == RefsFocus::Changes)),
+        text,
+        scroll,
+        look,
     );
-    super::diff::overlay_pictures(frame, text, scroll, rect);
 }
 
 /// Bottom pane for the selected ref: full name and hash with what it is

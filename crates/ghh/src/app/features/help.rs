@@ -122,6 +122,10 @@ impl App {
                     lines.push("           changes) or All files; a click does the same".into());
                     lines.push("PgUp/PgDn  page list or scroll diff (also P / p)".into());
                     lines.push("Esc        focus back to the list (v hides the diff)".into());
+                    lines.push("~          diff: wrap long lines, or cut them at the border".into());
+                    lines.push("#          diff: hide / show the line numbers (before, after)".into());
+                    lines.push("Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into());
+                    lines.push("           the wheel with Shift); ^ / $: start / end of the line".into());
                 }
                 lines.extend(
                     [
@@ -205,6 +209,10 @@ impl App {
                 "           stages nothing); a double click stages / unstages it,".into(),
                 "           as Space; the wheel moves the selection or".into(),
                 "           scrolls the diff; drag the border to resize".into(),
+                "~          diff: wrap long lines, or cut them at the border".into(),
+                "#          diff: hide / show the line numbers (before, after)".into(),
+                "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
+                "           the wheel with Shift); ^ / $: start / end of the line".into(),
                 "── Stage and commit ──".into(),
                 "Space      stage / unstage selected file, move to the next".into(),
                 "           list order: staged, unstaged, untracked".into(),
@@ -311,6 +319,10 @@ impl App {
                 "mouse      a click selects a stash, a double click asks to pop it".into(),
                 "           (as p); the wheel moves or scrolls;".into(),
                 "           drag a border between panes to resize; saved on quit".into(),
+                "~          diff: wrap long lines, or cut them at the border".into(),
+                "#          diff: hide / show the line numbers (before, after)".into(),
+                "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
+                "           the wheel with Shift); ^ / $: start / end of the line".into(),
                 "── Stash ──".into(),
                 "a          apply to working tree (stash is kept)".into(),
                 "p          pop: apply, then remove from stash list".into(),
@@ -396,6 +408,10 @@ impl App {
                 "           drive the pane that has the focus".into(),
                 "mouse      wheel over the changes scrolls them; drag a border".into(),
                 "           between panes to resize, saved on quit".into(),
+                "~          diff: wrap long lines, or cut them at the border".into(),
+                "#          diff: hide / show the line numbers (before, after)".into(),
+                "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
+                "           the wheel with Shift); ^ / $: start / end of the line".into(),
                 "── Views ──".into(),
                 "1…7 0 ←→   views".into(),
                 "B T s S O  branches / tags / staging / stashes / options".into(),
@@ -419,6 +435,10 @@ impl App {
                 "mouse      click selects a ref or a commit; a double click on a".into(),
                 "           ref is Enter (switch); wheel moves or scrolls;".into(),
                 "           drag a border between panes to resize, saved on quit".into(),
+                "~          diff: wrap long lines, or cut them at the border".into(),
+                "#          diff: hide / show the line numbers (before, after)".into(),
+                "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
+                "           the wheel with Shift); Shift+Home / $: start / end".into(),
                 "── Switch ──".into(),
                 "Enter      switch to the branch; a remote branch proposes a".into(),
                 "           local one; a tag is checked out detached".into(),
@@ -962,8 +982,12 @@ mod content_tests {
         assert!(!without.iter().any(|line| key_of(line) == Some("Tab")));
         app.show_commit_diff = true;
         let with = app.help_lines();
-        assert_eq!(with.len(), without.len() + 5);
+        // Five lines about the panes, four about how the diff is shown.
+        assert_eq!(with.len(), without.len() + 9);
         assert!(line_of(&with, "Tab").contains("switch focus"));
+        assert!(line_of(&with, "~").contains("wrap long lines"));
+        assert!(line_of(&with, "#").contains("line numbers"));
+        assert!(!without.iter().any(|line| key_of(line) == Some("~")));
         // In the View section, right under `v`.
         let v = with.iter().position(|line| key_of(line) == Some("v")).unwrap();
         assert_eq!(key_of(&with[v + 1]), Some("Tab"));

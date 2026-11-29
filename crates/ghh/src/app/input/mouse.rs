@@ -93,6 +93,21 @@ impl App {
         if self.popup_visible() {
             return false;
         }
+        // A sideways wheel, or Shift with the wheel: the diff on screen
+        // moves sideways.
+        let sideways = match mouse.kind {
+            MouseEventKind::ScrollLeft => Some(-1),
+            MouseEventKind::ScrollRight => Some(1),
+            MouseEventKind::ScrollUp if mouse.modifiers.contains(KeyModifiers::SHIFT) => Some(-1),
+            MouseEventKind::ScrollDown if mouse.modifiers.contains(KeyModifiers::SHIFT) => Some(1),
+            _ => None,
+        };
+        if let Some(direction) = sideways {
+            if self.diff_on_screen() {
+                self.shift_diff(direction * Self::DIFF_SIDEWAYS_STEP as isize);
+            }
+            return false;
+        }
         // A press on a pane border starts a resize, not a text selection.
         if let Some(handled) = self.mouse_resize(mouse) {
             return handled;
@@ -2104,6 +2119,113 @@ mod tests {
             matches!(app.mode(), Mode::Staging) || app.status_message.is_some(),
             "Enter was pressed"
         );
+    }
+
+    /// How a diff is shown, by key and wheel: `~` wraps, `#` numbers,
+    /// `Shift+→` / `)` / the sideways wheel move it, `$` / `^` go to the
+    /// end / the start. Only with a diff on screen, and not sideways
+    /// while lines are wrapped.
+    #[test]
+    fn keys_and_wheel_change_how_the_diff_is_shown() {
+        let with = |code, modifiers| crossterm::event::KeyEvent::new(code, modifiers);
+        let mut app = list_with_diff(5, "mouse-diff-look");
+        give_diff(&mut app);
+        let long = format!("+{}", "0123456789".repeat(20));
+        let hash = app.selected_commit().unwrap().hash.clone();
+        // First, so that it is on screen: the sideways position stops at
+        // the longest line that is shown.
+        app.commit_diff_cache.get_mut(&hash).unwrap().insert(0, long.clone());
+        let shift = |app: &mut App| {
+            screen(app, 100, 30);
+            app.diff_look.shift
+        };
+        assert_eq!(shift(&mut app), 0);
+        app.process_key(with(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(shift(&mut app), 8, "Shift+Right");
+        assert!(matches!(app.mode(), Mode::Normal), "not the next view");
+        press(&mut app, KeyCode::Char(')'));
+        assert_eq!(shift(&mut app), 16);
+        press(&mut app, KeyCode::Char('('));
+        app.process_key(with(KeyCode::Left, KeyModifiers::SHIFT));
+        assert_eq!(shift(&mut app), 0);
+        press(&mut app, KeyCode::Char('('));
+        assert_eq!(shift(&mut app), 0, "stops at the first column");
+        mouse(&mut app, MouseEventKind::ScrollRight, 70, 20);
+        assert_eq!(shift(&mut app), 8, "the sideways wheel");
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 70,
+            row: 20,
+            modifiers: KeyModifiers::SHIFT,
+        });
+        assert_eq!(shift(&mut app), 0, "Shift + wheel");
+        press(&mut app, KeyCode::Char('$'));
+        let end = shift(&mut app);
+        assert!(end > 100, "the end of the long line: {end}");
+        let rows = screen(&mut app, 100, 30).join("\n");
+        assert!(rows.contains("0123456789\u{2502}"), "its last characters at the border");
+        assert!(rows.contains(&format!("\u{2039} col {}", end + 1)), "{rows}");
+        press(&mut app, KeyCode::Char('^'));
+        assert_eq!(shift(&mut app), 0);
+        app.process_key(with(KeyCode::End, KeyModifiers::SHIFT));
+        assert_eq!(shift(&mut app), end, "Shift+End");
+        app.process_key(with(KeyCode::Home, KeyModifiers::SHIFT));
+        assert_eq!(shift(&mut app), 0, "Shift+Home");
+
+        // Line numbers: shown unless the setting says no; `#` changes it.
+        let rows = screen(&mut app, 100, 30).join("\n");
+        assert!(rows.contains("      1 +line of one.rs"), "{rows}");
+        press(&mut app, KeyCode::Char('#'));
+        assert_eq!(app.settings.resolved.diff_line_numbers, Some(false));
+        let rows = screen(&mut app, 100, 30).join("\n");
+        assert!(rows.contains("\u{2502}+line of one.rs"), "no numbers: {rows}");
+        press(&mut app, KeyCode::Char('#'));
+        assert_eq!(app.settings.resolved.diff_line_numbers, Some(true));
+
+        // Wrapping: a setting, changed by `~`; nothing moves sideways then.
+        press(&mut app, KeyCode::Char('~'));
+        assert_eq!(app.settings.resolved.diff_wrap, Some(true));
+        let rows = screen(&mut app, 100, 30).join("\n");
+        assert!(rows.contains('\u{21aa}'), "the long line goes on in the next row");
+        press(&mut app, KeyCode::Char(')'));
+        assert_eq!(shift(&mut app), 0);
+        assert!(app.status_message.as_deref().is_some_and(|said| said.contains("wrapped")));
+        press(&mut app, KeyCode::Char('~'));
+        assert_eq!(app.settings.resolved.diff_wrap, Some(false));
+
+        // No diff pane: the keys are not taken.
+        app.show_commit_diff = false;
+        press(&mut app, KeyCode::Char('~'));
+        press(&mut app, KeyCode::Char('#'));
+        assert_eq!(
+            (app.settings.resolved.diff_wrap, app.settings.resolved.diff_line_numbers),
+            (Some(false), Some(true))
+        );
+        // Typed into the search they are text.
+        app.show_commit_diff = true;
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('#'));
+        assert_eq!(app.settings.resolved.diff_line_numbers, Some(true));
+        assert!(app.search.value(crate::app::SearchField::Quick).contains('#'));
+    }
+
+    /// A selection by the mouse starts after the line numbers of a diff:
+    /// they are no text.
+    #[test]
+    fn a_selection_in_a_diff_leaves_the_line_numbers_out() {
+        let mut app = list_with_diff(5, "mouse-diff-gutter");
+        give_diff(&mut app);
+        // Line numbers are on unless the settings say no.
+        screen(&mut app, 100, 30);
+        let (_, diff) = app.commit_diff_regions().unwrap();
+        let gutter = app.diff_look.gutter;
+        assert!(gutter >= 8);
+        let (left, ..) = app.text_selection_panel_bounds(diff.x + 2, diff.y + 2).unwrap();
+        assert_eq!(left, diff.x + 1 + gutter);
+        // The commit list beside it is not a diff: from its border on.
+        let (list, _) = app.commit_list_regions().unwrap();
+        let (left, ..) = app.text_selection_panel_bounds(list.x + 2, list.y + 2).unwrap();
+        assert_eq!(left, list.x + 1);
     }
 
     /// With text selected the right click offers to copy it, first.

@@ -372,6 +372,14 @@ pub struct RepoSettings {
     /// terminal's own graphics over the half blocks) or "off".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_preview: Option<String>,
+    /// Diff panes show a line longer than the pane wrapped onto the next
+    /// rows. Default false: it is cut, and the pane scrolls sideways.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_wrap: Option<bool>,
+    /// Diff panes show the old and the new line number before each line.
+    /// Default true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_line_numbers: Option<bool>,
 }
 
 impl RepoSettings {
@@ -408,6 +416,8 @@ impl RepoSettings {
         take!(commit_mode);
         take!(force_push);
         take!(image_preview);
+        take!(diff_wrap);
+        take!(diff_line_numbers);
         take!(input_history);
         take!(input_history_keep);
         take!(complete_from_repo);
@@ -719,6 +729,12 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.image_preview, &defaults.image_preview, "auto".into()) {
         entry.image_preview = None;
+    }
+    if same(&entry.diff_wrap, &defaults.diff_wrap, false) {
+        entry.diff_wrap = None;
+    }
+    if same(&entry.diff_line_numbers, &defaults.diff_line_numbers, true) {
+        entry.diff_line_numbers = None;
     }
     if same(&entry.input_history, &defaults.input_history, true) {
         entry.input_history = None;
@@ -1187,6 +1203,16 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // another terminal).
       // "off": the text lines only.
       image_preview: "auto",
+
+      // A line of a diff that is longer than its pane goes on in the
+      // next rows (true), or is cut at the border and the pane scrolls
+      // sideways with Shift+Left / Shift+Right (false). ~ in a view
+      // with a diff changes it too. Default: false.
+      diff_wrap: false,
+
+      // The old and the new line number before each line of a diff.
+      // # in a view with a diff changes it too. Default: true.
+      diff_line_numbers: true,
 
       // What you type as commit messages, branch names and tag names is
       // kept per repository (.git/ghh/inputs.json) and offered again:

@@ -22,8 +22,20 @@ pub struct StashEntry {
     pub message: String,
 }
 
+/// The repository has no working tree (`git init --bare`, a mirror):
+/// nothing can be stashed, staged or checked out in it.
+pub fn is_bare(repo_path: &Path) -> bool {
+    git2::Repository::discover(repo_path).is_ok_and(|repo| repo.is_bare())
+}
+
 /// Every stash, newest first (`stash@{0}` on top), as git lists them.
 pub fn list_stashes(repo_path: &Path) -> Result<Vec<StashEntry>> {
+    // Without a working tree `git stash` refuses every command, `list`
+    // included ("this operation must be run in a work tree"): such a
+    // repository has no stashes, which is an empty list, not an error.
+    if is_bare(repo_path) {
+        return Ok(Vec::new());
+    }
     // No --date here: it would turn %gd into a date instead of the index.
     let out = run(
         repo_path,

@@ -2,7 +2,6 @@
 //! selected one, a row saying what a commit would hold and the keys that
 //! commit, and the status row.
 
-use super::diff::{render_diff_window, scroll_label};
 use crate::app::App;
 use crate::app::features::staging::StagingFocus;
 use crate::git::StageState;
@@ -104,22 +103,23 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
 
 /// Diff pane for the selected file, scroll-labelled.
 fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
+    app.refresh_diff_look();
+    let look = &mut app.diff_look;
     let staging = match app.staging.as_mut() {
         Some(s) => s,
         None => return,
     };
     // Keys and wheel only add to the scroll; it stops here, with the last
     // line on the last row.
-    let rows = usize::from(rect.height.saturating_sub(2)).max(1);
     staging.diff_scroll = staging
         .diff_scroll
-        .min(staging.diff_lines.len().saturating_sub(rows));
+        .min(super::diff::last_scroll(&staging.diff_lines, rect, look));
 
     let selected_path = staging
         .selected_file()
         .map(|f| f.path.as_str())
         .unwrap_or("");
-    let diff_meta = scroll_label(staging.diff_scroll, staging.diff_lines.len(), rect.height);
+    let diff_meta = super::diff::diff_label(&staging.diff_lines, staging.diff_scroll, rect, look);
     let diff_block = Block::default()
         .title(format!(" Diff: {selected_path} [{diff_meta}] "))
         .borders(Borders::ALL)
@@ -129,14 +129,14 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             Style::default().fg(crate::ui::helpers::MUTED)
         });
 
-    let diff_para = Paragraph::new(render_diff_window(
+    super::diff::render_diff_pane(
+        frame,
+        rect,
+        diff_block,
         &staging.diff_lines,
         staging.diff_scroll,
-        rect.height,
-    ))
-    .block(diff_block);
-    frame.render_widget(diff_para, rect);
-    super::diff::overlay_pictures(frame, &staging.diff_lines, staging.diff_scroll, rect);
+        look,
+    );
 }
 
 /// `+1 ~2 -0 (3 files)   +120 -14 lines` — the wording and colours of the

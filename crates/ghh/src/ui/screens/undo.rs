@@ -3,7 +3,6 @@
 //! tags, pulls, rewrites of history (squash, edit, move), dropped stashes
 //! and forced pushes.
 
-use super::diff::{render_diff_window, scroll_label};
 use crate::app::App;
 use crate::ui::helpers::truncate;
 use ratatui::{
@@ -35,6 +34,8 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
     super::details::render_view_status(frame, app, chunks[3]);
 
     let keep = app.undo.keep();
+    app.refresh_diff_look();
+    let look = &mut app.diff_look;
     let Some(view) = app.undo_view.as_mut() else {
         return;
     };
@@ -108,17 +109,18 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
             (false, true) => (&[][..], 0),
             (false, false) => (&reading[..], 0),
         };
-        let meta = scroll_label(scroll, text.len(), changes_rect.height);
-        frame.render_widget(
-            Paragraph::new(render_diff_window(text, scroll, changes_rect.height)).block(
-                Block::default()
-                    .title(format!(" Changes [{meta}] "))
-                    .borders(Borders::ALL)
-                    .border_style(border(view.changes_focused)),
-            ),
+        let meta = super::diff::diff_label(text, scroll, changes_rect, look);
+        super::diff::render_diff_pane(
+            frame,
             changes_rect,
+            Block::default()
+                .title(format!(" Changes [{meta}] "))
+                .borders(Borders::ALL)
+                .border_style(border(view.changes_focused)),
+            text,
+            scroll,
+            look,
         );
-        super::diff::overlay_pictures(frame, text, scroll, changes_rect);
     }
 
     // ── Details pane ──

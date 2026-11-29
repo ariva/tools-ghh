@@ -88,7 +88,12 @@ impl App {
     pub(crate) fn enter_stash(&mut self) {
         match StashState::new(&self.repo_path) {
             Ok(state) => {
-                self.status_message = state.entries.is_empty().then(|| "No stashes.".to_string());
+                self.status_message = state.entries.is_empty().then(|| {
+                    match git::is_bare(&self.repo_path) {
+                        true => "No stashes: this repository has no working tree (it is bare).".to_string(),
+                        false => "No stashes.".to_string(),
+                    }
+                });
                 self.stash = Some(state);
                 self.nav.push(Mode::Stash);
             }
@@ -263,6 +268,35 @@ mod tests {
     /// The content of a file of the working tree.
     fn file(dir: &Path, name: &str) -> String {
         std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    /// A bare repository (a mirror, `linux.git`) has no working tree and
+    /// so no stashes: the view opens and says so, and the arrows go
+    /// through it to the next view — it was an error that left the user
+    /// in the commit list, with the views after Stashes out of reach.
+    #[test]
+    fn a_bare_repository_opens_the_stash_view_empty() {
+        let dir = crate::git::refs::testing::repo("stash-bare");
+        let bare = dir.parent().unwrap().join("origin.git");
+        crate::git::refs::testing::run(&dir, &["push", "-q", "origin", "main"]);
+        assert!(git::is_bare(&bare) && !git::is_bare(&dir));
+        assert!(git::list_stashes(&bare).unwrap().is_empty());
+
+        let mut app = App::new(bare, true);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        press(&mut app, KeyCode::Char('6'));
+        assert!(matches!(app.mode(), Mode::Stash), "{:?}", app.status_message);
+        assert_eq!(
+            status(&app),
+            "No stashes: this repository has no working tree (it is bare)."
+        );
+        // On to the next view of the strip, and back.
+        press(&mut app, KeyCode::Right);
+        assert!(!matches!(app.mode(), Mode::Stash | Mode::Normal), "{:?}", app.mode());
+        press(&mut app, KeyCode::Left);
+        assert!(matches!(app.mode(), Mode::Stash));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

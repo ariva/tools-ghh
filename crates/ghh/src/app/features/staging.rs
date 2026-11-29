@@ -325,6 +325,13 @@ impl App {
     /// Read the working tree again in the background; the staging screen
     /// says so until the reading is in.
     pub(crate) fn refresh_staging(&mut self) {
+        // No working tree, nothing to read: say so, not `Refreshing…`
+        // for a reading that can never come in.
+        if crate::git::is_bare(&self.repo_path) {
+            self.status_message =
+                Some("Nothing to stage: this repository has no working tree (it is bare).".into());
+            return;
+        }
         if let Some(staging) = self.staging.as_mut() {
             staging.refreshing = true;
         }
@@ -477,10 +484,30 @@ impl App {
         false
     }
 
+    /// While the history is still being read no commit is made: a commit
+    /// replaces the commit list, and the loader is still filling it. Says
+    /// so in staging and returns true; the caller then does nothing.
+    /// Everything else in staging (files, diffs, staging, the message)
+    /// needs no history and does not wait.
+    fn commit_waits_for_history(&mut self) -> bool {
+        if !self.history_loading {
+            return false;
+        }
+        let wait = "History still loading. Wait before committing.".to_string();
+        match self.staging.as_mut() {
+            Some(staging) => staging.status_msg = Some(wait),
+            None => self.status_message = Some(wait),
+        }
+        true
+    }
+
     /// Validate the message/staged state, then either commit directly (`-y`)
     /// or push a confirmation popup. Refuses while a merge or rebase is in
     /// progress. Always `false`: never quits ghh.
     pub(crate) fn request_commit(&mut self, msg: String, has_staged: bool) -> bool {
+        if self.commit_waits_for_history() {
+            return false;
+        }
         // A commit made now would end a merge as an ordinary commit and
         // break a rebase: the operation is finished where it was started.
         if let Some(operation) = git::operation_in_progress(&self.repo_path) {
@@ -519,6 +546,9 @@ impl App {
     /// changes into the last commit. Asks first, naming that commit; a
     /// DANGER question when the commit is already on the remote.
     pub(crate) fn request_fixup(&mut self) {
+        if self.commit_waits_for_history() {
+            return;
+        }
         let repo = self.repo_path.clone();
         let refuse = |app: &mut Self, why: String| {
             if let Some(staging) = app.staging.as_mut() {
@@ -615,6 +645,10 @@ impl App {
 
     /// The fixup question was answered Yes.
     pub(crate) fn execute_fixup(&mut self, expect: String) {
+        // Asked before the question too; a reload may have started since.
+        if self.commit_waits_for_history() {
+            return;
+        }
         let repo = self.repo_path.clone();
         let refuse = |app: &mut Self, why: String| match app.staging.as_mut() {
             Some(staging) => staging.status_msg = Some(why),
@@ -669,6 +703,10 @@ impl App {
     /// success staging closes and the commit list is read again; on failure
     /// staging stays and says why. Always `false`: never quits ghh.
     pub(crate) fn execute_commit(&mut self, msg: String) -> bool {
+        // Asked before the question too; a reload may have started since.
+        if self.commit_waits_for_history() {
+            return false;
+        }
         // The list may be a reading old: ask the index itself, so nothing
         // is committed that is not staged and no empty commit is made.
         if !git::has_staged_changes(&self.repo_path) {
@@ -1002,6 +1040,73 @@ mod tests {
     /// a click under the last file or on the border changes nothing; a
     /// right click selects nothing; in a list scrolled down the file under
     /// the pointer is the one selected. Nothing is staged by a click.
+    /// While the history is still being read staging works — files,
+    /// diffs, staging, the message editor — and only the commit waits:
+    /// `m` at once, `c` / `Enter` when the message is saved, which is kept.
+    #[test]
+    fn only_the_commit_waits_for_the_history() {
+        use crate::git::refs::testing::repo;
+        let dir = repo("staging-loading");
+        std::fs::write(dir.join("new.txt"), "one\n").unwrap();
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = true;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        let head = git::head_commit_hash(&dir);
+        let said = |app: &App| app.staging.as_ref().unwrap().status_msg.clone().unwrap_or_default();
+        const WAIT: &str = "History still loading. Wait before committing.";
+
+        // Staging a file needs no history.
+        app.handle_staging(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(app.staging.as_ref().unwrap().has_staged());
+        // `m`: refused at once, no question.
+        app.handle_staging(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), WAIT);
+        // `c`: the message can be written; saving it is refused and the
+        // text stays for when the history is in.
+        app.staging.as_mut().unwrap().status_msg = None;
+        app.handle_staging(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert!(matches!(app.mode(), Mode::EditCommitMessage));
+        app.commit_msg_editor.as_mut().unwrap().insert_text("written while loading");
+        app.commit_editor_confirm();
+        assert!(matches!(app.mode(), Mode::Staging), "{:?}", app.mode());
+        assert_eq!(said(&app), WAIT);
+        assert_eq!(app.staging.as_ref().unwrap().commit_msg, "written while loading");
+        assert_eq!(git::head_commit_hash(&dir), head, "nothing was committed");
+        // A question answered after a reload began: refused as well.
+        assert!(!app.execute_commit("late".into()));
+        assert_eq!(git::head_commit_hash(&dir), head);
+
+        // The history is in: the same save asks to commit.
+        app.history_loading = false;
+        app.request_commit("written while loading".into(), true);
+        assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::Commit { .. }, _)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A bare repository has no files to stage: staging opens empty and
+    /// says so, instead of waiting for a reading that never comes.
+    #[test]
+    fn a_bare_repository_has_nothing_to_stage_and_says_so() {
+        let dir = crate::git::refs::testing::repo("staging-bare");
+        let bare = dir.parent().unwrap().join("origin.git");
+        crate::git::refs::testing::run(&dir, &["push", "-q", "origin", "main"]);
+        let mut app = App::new(bare, false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.enter_staging();
+        assert!(matches!(app.mode(), Mode::Staging));
+        let staging = app.staging.as_ref().unwrap();
+        assert!(staging.files.is_empty() && !staging.refreshing);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Nothing to stage: this repository has no working tree (it is bare).")
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     #[test]
     fn a_click_on_a_file_selects_it() {
         use crate::git::refs::testing::repo;

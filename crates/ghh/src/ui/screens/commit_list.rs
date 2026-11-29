@@ -3,7 +3,7 @@
 //! squash and move.
 
 use super::details::{render_details, render_status};
-use super::diff::{render_diff_window, scroll_label};
+use super::diff::scroll_label;
 use crate::app::{App, CommitListFocus, CommitListView, SquashState, VisibleRow};
 use crate::git;
 use crate::ui::helpers::{fit_path, truncate};
@@ -434,6 +434,7 @@ fn render_diff_panels(
     selected: Option<&crate::git::CommitInfo>,
     stats: Option<&crate::git::CommitStats>,
 ) {
+    app.refresh_diff_look();
     // Geometry comes from app::layout so mouse hit-testing always agrees.
     if let Some((info_rect, patch_rect)) =
         crate::app::layout::commit_diff_regions_in(area, app.show_commit_diff, app.splits)
@@ -492,7 +493,7 @@ fn render_diff_panels(
             .as_ref()
             .is_some_and(|key| app.commit_diff_cache.contains_key(key))
         {
-            let mut last = last_scroll(diff_lines.len(), diff_sections[1]);
+            let mut last = super::diff::last_scroll(diff_lines, diff_sections[1], &app.diff_look);
             // Files column on "All files": the file whose lines are at the
             // top is the one highlighted, so the last file must be able to
             // get there, with empty rows under it when it is short.
@@ -540,29 +541,28 @@ fn render_diff_panels(
             Some(file) => format!("{diff_title}\u{b7} {} ", fit_path(&file.path, 30)),
             None => diff_title,
         };
-        let diff_meta = scroll_label(
-            app.commit_diff_scroll,
-            diff_lines.len(),
-            diff_sections[1].height,
-        );
-        let diff_para = Paragraph::new(render_diff_window(
+        let diff_meta = super::diff::diff_label(
             diff_lines,
             app.commit_diff_scroll,
-            diff_sections[1].height,
-        ))
-        .block(
-            Block::default()
-                .title(format!("{diff_title} [{diff_meta}] "))
-                .borders(Borders::ALL)
-                .border_style(if app.commit_list_focus == CommitListFocus::Diff {
-                    Style::default().fg(Color::Yellow)
-                } else {
-                    Style::default().fg(crate::ui::helpers::MUTED)
-                }),
+            diff_sections[1],
+            &app.diff_look,
         );
-        frame.render_widget(Clear, diff_sections[1]);
-        frame.render_widget(diff_para, diff_sections[1]);
-        super::diff::overlay_pictures(frame, diff_lines, app.commit_diff_scroll, diff_sections[1]);
+        let diff_block = Block::default()
+            .title(format!("{diff_title} [{diff_meta}] "))
+            .borders(Borders::ALL)
+            .border_style(if app.commit_list_focus == CommitListFocus::Diff {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default().fg(crate::ui::helpers::MUTED)
+            });
+        super::diff::render_diff_pane(
+            frame,
+            diff_sections[1],
+            diff_block,
+            diff_lines,
+            app.commit_diff_scroll,
+            &mut app.diff_look,
+        );
         // ── Files column ─────────────────────────────────────────────────
         if let Some(files_rect) = files_rect {
             // Room for the path: borders, cursor column, then the row's

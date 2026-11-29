@@ -162,6 +162,9 @@ pub struct App {
     pub repo_watch: crate::app::features::repo_watch::RepoWatchState,
     /// Scroll positions of the last drawn frame (see `DrawnScroll`).
     pub(crate) drawn_scroll: crate::app::layout::DrawnScroll,
+    /// How the diff panes show their text and where the one on screen
+    /// stands sideways (see `DiffLook`).
+    pub(crate) diff_look: crate::app::models::DiffLook,
     /// The move being previewed (`Mode::Move`).
     pub move_state: Option<crate::app::models::MoveState>,
     /// The squash message editor (`Mode::SquashMessage`).
@@ -409,6 +412,7 @@ impl App {
                 settings.resolved.watch_secs,
             ),
             drawn_scroll: Default::default(),
+            diff_look: Default::default(),
             squash_msg: None,
             commit_msg_editor: None,
             editor_save_selected: true,
@@ -473,6 +477,16 @@ impl App {
     /// The active mode (top of the navigation stack).
     pub fn mode(&self) -> &Mode {
         self.nav.mode()
+    }
+
+    // ── App impl: how diffs are shown ─────
+
+    /// Before a diff pane is drawn: wrapping and line numbers are what
+    /// the settings say now (a key or the Options view changed them).
+    pub(crate) fn refresh_diff_look(&mut self) {
+        self.diff_look.wrap = self.settings.resolved.diff_wrap == Some(true);
+        // On unless the settings say no.
+        self.diff_look.numbers = self.settings.resolved.diff_line_numbers != Some(false);
     }
 
     // ── App impl: settings ────────────────

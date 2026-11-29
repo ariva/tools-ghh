@@ -28,6 +28,9 @@ pub struct DrillFrame {
     pub saved_selected: Option<usize>,
     /// Scroll offset of the outer view when the drill started.
     pub saved_offset: usize,
+    /// The search result of the outer view, put aside while this level
+    /// is open and put back when it is left.
+    pub outer_search: crate::app::features::search::SearchResult,
 }
 
 /// Row index of the collapsed-branch placeholder for `merge_hash`, if shown.
@@ -589,8 +592,12 @@ impl App {
             return Ok(None);
         }
         if !self.drill_stack.is_empty() {
-            self.drill_stack.clear();
-            self.clear_scoped_search();
+            // All merge views are left at once: the result of the list
+            // they were entered from is the one the outermost kept.
+            let outermost = std::mem::take(&mut self.drill_stack).into_iter().next();
+            if let Some(frame) = outermost {
+                self.search_leaves_view(frame.outer_search);
+            }
             self.rebuild_visible();
             if let Some(row) = self.visible_row_of(commit_idx) {
                 self.list_state.select(Some(row));
@@ -836,8 +843,7 @@ impl App {
             merge_hidden_counts,
             header_idx: scope_hash.as_ref().and_then(|h| self.commit_position(h)),
             scope_depths,
-            filter_matches: (self.search.filter_active && !self.search.matches.is_empty())
-                .then(|| self.search.matches.clone()),
+            filter_matches: self.filter_applies().then(|| self.search.matches.clone()),
             no_overrides: self.collapsed_merges.is_empty(),
         };
         let (visible, final_hidden) = build_visible_rows(&self.commits, spec);
@@ -999,7 +1005,9 @@ impl App {
             count,
             saved_selected: self.list_state.selected(),
             saved_offset: self.list_state.offset(),
+            outer_search: Default::default(),
         });
+        self.search_enters_view();
         self.rebuild_visible();
         // A view with the header alone (every branch commit hidden) is no
         // view: undo the drill.
@@ -1008,9 +1016,7 @@ impl App {
             .iter()
             .any(|row| matches!(row, VisibleRow::Commit { .. }))
         {
-            self.drill_stack.pop();
-            self.rebuild_visible();
-            self.status_message = Some("No commits in this branch.".into());
+            self.undo_empty_drill();
             return;
         }
         self.list_state.select(Some(0));
@@ -1020,6 +1026,20 @@ impl App {
             "Showing {count} commit{} of {short}. Esc / Backspace: back.",
             if count == 1 { "" } else { "s" }
         ));
+    }
+
+    /// The merge view just entered has no commit to show: leave it. The
+    /// list is as it was, cursor and scroll too — the rebuild for the
+    /// empty view moved them to its only row.
+    fn undo_empty_drill(&mut self) {
+        if let Some(frame) = self.drill_stack.pop() {
+            self.search_leaves_view(frame.outer_search);
+            self.rebuild_visible();
+            let last = self.visible.len().saturating_sub(1);
+            self.list_state.select(frame.saved_selected.map(|row| row.min(last)));
+            *self.list_state.offset_mut() = frame.saved_offset.min(last);
+        }
+        self.status_message = Some("No commits in this branch.".into());
     }
 
     /// `\` (also Shift+Enter): show the "PR" that brought the selected commit in —
@@ -1070,7 +1090,9 @@ impl App {
             count,
             saved_selected: self.list_state.selected(),
             saved_offset: self.list_state.offset(),
+            outer_search: Default::default(),
         });
+        self.search_enters_view();
         self.rebuild_visible();
         // A view with the header alone (every branch commit hidden) is no
         // view: undo the drill.
@@ -1079,9 +1101,7 @@ impl App {
             .iter()
             .any(|row| matches!(row, VisibleRow::Commit { .. }))
         {
-            self.drill_stack.pop();
-            self.rebuild_visible();
-            self.status_message = Some("No commits in this branch.".into());
+            self.undo_empty_drill();
             return;
         }
         // Land on the commit the user came from (falls back to the top when
@@ -1110,7 +1130,7 @@ impl App {
         let Some(frame) = self.drill_stack.pop() else {
             return;
         };
-        let search_cleared = self.clear_scoped_search();
+        self.search_leaves_view(frame.outer_search);
         self.rebuild_visible();
         // Prefer the placeholder of the merge just left (rows may have
         // shifted meanwhile); otherwise the row that was selected then.
@@ -1130,18 +1150,7 @@ impl App {
         }
         self.schedule_selected_stats_load();
         let short = &frame.merge_hash[..frame.merge_hash.len().min(8)];
-        self.status_message = Some(if search_cleared {
-            format!(
-                "Back from branch of {short}. Search results of that merge view cleared; / Enter searches {}.",
-                if self.drill_stack.is_empty() {
-                    "the whole repository"
-                } else {
-                    "this view"
-                }
-            )
-        } else {
-            format!("Back from branch of {short}.")
-        });
+        self.status_message = Some(format!("Back from branch of {short}."));
     }
 }
 

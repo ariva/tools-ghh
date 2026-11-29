@@ -2,12 +2,13 @@
 [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
-a keyboard-driven UI for browsing, searching, analyzing and rewriting Git
-history. It shows the commit graph with merged branches you can collapse or
-drill into, the diff of any commit, and, in one key, the merge (pull request)
-that brought a commit to the main line. It rewrites history too, always
-asking first: edit a commit's message, author or date, squash commits, move
-a commit up or down. It also stages, commits and browses stashes.
+a keyboard-driven UI, responsive within milliseconds, for browsing,
+searching, analyzing and rewriting Git history. It shows the commit graph
+with merged branches you can collapse or drill into, the diff of any
+commit, and, in one key, the merge (pull request) that brought a commit to
+the main line. It rewrites history too, always asking first: edit a
+commit's message, author or date, squash commits, move a commit up or
+down. It also stages, commits and browses stashes.
 
 **An investigative tool for complex searches.** When you need to find out
 who changed what, when and where, press `/` and narrow history down by any
@@ -15,7 +16,14 @@ combination of quick text, hash, message, author, date range, file, branch
 and tag. `n` / `N` walk through the matches, `z` leaves only the matches on
 screen, `Z` drops the search.
 
-**The fastest Git CLI tool on large repositories.** History streams in while
+**Undo for the complex things.** A squash, a moved commit, an edited
+author or date, a pull that rebased, a deleted branch or tag: `U` undoes
+the newest change, and the undo list (`u`) undoes any recorded change, in
+any order, also after a restart.
+
+**One of the fastest Git tools around, also on large repositories.** Every
+key is answered within milliseconds, on a history of a million commits
+too: walking the list never waits for git. History streams in while
 you already work, rows are built only when they scroll into view, and
 whole-graph answers, like the PR merge of every commit, take a single pass.
 Diffs are read in the background, the selected commit first and the rows
@@ -642,7 +650,7 @@ you back there on the next start:
 |---|---|
 | view | the numbered view you quit in |
 | commit list | the selected commit and the scroll position, the order (`o`), collapsed merges, the merge view you were inside |
-| search | every input field, the file action and the full-history box; the last search is run again, with its `n`/`N` position and the `z` filter |
+| search | every input field, the file action and the full-history box; the last search is run again, with its `n`/`N` position and the `z` filter. Inside merge views: the search of every view on the way in, each its own |
 | branches and tags | sort (`o`), filter, the selected branch / tag of each list |
 | stashes, undo | the selected line (when you quit in that view) |
 | staging | a commit message you typed and did not commit |
@@ -656,7 +664,7 @@ you back there on the next start:
 - Moved in the commit list while the history was loading? Your place
   stays: the saved selection, merge view, collapsed merges, search and
   staging are not put over it, and the status line says
-  `Session restored, but not the place in the list: you had moved.`
+  `Session restore cancelled: you moved in the list.`
   The search inputs, the order and the other views are back all the same.
 - What is gone by then — a rewritten commit, a deleted branch — falls
   back to the default for that one thing; the status line says
@@ -717,12 +725,23 @@ commits, and a File search asks git for that merge only instead of every
 branch (on a repository of 500k commits: 0.03 s instead of 7 s). The
 result line says "this merge view only". No match there says so too;
 `Esc`, then `Backspace` out of the view, and `/` `Enter` searches the whole
-repository with the same input. Leaving the merge view (`Esc`,
-`Backspace`, a click on the path above the list, a jump with `m`) clears
-the results found in it — matches, highlight and the `z` filter — and
-keeps what you typed: `/` shows the same input, `Enter` runs it on the
-list you are back in. Results of a search made before entering the view
-are kept.
+repository with the same input.
+
+Every view has its own search: what is typed in the popup and what was
+found. `Enter` on a merge in a searched list — filtered with `z` or not
+— shows all the commits of that merge. The view starts with the search
+of the list it was entered from: the same inputs in `/`, and those of
+its commits that search had found as matches — marked, counted
+(`Search 1/3`), walked with `n`/`N`; `z` filters the view to them.
+Another search made inside is the search of that view only.
+
+Leaving the merge view (`Esc`, `Backspace`, a click on the path above
+the list, a jump with `m`) brings the list outside back as it was: its
+inputs, its matches, the match `n`/`N` stood on, its `z` filter, the
+same row — whatever was typed, searched, filtered or cleared (`Z`)
+inside. Search Linus in the list, enter a merge and search Alexey, enter
+a merge inside it and search Zhu: each `Backspace` shows the search of
+the view you arrive in, Alexey, then Linus.
 
 ## Search: clearing an input field
 

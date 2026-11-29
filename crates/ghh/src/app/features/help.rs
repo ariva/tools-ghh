@@ -253,7 +253,9 @@ impl App {
                     "File opts  action filter + full-history checkbox when a file is set".into(),
                     "Scope      in a merge view (Enter on a merge) the search looks at".into(),
                     "           the commits of that view only; the title says so.".into(),
-                    "           Leaving the view clears those results, not the input".into(),
+                    "           Each view has its own search: a merge view starts with".into(),
+                    "           the one of the list outside; leaving it brings back".into(),
+                    "           that list's inputs, matches and z filter".into(),
                     "           Everywhere else: the whole repository".into(),
                     "── Fields ──".into(),
                 ];

@@ -698,7 +698,7 @@ impl App {
 
     /// Suffix appended after the breadcrumb (filter indicator, non-clickable).
     pub(crate) fn list_title_suffix(&self) -> String {
-        if self.search.filter_active && !self.search.matches.is_empty() {
+        if self.filter_applies() {
             format!(
                 "\u{25B8} filtered {} (z: remove) ",
                 self.search.matches.len()

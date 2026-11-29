@@ -173,7 +173,7 @@ the constants at the top of `diff_preload.rs`.
 commit-graph. Median of three starts; the times say when a batch left
 the loader thread, counted from its start.
 
-| | big-dummy-repo | Linux kernel (`linux.git`, bare) |
+| | big-dummy-repo | Linux kernel |
 |---|---|---|
 | size on disk | 386 MB (pack 289 MiB) | 6.7 GB (pack 6.54 GiB) |
 | commits on HEAD | 568 506 | 1 509 117 |

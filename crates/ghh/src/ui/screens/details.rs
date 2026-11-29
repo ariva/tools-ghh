@@ -344,7 +344,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ));
-        if app.search.filter_active {
+        if app.filter_applies() {
             spans.push(Span::styled(
                 " [filtered]",
                 Style::default().fg(Color::Yellow),

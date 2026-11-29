@@ -74,7 +74,7 @@ file, and `just check` fails on a number out of order.
 | 2.5 | How do I drop the search completely? | `Z` | |
 | 2.6 | How do I clear one search field? | `Alt+Backspace` (mac: `Option+Delete`) or `Ctrl+U` | [README](../README.md#search-clearing-an-input-field) |
 | 2.7 | Which commits touched this file? | `/`, then the File field; it completes paths with `Tab` | |
-| 2.8 | I am inside a merge (after `Enter` on it). What does `/` search? | the commits of that view only — the popup title says "Search this merge view". To search everything: `Backspace` out of the view (that clears the view's results and keeps the input), then `/` `Enter` | [README](../README.md#search-inside-a-merge-view) |
+| 2.8 | I am inside a merge (after `Enter` on it). What does `/` search? | the commits of that view only — the popup title says "Search this merge view". To search everything: `Backspace` out of the view (the search of the list outside is back as it was, inputs and results), then `/` `Enter` | [README](../README.md#search-inside-a-merge-view) |
 
 ## 3. Changing history
 

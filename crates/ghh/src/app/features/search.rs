@@ -63,6 +63,23 @@ impl SearchField {
     }
 }
 
+/// The search of one view: what is typed in the popup and the outcome
+/// of the last executed search. A merge view keeps the one of the list
+/// outside it (`DrillFrame::outer_search`) while it is open: every view
+/// has its own.
+#[derive(Debug, Clone, Default)]
+pub struct SearchResult {
+    /// The inputs, as `SearchState::values`.
+    pub values: [String; 9],
+    pub file_action: FileAction,
+    pub file_full_history: bool,
+    pub matches: Vec<usize>,
+    pub match_pos: usize,
+    pub filter_active: bool,
+    pub active_file_patterns: Vec<String>,
+    pub executed_terms: Option<ExecutedTerms>,
+}
+
 /// Everything the search popup and the result navigation keep: the typed
 /// inputs, where the cursor is, and the outcome of the last executed search.
 #[derive(Debug, Clone)]
@@ -115,8 +132,6 @@ pub struct SearchState {
     /// merge and the commit indices of the view, sorted. Set when the
     /// popup opens and when a search runs; `None` = the whole repository.
     pub scope: Option<(String, Vec<usize>)>,
-    /// `matches` come from a merge view, not from the whole repository.
-    pub matches_scoped: bool,
 }
 
 /// Which change action file search filters on (git --diff-filter).
@@ -528,7 +543,6 @@ impl Default for SearchState {
             file_full_history: true,
             file_action: FileAction::default(),
             scope: None,
-            matches_scoped: false,
         }
     }
 }
@@ -573,7 +587,37 @@ impl SearchState {
         self.match_pos = 0;
         self.active_file_patterns.clear();
         self.executed_terms = None;
-        self.matches_scoped = false;
+    }
+
+    /// The search of the view that is left behind: its result out of
+    /// the state, which is left without one, and a copy of its inputs.
+    /// The inputs stay too: the view entered starts with the same.
+    pub fn take_result(&mut self) -> SearchResult {
+        SearchResult {
+            values: self.values.clone(),
+            file_action: self.file_action,
+            file_full_history: self.file_full_history,
+            matches: std::mem::take(&mut self.matches),
+            match_pos: std::mem::take(&mut self.match_pos),
+            filter_active: std::mem::take(&mut self.filter_active),
+            active_file_patterns: std::mem::take(&mut self.active_file_patterns),
+            executed_terms: self.executed_terms.take(),
+        }
+    }
+
+    /// This search instead of the one the state has: inputs and result.
+    pub fn put_result(&mut self, result: SearchResult) {
+        self.values = result.values;
+        self.file_action = result.file_action;
+        self.file_full_history = result.file_full_history;
+        // Both were about the inputs that just went.
+        self.reset_backup = None;
+        self.suggestion_cache = None;
+        self.matches = result.matches;
+        self.match_pos = result.match_pos;
+        self.filter_active = result.filter_active;
+        self.active_file_patterns = result.active_file_patterns;
+        self.executed_terms = result.executed_terms;
     }
 
     /// Step to the next (or previous) match, wrapping around; returns its
@@ -1707,7 +1751,6 @@ impl App {
                 .collect(),
             None => parallel_filter_indices(&self.commits, matches),
         };
-        self.search.matches_scoped = scope.is_some();
         self.search.match_pos = 0;
         self.search.active_file_patterns = query.file_patterns.clone();
         // The A/M/D/R letters were computed for the previous file patterns.
@@ -1771,7 +1814,7 @@ impl App {
         );
         self.status_message = Some(format!(
             "Search{}: {} matches in {timing_suffix}",
-            if self.search.matches_scoped {
+            if self.search.scope.is_some() {
                 " (this merge view only)"
             } else {
                 ""
@@ -1796,18 +1839,45 @@ impl App {
         }
     }
 
-    /// A merge view is left: the results found in it go with it — matches,
-    /// highlight, the `z` filter. The inputs stay, so `/` `Enter` runs the
-    /// same search where the user now is. Results of a search made
-    /// outside a merge view are not touched. Call before the list is
-    /// rebuilt; returns whether anything was dropped.
-    pub(crate) fn clear_scoped_search(&mut self) -> bool {
-        if !self.search.matches_scoped {
-            return false;
+    /// A merge view was entered, its frame is on the stack: the search
+    /// of the list outside is put aside in that frame. The view starts
+    /// with the same inputs and with those of its matches that are
+    /// commits of the view — same highlight, `n`/`N` among them, no
+    /// filter — so a merge found by a search opens with what was
+    /// searched for marked. Call before the rows are rebuilt.
+    pub(crate) fn search_enters_view(&mut self) {
+        let outer = self.search.take_result();
+        if !outer.matches.is_empty() {
+            let inside = self.search_scope().map(|(_, indices)| indices).unwrap_or_default();
+            self.search.matches = (inside.into_iter())
+                .filter(|idx| outer.matches.binary_search(idx).is_ok())
+                .collect();
+            if !self.search.matches.is_empty() {
+                self.search.active_file_patterns.clone_from(&outer.active_file_patterns);
+                self.search.executed_terms.clone_from(&outer.executed_terms);
+            }
         }
-        self.search.clear_matches();
-        self.search.filter_active = false;
-        true
+        if let Some(frame) = self.drill_stack.last_mut() {
+            frame.outer_search = outer;
+        }
+    }
+
+    /// A merge view was left, `outer` is what its frame kept: the search
+    /// of the list outside is back as it was — inputs, matches, `n`/`N`
+    /// position, filter. What was typed and found inside the view goes
+    /// with the view. Call before the rows are rebuilt.
+    pub(crate) fn search_leaves_view(&mut self, outer: SearchResult) {
+        // The A/M/D/R letters are those of the file patterns of a result.
+        if self.search.active_file_patterns != outer.active_file_patterns {
+            self.file_status_cache.clear();
+        }
+        self.search.put_result(outer);
+    }
+
+    /// The `z` filter is on and has matches to show: rows that are no
+    /// match are hidden. The one question every reader of the filter asks.
+    pub(crate) fn filter_applies(&self) -> bool {
+        self.search.filter_active && !self.search.matches.is_empty()
     }
 
     /// Clear the whole search from the list (key: Z): matches, filter, done.
@@ -1861,8 +1931,8 @@ impl App {
         self.schedule_selected_stats_load();
     }
 
-    /// n / N: select the next (previous) match. A match hidden by a collapse
-    /// or a merge view keeps the selection where it is.
+    /// n / N: select the next (previous) match of this view. A match hidden
+    /// by a collapse keeps the selection where it is.
     pub(crate) fn move_search_match(&mut self, forward: bool) {
         let Some(commit_idx) = self.search.next_match(forward) else {
             self.status_message = Some("Search: no matches.".into());

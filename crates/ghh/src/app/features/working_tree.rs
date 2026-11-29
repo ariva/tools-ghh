@@ -127,7 +127,7 @@ impl App {
     fn working_tree_row_wanted(&self) -> bool {
         !self.working_tree.files.is_empty()
             && self.drill_stack.is_empty()
-            && !(self.search.filter_active && !self.search.matches.is_empty())
+            && !self.filter_applies()
     }
 
     /// Put the row on top of a freshly built `visible` when it belongs

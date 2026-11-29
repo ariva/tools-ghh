@@ -499,7 +499,7 @@ impl App {
         self.reset_graph_cache();
         let masked = !self.drill_stack.is_empty()
             || !self.collapsed_merges.is_empty()
-            || (self.search.filter_active && !self.search.matches.is_empty());
+            || self.filter_applies();
         if masked {
             // Drill/collapse/filter views scope `visible` to a subset; blindly
             // appending the new commits here dumped the rest of the history
@@ -1486,6 +1486,185 @@ mod tests {
         app.select_commit_idx(0);
     }
 
+    /// What is typed in the search popup belongs to the view as well. A
+    /// view starts with the inputs of the list it was entered from; what
+    /// is typed there afterwards is its own, and each way back shows
+    /// the inputs, the matches and the filter of the view arrived in.
+    #[test]
+    fn every_merge_view_has_its_own_search_inputs() {
+        use crate::app::features::search::{FileAction, SearchField};
+        let mut commits = nested_merge_chain();
+        let authors = ["Head", "Linus", "Linus", "Alexey", "Base", "Zhu"];
+        for (c, author) in commits.iter_mut().zip(authors) {
+            c.author_name = author.into();
+        }
+        let mut app = test_app_with(commits, "search-inputs-per-view");
+        let search = |app: &mut App, author: &str| {
+            app.open_search();
+            app.search.values[SearchField::Author.index()] = author.into();
+            app.execute_search();
+        };
+        let author = |app: &App| app.search.values[SearchField::Author.index()].clone();
+
+        // View 1, the whole list: Linus.
+        search(&mut app, "Linus");
+        app.toggle_search_filter();
+        app.search.file_action = FileAction::Added;
+        assert_eq!(app.search.matches, [1, 2]);
+        // View 2, the merge of commit 1: starts with Linus, then Alexey.
+        app.select_commit_idx(1);
+        app.drill_into_selected();
+        assert_eq!((author(&app), app.search.matches.clone()), ("Linus".into(), vec![1, 2]));
+        assert_eq!(app.search.file_action, FileAction::Added, "the options too");
+        search(&mut app, "Alexey");
+        app.search.file_action = FileAction::All;
+        assert_eq!(app.search.matches, [3]);
+        // View 3, the merge of commit 2: starts with Alexey, then Zhu.
+        app.select_commit_idx(2);
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 2, "{:?}", app.status_message);
+        assert_eq!(author(&app), "Alexey");
+        assert!(app.search.matches.is_empty(), "Alexey has no commit in this view");
+        search(&mut app, "Zhu");
+        assert_eq!((author(&app), app.search.matches.clone()), ("Zhu".into(), vec![5]));
+        // The popup opened again in view 3 shows Zhu.
+        app.open_search();
+        assert_eq!(author(&app), "Zhu");
+        app.cancel_search();
+
+        // Back to view 2: Alexey. Back to view 1: Linus, filtered as it was.
+        app.drill_back();
+        assert_eq!((author(&app), app.search.matches.clone()), ("Alexey".into(), vec![3]));
+        assert_eq!(app.search.file_action, FileAction::All);
+        app.drill_back();
+        assert_eq!((author(&app), app.search.matches.clone()), ("Linus".into(), vec![1, 2]));
+        assert_eq!(app.search.file_action, FileAction::Added);
+        assert!(app.filter_applies());
+
+        // Typed inside and not searched: gone with the view as well.
+        app.select_commit_idx(1);
+        app.drill_into_selected();
+        app.search.values[SearchField::Author.index()] = "typed only".into();
+        app.drill_back();
+        assert_eq!(author(&app), "Linus");
+    }
+
+    /// Every merge view has its own search result. A search for an
+    /// author, `z`, then `Enter` on one of the merges found: the view
+    /// shows all the commits of that merge, with those of the search that
+    /// are in it as its matches and no filter. Whatever is done to the
+    /// search inside, the result of the list outside is back when the
+    /// view is left: matches, `n`/`N` position, filter, the same row.
+    #[test]
+    fn every_merge_view_has_its_own_search_result() {
+        use crate::app::features::search::SearchField;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut commits = nested_merge_chain();
+        for c in commits.iter_mut() {
+            c.author_name = if c.is_merge { "Boss".into() } else { "Dev".into() };
+        }
+        let mut app = test_app_with(commits, "search-per-view");
+        let search = |app: &mut App, author: &str| {
+            app.open_search();
+            app.search.values[SearchField::Author.index()] = author.into();
+            app.execute_search();
+        };
+        let commit_rows = |app: &App| -> Vec<usize> {
+            let mut rows: Vec<usize> = (app.visible.iter())
+                .filter_map(|row| match row {
+                    VisibleRow::Commit { idx, .. } => Some(*idx),
+                    _ => None,
+                })
+                .collect();
+            rows.sort_unstable();
+            rows
+        };
+        let key = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        // The result of the list outside, as it must come back.
+        let outside = |app: &App| {
+            assert!(app.drill_stack.is_empty());
+            assert_eq!((app.search.matches.clone(), app.search.match_pos), (vec![1, 2], 1));
+            assert!(app.filter_applies());
+            assert_eq!(commit_rows(app), [1, 2], "the filtered list");
+        };
+
+        search(&mut app, "Boss");
+        assert_eq!(app.search.matches, [1, 2], "the two merges");
+        app.toggle_search_filter();
+        app.move_search_match(true); // on the second match
+        app.select_commit_idx(1);
+        let row = app.list_state.selected();
+        outside(&app);
+
+        // Into the first merge found: all of it, not only Boss's commits.
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.drill_stack.len(), 1, "{:?}", app.status_message);
+        assert_eq!(commit_rows(&app), [2, 3, 5]);
+        assert!(!app.search.filter_active && app.list_title_suffix().is_empty());
+        // The matches of the view: the merge on top and the merge inside.
+        assert_eq!((app.search.matches.clone(), app.search.match_pos), (vec![1, 2], 0));
+        assert!(app.search.executed_terms.is_some(), "what was searched for is still marked");
+        key(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.selected_commit_index(), Some(2), "n stays in the view");
+        // `z` here filters the view, not the list outside.
+        key(&mut app, KeyCode::Char('z'));
+        assert_eq!(commit_rows(&app), [2]);
+        key(&mut app, KeyCode::Char('z'));
+        assert_eq!(commit_rows(&app), [2, 3, 5]);
+        key(&mut app, KeyCode::Backspace);
+        outside(&app);
+        assert_eq!(app.list_state.selected(), row, "on the merge that was entered");
+
+        // Another search inside, and its result cleared: the same outside.
+        key(&mut app, KeyCode::Enter);
+        search(&mut app, "Dev");
+        assert_eq!(app.search.matches, [3, 5]);
+        assert!(app.status_message.as_deref().unwrap().contains("this merge view only"));
+        key(&mut app, KeyCode::Backspace);
+        outside(&app);
+        key(&mut app, KeyCode::Enter);
+        app.clear_search_results();
+        assert!(app.search.matches.is_empty());
+        key(&mut app, KeyCode::Backspace);
+        outside(&app);
+
+        // No match of the list outside is in the view: no result there.
+        app.search.match_pos = 0;
+        app.search.matches = vec![0, 4];
+        app.rebuild_visible();
+        app.select_commit_idx(0);
+        app.search.filter_active = false;
+        app.rebuild_visible();
+        app.select_commit_idx(2);
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 1, "{:?}", app.status_message);
+        assert!(app.search.matches.is_empty() && app.search.executed_terms.is_none());
+        app.drill_back();
+        assert_eq!(app.search.matches, [0, 4]);
+        search(&mut app, "Boss");
+        app.toggle_search_filter();
+        app.move_search_match(true);
+
+        // Two levels: each keeps the result of the one outside it.
+        app.select_commit_idx(1);
+        app.drill_into_selected();
+        app.toggle_search_filter();
+        assert_eq!(commit_rows(&app), [2], "the view filtered to its matches");
+        app.select_commit_idx(2);
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 2, "{:?}", app.status_message);
+        assert_eq!(commit_rows(&app), [5], "what the inner merge brought in");
+        assert_eq!(app.search.matches, [2], "the inner merge itself, on top");
+        app.drill_back();
+        assert_eq!((commit_rows(&app), app.search.filter_active), (vec![2], true));
+        // Out of both at once (what `m` and `M` do for a commit that is
+        // in neither): the result of the outermost list.
+        app.select_commit_idx(2);
+        app.drill_into_selected();
+        assert_eq!(app.reveal_and_select_commit(1), Ok(Some("left drill view")));
+        outside(&app);
+    }
+
     /// In a merge view a search looks at the commits of that view only:
     /// what matches outside it is not a match, n / N stay inside, and the
     /// suggestions come from the view. Outside one it is the whole list.
@@ -1507,7 +1686,7 @@ mod tests {
         // The whole list: every commit says "fix".
         search(&mut app, "fix");
         assert_eq!(app.search.matches.len(), 6);
-        assert!(!app.search.matches_scoped && app.search.scope.is_none());
+        assert!(app.search.scope.is_none());
         app.clear_search_results();
 
         // Inside the merge of commit 5.
@@ -1519,7 +1698,6 @@ mod tests {
         assert_eq!(app.commit_position(&merge), scope.iter().copied().find(|i| app.commits[*i].is_merge && app.commits[*i].hash == merge));
         search(&mut app, "fix");
         assert_eq!(app.search.matches, scope, "the view, and nothing else");
-        assert!(app.search.matches_scoped);
         assert!(
             app.status_message.as_deref().unwrap().contains("this merge view only"),
             "{:?}",
@@ -1546,23 +1724,22 @@ mod tests {
         assert!(!names.is_empty() && names.iter().all(|name| expected.contains(name.as_str())), "{names:?}");
         app.cancel_search();
 
-        // Back out with results of the view, filtered to them: the results
-        // and the filter go, the inputs stay, the list is whole again.
+        // Back out with results of the view, filtered to them: they go
+        // with the view. The list outside had no result and has none; the
+        // inputs stay.
         search(&mut app, "fix");
         app.toggle_search_filter();
         assert!(app.search.filter_active);
         app.drill_back();
         assert!(app.search.matches.is_empty() && !app.search.filter_active);
-        assert!(!app.search.matches_scoped && app.search.executed_terms.is_none());
+        assert!(app.search.executed_terms.is_none());
         assert_eq!(app.search.values[SearchField::Quick.index()], "fix", "input kept");
-        assert!(app.status_message.as_deref().unwrap().contains("of that merge view cleared"));
         assert_eq!(app.visible.len(), 6, "nothing filtered away");
         // The kept input, run where the user now is: the whole list.
         app.open_search();
         assert_eq!(app.search.values[SearchField::Quick.index()], "fix");
         app.execute_search();
         assert_eq!(app.search.matches.len(), 6);
-        assert!(!app.search.matches_scoped);
 
         // Results of a whole-list search survive a look into a merge.
         app.select_commit_idx(5);
@@ -1570,19 +1747,19 @@ mod tests {
         assert_eq!(app.drill_stack.len(), 1);
         app.drill_back();
         assert_eq!(app.search.matches.len(), 6, "not the view's results: kept");
-        assert_eq!(app.status_message.as_deref().map(|s| s.contains("cleared")), Some(false));
 
-        // Any other way out of the view drops the view's results too.
+        // Any other way out of the view drops the view's results too, and
+        // brings back those of the list outside.
         app.select_commit_idx(5);
         app.drill_into_merge_of_selected();
-        search(&mut app, "fix");
-        assert!(app.search.matches_scoped);
+        search(&mut app, "number-5");
+        assert_eq!(app.search.matches, [5]);
         let outside = (0..6).find(|i| !scope.contains(i)).unwrap();
         // (What `m` and `M` use to show a commit that is not in the view.)
         assert_eq!(app.reveal_and_select_commit(outside), Ok(Some("left drill view")));
         assert!(app.drill_stack.is_empty(), "the jump left the view");
-        assert!(app.search.matches.is_empty());
-        assert_eq!(app.search.values[SearchField::Quick.index()], "fix");
+        assert_eq!(app.search.matches.len(), 6);
+        assert_eq!(app.search.values[SearchField::Quick.index()], "fix", "the input of that list");
     }
 
     /// M pressed again inside the view it opened: same merge, so no second

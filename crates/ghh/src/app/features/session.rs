@@ -65,6 +65,29 @@ pub struct SearchMemo {
     pub match_pos: usize,
 }
 
+impl SearchMemo {
+    /// The search of one view as the session keeps it. `result`: its
+    /// matches, whether the filter was on, and the `n`/`N` position.
+    fn of(
+        values: &[String; 9],
+        file_action: FileAction,
+        full_history: bool,
+        result: (&[usize], bool, usize),
+    ) -> Self {
+        let (matches, filter, match_pos) = result;
+        Self {
+            values: values.to_vec(),
+            file_action: (FileAction::ALL.iter())
+                .position(|action| *action == file_action)
+                .unwrap_or(0),
+            full_history,
+            executed: !matches.is_empty(),
+            filter,
+            match_pos,
+        }
+    }
+}
+
 /// Everything that is put back on the next start. Every field has a
 /// default (`serde(default)`): a file written by an older ghh that lacks
 /// one still reads.
@@ -90,6 +113,12 @@ pub struct Session {
     pub collapsed_merges: Vec<String>,
     /// Merge views the user was inside, outermost first.
     pub merge_views: Vec<String>,
+    /// The search of the list each of those views was entered from, in
+    /// the same order: every view has its own. Shorter than
+    /// `merge_views` in a file of an older ghh; a view without one starts
+    /// with the search of the list outside it.
+    pub outer_searches: Vec<SearchMemo>,
+    /// The search of the view the user was in.
     pub search: SearchMemo,
     pub refs: RefsMemo,
     /// Selected stash (its commit) and undo entry (its id).
@@ -302,17 +331,23 @@ impl App {
             merge_views: (self.drill_stack.iter())
                 .map(|frame| frame.merge_hash.clone())
                 .collect(),
-            search: SearchMemo {
-                values: self.search.values.to_vec(),
-                file_action: FileAction::ALL
-                    .iter()
-                    .position(|action| *action == self.search.file_action)
-                    .unwrap_or(0),
-                full_history: self.search.file_full_history,
-                executed: !self.search.matches.is_empty(),
-                filter: self.search.filter_active,
-                match_pos: self.search.match_pos,
-            },
+            outer_searches: (self.drill_stack.iter())
+                .map(|frame| {
+                    let outer = &frame.outer_search;
+                    SearchMemo::of(
+                        &outer.values,
+                        outer.file_action,
+                        outer.file_full_history,
+                        (&outer.matches, outer.filter_active, outer.match_pos),
+                    )
+                })
+                .collect(),
+            search: SearchMemo::of(
+                &self.search.values,
+                self.search.file_action,
+                self.search.file_full_history,
+                (&self.search.matches, self.search.filter_active, self.search.match_pos),
+            ),
             refs: self.refs_memo.clone(),
             stash: (self.stash.as_ref())
                 .and_then(|stash| stash.selected())
@@ -521,13 +556,7 @@ impl App {
     /// every view but staging with its selected stash or undo entry. The
     /// session then waits in `session_pending` for the second step.
     pub(crate) fn restore_session_early(&mut self, session: Session) {
-        for (value, saved) in self.search.values.iter_mut().zip(&session.search.values) {
-            value.clone_from(saved);
-        }
-        if let Some(action) = FileAction::ALL.get(session.search.file_action) {
-            self.search.file_action = *action;
-        }
-        self.search.file_full_history = session.search.full_history;
+        self.apply_search_inputs(&session.search);
         self.refs_memo = session.refs.clone();
         self.commit_draft_memo = session.commit_draft.clone();
         // Staging needs the loaded history; the other views open now.
@@ -584,8 +613,7 @@ impl App {
             // Everything below moves the cursor or changes the rows under
             // it. The user is somewhere else in the list by now: it stays
             // theirs. What the first step put back is not touched.
-            let mut said =
-                String::from("Session restored, but not the place in the list: you had moved.");
+            let mut said = String::from("Session restore cancelled: you moved in the list.");
             if let Some(loaded) = loaded {
                 said.push(' ');
                 said.push_str(&loaded);
@@ -606,14 +634,37 @@ impl App {
             self.collapsed_merges.extend(known);
             self.rebuild_visible();
         }
-        // Merge views, outermost first. One that cannot be entered ends it:
-        // the ones inside it are not reachable either.
-        for merge in &session.merge_views {
+        // Merge views, outermost first, each entered from a list with its
+        // own search (`restore_view_search`). One that cannot be entered
+        // ends it: the ones inside it are not reachable either.
+        let mut search_waits = false;
+        for (level, merge) in session.merge_views.iter().enumerate() {
             let depth = self.drill_stack.len();
+            if let Some(outer) = session.outer_searches.get(level) {
+                search_waits |= self.restore_view_search(outer);
+            }
             if let Some(idx) = self.commit_position(merge) {
                 self.select_commit_idx(idx);
+                // The merge is no match of the filter of this list (the
+                // view was entered with `\` from a commit inside it): in
+                // with the filter off, and the frame gets it back.
+                let hidden =
+                    self.search.filter_active && self.selected_commit_index() != Some(idx);
+                if hidden {
+                    self.toggle_search_filter();
+                    self.select_commit_idx(idx);
+                }
                 if self.selected_commit_index() == Some(idx) {
                     self.drill_into_selected();
+                }
+                match (hidden, self.drill_stack.len() > depth) {
+                    (true, true) => {
+                        if let Some(frame) = self.drill_stack.last_mut() {
+                            frame.outer_search.filter_active = true;
+                        }
+                    }
+                    (true, false) => self.toggle_search_filter(),
+                    (false, _) => {}
                 }
             }
             if self.drill_stack.len() == depth {
@@ -621,32 +672,8 @@ impl App {
                 break;
             }
         }
-
-        // The last search: run again where it costs nothing. One with a
-        // file pattern over the whole repository asks git for every
-        // branch (seconds on a large repository): its inputs are back,
-        // running it is the user's call.
-        let mut search_waits = false;
-        if session.search.executed {
-            let file = &session.search.values.get(SearchField::File.index());
-            let slow = file.is_some_and(|value| !value.trim().is_empty())
-                && self.drill_stack.is_empty();
-            if slow {
-                search_waits = true;
-            } else {
-                self.open_search();
-                self.execute_search();
-                if matches!(self.mode(), Mode::Search) {
-                    self.cancel_search(); // no match any more
-                } else {
-                    if session.search.filter && !self.search.filter_active {
-                        self.toggle_search_filter();
-                    }
-                    let last = self.search.matches.len().saturating_sub(1);
-                    self.search.match_pos = session.search.match_pos.min(last);
-                }
-            }
-        }
+        // The search of the view the user was in.
+        search_waits |= self.restore_view_search(&session.search);
 
         if let Some(hash) = &session.selected_commit {
             match self.commit_position(hash) {
@@ -743,6 +770,51 @@ impl App {
         self.session_cursor_home = Some(hash);
         self.schedule_selected_stats_load();
         self.preload_details();
+    }
+
+    /// The inputs of a search as a session kept them.
+    fn apply_search_inputs(&mut self, memo: &SearchMemo) {
+        for (value, saved) in self.search.values.iter_mut().zip(&memo.values) {
+            value.clone_from(saved);
+        }
+        if let Some(action) = FileAction::ALL.get(memo.file_action) {
+            self.search.file_action = *action;
+        }
+        self.search.file_full_history = memo.full_history;
+    }
+
+    /// Put the search of the view shown now back: its inputs, and, when
+    /// it had matches, the search run again with its filter and `n`/`N`
+    /// position. What the view took over from the list outside on
+    /// entering is not its search and goes first. Returns true when the
+    /// search was not run: one with a file pattern over the whole
+    /// repository asks git for every branch (seconds on a large
+    /// repository); its inputs are back, running it is the user's call.
+    fn restore_view_search(&mut self, memo: &SearchMemo) -> bool {
+        self.apply_search_inputs(memo);
+        self.search.clear_matches();
+        if std::mem::take(&mut self.search.filter_active) {
+            self.rebuild_visible();
+        }
+        if !memo.executed {
+            return false;
+        }
+        let file = memo.values.get(SearchField::File.index());
+        if file.is_some_and(|value| !value.trim().is_empty()) && self.drill_stack.is_empty() {
+            return true;
+        }
+        self.open_search();
+        self.execute_search();
+        if matches!(self.mode(), Mode::Search) {
+            self.cancel_search(); // no match any more
+            return false;
+        }
+        if memo.filter && !self.search.filter_active {
+            self.toggle_search_filter();
+        }
+        let last = self.search.matches.len().saturating_sub(1);
+        self.search.match_pos = memo.match_pos.min(last);
+        false
     }
 
     /// The row a session restored, for its tests.
@@ -884,7 +956,7 @@ mod tests {
             assert_eq!(
                 next.status_message.as_deref(),
                 Some(
-                    "Session restored, but not the place in the list: you had moved. \
+                    "Session restore cancelled: you moved in the list. \
                      Full history loaded in 0.10s: 3 commits."
                 )
             );
@@ -936,7 +1008,7 @@ mod tests {
         next.history_loading = false;
         next.maybe_restore_session_late();
         assert_eq!(next.selected_hash(), place);
-        assert!(next.status_message.as_deref().unwrap().contains("you had moved"));
+        assert!(next.status_message.as_deref().unwrap().contains("restore cancelled"));
 
         // Not in the list yet: nothing is selected for it, and nothing
         // counts as moved.
@@ -959,6 +1031,87 @@ mod tests {
         let next = loading(&dir);
         assert_eq!(next.session_cursor_home, None);
         assert!(next.drill_stack.is_empty() && !next.session_cursor_moved);
+    }
+
+    /// Every view has its own search, and the session keeps them all:
+    /// quit three views deep, each with another search, and every way
+    /// back after the next start shows the search of the view arrived in.
+    #[test]
+    fn the_search_of_every_view_comes_back() {
+        use crate::git::refs::testing::commit;
+        // main: root - main two - merge topic; topic: one, two, merge sub;
+        // sub: sub one.
+        let dir = repo("session-searches");
+        run(&dir, &["checkout", "-q", "topic"]);
+        run(&dir, &["checkout", "-q", "-b", "sub"]);
+        commit(&dir, "s.txt", "sub one");
+        run(&dir, &["checkout", "-q", "topic"]);
+        run(&dir, &["merge", "-q", "--no-ff", "sub", "-m", "merge sub"]);
+        run(&dir, &["checkout", "-q", "main"]);
+        run(&dir, &["merge", "-q", "--no-ff", "topic", "-m", "merge topic"]);
+        let mut app = started(&dir);
+        let search = |app: &mut App, text: &str| {
+            app.open_search();
+            app.search.values[SearchField::Message.index()] = text.into();
+            app.execute_search();
+            assert!(!app.search.matches.is_empty(), "{text}: {:?}", app.search.notice);
+        };
+        // (what is typed, the matches, the filter) of the view shown.
+        let shown = |app: &App| {
+            (
+                app.search.values[SearchField::Message.index()].clone(),
+                app.search.matches.clone(),
+                app.search.filter_active,
+            )
+        };
+
+        search(&mut app, "topic");
+        let view_1 = shown(&app);
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        search(&mut app, "sub");
+        app.toggle_search_filter();
+        app.move_search_match(true);
+        let (view_2, pos_2) = (shown(&app), app.search.match_pos);
+        select(&mut app, "merge sub");
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 2, "{:?}", app.status_message);
+        search(&mut app, "one");
+        let view_3 = shown(&app);
+        assert!(view_1 != view_2 && view_2 != view_3 && view_2.2);
+
+        let saved = app.capture_session();
+        assert_eq!(saved.outer_searches.len(), 2);
+        assert_eq!(saved.outer_searches[0].values[SearchField::Message.index()], "topic");
+        assert_eq!(saved.outer_searches[1].values[SearchField::Message.index()], "sub");
+        assert!(saved.outer_searches[1].filter && saved.outer_searches[1].executed);
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert_eq!(next.status_message.as_deref(), Some("Session restored."));
+        assert_eq!(next.drill_stack.len(), 2);
+        assert_eq!(shown(&next), view_3);
+        next.drill_back();
+        assert_eq!((shown(&next), next.search.match_pos), (view_2, pos_2));
+        assert!(next.filter_applies());
+        next.drill_back();
+        assert_eq!(shown(&next), view_1);
+
+        // A session of a ghh that kept one search only: every view starts
+        // with it, as before.
+        let mut old = Session::load(&dir).unwrap();
+        old.outer_searches.clear();
+        old.save(&dir);
+        let mut next = started(&dir);
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert_eq!(next.drill_stack.len(), 2);
+        assert_eq!(shown(&next), view_3);
+        next.drill_back();
+        assert_eq!(shown(&next).0, "one");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// Everything the session holds comes back on the next start.

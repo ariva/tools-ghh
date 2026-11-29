@@ -273,9 +273,12 @@ impl App {
 
     /// Throw the list away and load it again in the background, the way it
     /// loads at startup; the selected commit is selected again when a batch
-    /// brings it back.
+    /// brings it back, and the views and searches when the load is in.
     pub(crate) fn reload_history(&mut self, status: String) {
         let selected_hash = self.selected_commit().map(|commit| commit.hash.clone());
+        // Merge views, collapsed merges and searches come back when the
+        // load is in (`maybe_restore_session_late`).
+        self.keep_views_over_reload();
         self.keep_commit_details();
         // Drop the whole list: the new one may share no prefix with the old
         // one, so `apply_progressive_commits` must start from empty.

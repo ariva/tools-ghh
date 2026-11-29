@@ -231,7 +231,11 @@ impl App {
     /// Load the list again after the rebase changed (or restored) history.
     fn reload_after_rebase(&mut self) {
         match git::load_commits(&self.repo_path, self.commit_sort) {
-            Ok(commits) => self.replace_commits(commits),
+            Ok(commits) => {
+                // Nothing to say: a move leaves every merge as it is, so
+                // no view or collapsed merge is lost by it.
+                self.replace_commits(commits);
+            }
             Err(e) => self.status_message = Some(format!("Reload failed: {e}")),
         }
     }

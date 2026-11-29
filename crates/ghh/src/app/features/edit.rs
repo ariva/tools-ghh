@@ -271,12 +271,16 @@ impl App {
                 Ok(commits) => {
                     let edited = &commit_hash[..7.min(commit_hash.len())];
                     self.record_rewrite(before, format!("Edited commit {edited}"));
-                    self.replace_commits(commits);
                     // An edit keeps the order of the list: same commit
-                    // index. Not the same row: the reload expands collapsed
-                    // merges and leaves a drill view.
+                    // index, for the edited commit and for the merge of
+                    // a view it is in.
+                    let same_order = commits.len() == self.commits.len();
+                    let lost = self
+                        .replace_commits_moved(commits, same_order.then_some(&|idx: usize| idx));
+                    // Not the same row: a collapsed merge or a merge
+                    // view that is gone shifts the rows.
                     self.select_commit_idx(commit_idx.min(self.commits.len().saturating_sub(1)));
-                    self.status_message = Some("Commit modified successfully.".into());
+                    self.status_message = Some(format!("Commit modified successfully.{lost}"));
                     self.event_bus.emit(AppEvent::Action {
                         kind: ActionKind::CommitModified,
                         screen: self.current_screen(),
@@ -511,8 +515,8 @@ mod tests {
         git(dir, &["commit", "-qm", message]);
     }
 
-    /// The edited commit stays selected when the reload expands a merge
-    /// that was collapsed above it: its row moves, the commit does not.
+    /// The edited commit stays selected, and a merge collapsed above it
+    /// stays collapsed though the edit gave it another hash.
     #[test]
     fn selection_stays_on_the_edited_commit() {
         let dir = std::env::temp_dir().join(format!("ghh-edit-select-{}", std::process::id()));
@@ -555,11 +559,11 @@ mod tests {
             "{:?}",
             app.status_message
         );
-        assert_ne!(
-            app.list_state.selected(),
-            Some(row_while_collapsed),
-            "the reload expanded the merge: a kept row number is another commit"
-        );
+        // The edit rewrote the merge too: it is still collapsed, found
+        // again by its place in the list.
+        assert_eq!(app.collapsed_merges.len(), 1);
+        assert!(app.collapsed_merges.contains(&app.commits[0].hash));
+        assert_eq!(app.list_state.selected(), Some(row_while_collapsed));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

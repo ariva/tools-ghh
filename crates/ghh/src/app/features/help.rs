@@ -180,6 +180,7 @@ impl App {
                         "           the rows around the cursor (setting preload_diffs)",
                         "r, F5      reload the list (after a commit, pull or branch",
                         "           switch outside ghh; row 0 and labels follow alone)",
+                        "           merge views, collapsed merges and searches come back",
                         "h / ?      open help",
                         "Ctrl+L     repaint screen (fix rendering artifacts)",
                         "mouse      drag pane borders to resize (saved on quit); a double",

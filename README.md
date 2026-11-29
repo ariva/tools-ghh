@@ -355,8 +355,13 @@ for it.
 
 - `r` (or `F5`) loads the list again, in the background like at startup; the
   selected commit is selected again when it is still there. It works at any
-  time, not only when the notice is shown. Drill views, collapsed merges and
-  search matches are reset by a reload.
+  time, not only when the notice is shown. The merge view you are inside,
+  collapsed merges and the search of every view come back when the load is
+  in, as far as their commits are still there; a merge view whose merge is
+  gone is left, and the status line says so (`No longer there: the merge
+  view.`). The same after another order (`o`), a pull or a branch switch,
+  and after an edit, a squash, a move or a commit made in ghh. Moved in the
+  list while it loaded: your place is kept instead.
 - The list is not replaced under you: with a rebase running in another
   terminal HEAD moves many times, and you decide when to look.
 - Staging follows the same way: its file list and the diff of the selected
@@ -742,6 +747,13 @@ same row — whatever was typed, searched, filtered or cleared (`Z`)
 inside. Search Linus in the list, enter a merge and search Alexey, enter
 a merge inside it and search Zhu: each `Backspace` shows the search of
 the view you arrive in, Alexey, then Linus.
+
+A reload (`r`, `o`, a pull) and a rewrite (edit, squash, move, commit)
+keep all of it: the views, and the search of each, run again on the new
+list. An edit or a squash inside a merge view gives that merge another
+hash; the view is still the one of that merge. One search is not run
+again: a File search over the whole repository (seconds on a large one).
+Its inputs are back, `/` `Enter` runs it.
 
 ## Search: clearing an input field
 

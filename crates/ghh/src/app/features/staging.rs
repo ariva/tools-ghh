@@ -646,13 +646,14 @@ impl App {
             .and_then(|branch| git::upstream_of(&repo, branch))
             .filter(|name| git::is_ancestor(&repo, &before, &format!("refs/remotes/{name}")))
             .map_or(String::new(), |name| format!(" {name} still has the old one: w pushes."));
-        if let Ok(commits) = git::load_commits(&repo, self.commit_sort) {
-            self.replace_commits(commits);
-        }
+        let lost = match git::load_commits(&repo, self.commit_sort) {
+            Ok(commits) => self.replace_commits(commits),
+            Err(_) => String::new(),
+        };
         self.staging = None;
         self.nav.reset(Mode::Normal);
         self.status_message = Some(format!(
-            "Staged changes put into the last commit: {} is {} now.{differs}{}",
+            "Staged changes put into the last commit: {} is {} now.{differs}{}{lost}",
             short(&before),
             short(&after),
             if branch.is_some() { " U: undo" } else { "" }
@@ -680,12 +681,13 @@ impl App {
         match git::commit_staged(&self.repo_path, &msg) {
             Ok(()) => {
                 self.remember_message(&msg);
-                if let Ok(commits) = git::load_commits(&self.repo_path, self.commit_sort) {
-                    self.replace_commits(commits);
-                }
+                let lost = match git::load_commits(&self.repo_path, self.commit_sort) {
+                    Ok(commits) => self.replace_commits(commits),
+                    Err(_) => String::new(),
+                };
                 self.staging = None;
                 self.nav.reset(Mode::Normal);
-                self.status_message = Some("Committed successfully.".into());
+                self.status_message = Some(format!("Committed successfully.{lost}"));
                 self.event_bus.emit(AppEvent::Action {
                     kind: ActionKind::CommitCreated,
                     screen: self.current_screen(),

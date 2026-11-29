@@ -129,6 +129,19 @@ pub struct Session {
 }
 
 impl Session {
+    /// Something of the commit list is kept that a fresh list lacks: a
+    /// merge view, a collapsed merge or a search with matches.
+    pub(crate) fn has_views(&self) -> bool {
+        !self.merge_views.is_empty() || !self.collapsed_merges.is_empty() || self.search.executed
+    }
+
+    /// Every commit hash that names a place in the commit list.
+    pub(crate) fn list_hashes_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        (self.collapsed_merges.iter_mut())
+            .chain(self.merge_views.iter_mut())
+            .chain(self.selected_commit.iter_mut())
+    }
+
     /// A file of ghh inside the git directory: `.git/ghh/<name>`. `None`
     /// outside a repository.
     fn named(repo: &Path, name: &str) -> Option<PathBuf> {
@@ -606,24 +619,77 @@ impl App {
         let started = std::time::Instant::now();
         // The load that ended this turn said how long it took; the steps
         // below replace the status, so it is kept and said again after them.
-        let loaded = (self.status_message.take())
-            .filter(|said| said.starts_with(crate::app::features::history_load::LOADED_PREFIX));
+        // After a reload (`reload_history`) the status is the result of
+        // what caused it (a pull, a switch): kept whatever it says.
+        let from_reload = std::mem::take(&mut self.session_from_reload);
+        let mut loaded = (self.status_message.take()).filter(|said| {
+            from_reload || said.starts_with(crate::app::features::history_load::LOADED_PREFIX)
+        });
         self.session_cursor_home = None;
         if std::mem::take(&mut self.session_cursor_moved) {
             // Everything below moves the cursor or changes the rows under
             // it. The user is somewhere else in the list by now: it stays
             // theirs. What the first step put back is not touched.
-            let mut said = String::from("Session restore cancelled: you moved in the list.");
-            if let Some(loaded) = loaded {
-                said.push(' ');
-                said.push_str(&loaded);
+            let mut said: Vec<String> = Vec::new();
+            match from_reload {
+                true => {
+                    said.extend(loaded);
+                    if session.has_views() {
+                        said.push("Views and searches not put back: you moved in the list.".into());
+                    }
+                }
+                false => {
+                    said.push("Session restore cancelled: you moved in the list.".into());
+                    said.extend(loaded);
+                }
             }
-            self.status_message = Some(said);
+            if !said.is_empty() {
+                self.status_message = Some(said.join(" "));
+            }
             tracing::info!("session: the list is left where the user moved to");
             return;
         }
+        let lost = self.restore_views(&session);
+        // Staging was left for now: it needs the loaded history.
+        if !from_reload && session.view == 5 && matches!(self.mode(), Mode::Normal) {
+            self.switch_view_to(5);
+        }
+        self.schedule_selected_stats_load();
+        // The cursor may be far from the top now: the rows around it.
+        self.preload_details();
+        // A start says the load time last: on a narrow terminal it is
+        // that which is cut off, not what the user has to know about the
+        // session. A reload says its own result first, as without views.
+        let mut said: Vec<String> = Vec::new();
+        match from_reload {
+            true => said.extend(loaded.take()),
+            false => said.push("Session restored.".into()),
+        }
+        said.extend((!lost.is_empty()).then(|| lost.trim_start().to_string()));
+        said.extend(loaded);
+        if !said.is_empty() {
+            self.status_message = Some(said.join(" "));
+        }
+        // A line of the Debug screen (`D`), like "history loaded".
+        let took = started.elapsed();
+        tracing::info!("views restored in {:.2}s", took.as_secs_f64());
+        self.push_perf_metric("startup.session.restore_late", took);
+    }
+
+    /// Put the commit list back as `session` has it, in the list loaded
+    /// now: collapsed merges, the merge views with the search of each,
+    /// the selected commit and the scroll. Used by a start, a reload and
+    /// a rewrite. Returns what the user has to know, to end a status
+    /// line with: empty, or sentences with a space before them.
+    pub(crate) fn restore_views(&mut self, session: &Session) -> String {
         // What the session names and the repository no longer has.
         let mut missing: Vec<&str> = Vec::new();
+        // Views and collapses of the list that was there before go first.
+        if !self.drill_stack.is_empty() || !self.collapsed_merges.is_empty() {
+            self.drill_stack.clear();
+            self.collapsed_merges.clear();
+            self.rebuild_visible();
+        }
 
         // Collapsed merges: those still in the list.
         let known: Vec<String> = (session.collapsed_merges.iter())
@@ -689,31 +755,31 @@ impl App {
                 None => missing.push("the selected commit"),
             }
         }
-        // Staging was left for now: it needs the loaded history.
-        if session.view == 5 && matches!(self.mode(), Mode::Normal) {
-            self.switch_view_to(5);
-        }
-        self.schedule_selected_stats_load();
-        // The cursor may be far from the top now: the rows around it.
-        self.preload_details();
-        let mut said = String::from("Session restored.");
+        let mut said = String::new();
         if search_waits {
             said.push_str(" Last search is in the search fields: / Enter runs it.");
         }
         if !missing.is_empty() {
             said.push_str(&format!(" No longer there: {}.", missing.join(", ")));
         }
-        // Last: on a narrow terminal it is the load time that is cut off,
-        // not what the user has to know about the session.
-        if let Some(loaded) = loaded {
-            said.push(' ');
-            said.push_str(&loaded);
+        said
+    }
+
+    /// The list is about to be loaded again: what it shows now waits as
+    /// a session in memory and is put back when the load is in, by the
+    /// second step of a start. A session of the start that still waits
+    /// stays: the list has nothing of its own yet.
+    pub(crate) fn keep_views_over_reload(&mut self) {
+        if self.session_pending.is_some() {
+            return;
         }
-        self.status_message = Some(said);
-        // A line of the Debug screen (`D`), like "history loaded".
-        let took = started.elapsed();
-        tracing::info!("session restored in {:.2}s", took.as_secs_f64());
-        self.push_perf_metric("startup.session.restore_late", took);
+        let views = self.capture_session();
+        // The reload puts the cursor back on this commit: the user being
+        // there is not the user having moved.
+        self.session_cursor_home = views.selected_commit.clone();
+        self.session_cursor_moved = false;
+        self.session_from_reload = true;
+        self.session_pending = Some(views);
     }
 
     /// While a session waits: has the user taken the commit list over?
@@ -729,7 +795,10 @@ impl App {
         }
         let home = (self.session_cursor_home.as_ref()).or(self.commits.first().map(|c| &c.hash));
         let selected = self.selected_commit().map(|commit| &commit.hash);
-        if self.working_tree_selected()
+        // A reload started on the working tree row finds the cursor there.
+        let was_on_tree = self.session_from_reload
+            && (self.session_pending.as_ref()).is_some_and(|s| s.selected_commit.is_none());
+        if (self.working_tree_selected() && !was_on_tree)
             || (selected.is_some() && selected != home)
             || !self.drill_stack.is_empty()
             || !self.search.matches.is_empty()
@@ -1514,6 +1583,269 @@ mod tests {
         let mut app = started(&dir);
         app.confirm_quit = true;
         assert!(app.process_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    // ── Views over a reload and a rewrite (G-0028) ───────────────────────
+
+    /// main: root - main two - merge topic; topic: one, two, merge sub;
+    /// sub: sub one. An app on it, two views deep, each view and the
+    /// whole list with a search of its own; a merge collapsed outside.
+    fn two_views_deep(name: &str) -> (App, std::path::PathBuf) {
+        use crate::git::refs::testing::commit;
+        let dir = repo(name);
+        run(&dir, &["checkout", "-q", "topic"]);
+        run(&dir, &["checkout", "-q", "-b", "sub"]);
+        commit(&dir, "s.txt", "sub one");
+        run(&dir, &["checkout", "-q", "topic"]);
+        run(&dir, &["merge", "-q", "--no-ff", "sub", "-m", "merge sub"]);
+        run(&dir, &["checkout", "-q", "main"]);
+        run(&dir, &["merge", "-q", "--no-ff", "topic", "-m", "merge topic"]);
+        let mut app = started(&dir);
+        search(&mut app, "topic");
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        search(&mut app, "sub");
+        select(&mut app, "merge sub");
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 2, "{:?}", app.status_message);
+        search(&mut app, "one");
+        (app, dir)
+    }
+
+    /// Search the view shown for a message; it has matches.
+    fn search(app: &mut App, text: &str) {
+        app.open_search();
+        app.search.values[SearchField::Message.index()] = text.into();
+        app.execute_search();
+        assert!(!app.search.matches.is_empty(), "{text}: {:?}", app.search.notice);
+    }
+
+    /// What is typed in the search of the view shown, and the messages
+    /// of its matches. Not their indices: a rewrite shifts those.
+    fn found(app: &App) -> (String, Vec<String>) {
+        (
+            app.search.values[SearchField::Message.index()].clone(),
+            (app.search.matches.iter())
+                .map(|idx| app.commits[*idx].message.clone())
+                .collect(),
+        )
+    }
+
+    /// Turns of the main loop until the reload is in and its views are back.
+    fn wait_for_reload(app: &mut App) {
+        let started = std::time::Instant::now();
+        while app.history_loading || app.session_pending.is_some() {
+            app.maybe_finish_history_load();
+            assert!(started.elapsed().as_secs() < 30, "the reload did not end");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// The views of `two_views_deep`, from the innermost out; `inner`:
+    /// the message of the one match of the innermost search.
+    fn assert_two_views_deep(app: &mut App, inner: &str) {
+        assert_eq!(app.drill_stack.len(), 2, "{:?}", app.status_message);
+        assert_eq!(found(app), ("one".into(), vec![inner.to_string()]));
+        app.drill_back();
+        assert_eq!(found(app).0, "sub");
+        assert!(!app.search.matches.is_empty());
+        app.drill_back();
+        assert_eq!(found(app).0, "topic");
+        assert!(!app.search.matches.is_empty());
+    }
+
+    /// `r` and `o` inside a merge view two deep: the same views, the
+    /// search of each, the selected commit. The status is the one of the
+    /// load: nothing was lost.
+    #[test]
+    fn a_reload_keeps_the_merge_views_and_their_searches() {
+        for other_order in [false, true] {
+            let (mut app, dir) = two_views_deep(&format!("reload-views-{other_order}"));
+            select(&mut app, "sub one");
+            match other_order {
+                true => app.toggle_commit_sort(),
+                false => app.reload_repo(),
+            }
+            assert!(app.history_loading && app.drill_stack.is_empty());
+            wait_for_reload(&mut app);
+            let said = app.status_message.clone().unwrap_or_default();
+            assert!(said.starts_with(crate::app::features::history_load::LOADED_PREFIX), "{said}");
+            assert!(said.ends_with("commits."), "{said}");
+            assert_eq!(app.selected_commit().map(|c| c.message.as_str()), Some("sub one"));
+            assert_two_views_deep(&mut app, "sub one");
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    /// A collapsed merge and the `z` filter of the whole list survive a
+    /// reload too; a list with nothing of that is loaded as before.
+    #[test]
+    fn a_reload_keeps_collapsed_merges_and_the_filter() {
+        let (mut app, dir) = fixture("reload-collapsed");
+        let merge = hash_of(&app, "merge topic");
+        select(&mut app, "merge topic");
+        app.toggle_collapse();
+        assert!(app.collapsed_merges.contains(&merge));
+        app.reload_repo();
+        wait_for_reload(&mut app);
+        assert!(app.collapsed_merges.contains(&merge));
+
+        app.toggle_collapse();
+        search(&mut app, "topic");
+        app.toggle_search_filter();
+        let rows = app.visible.len();
+        app.reload_repo();
+        wait_for_reload(&mut app);
+        assert!(app.filter_applies());
+        assert_eq!(app.visible.len(), rows);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The user moves while the list loads again: their place is kept,
+    /// and the status says why the views are not back.
+    #[test]
+    fn a_user_who_moved_during_a_reload_keeps_their_place() {
+        let (mut app, dir) = two_views_deep("reload-moved");
+        app.reload_repo();
+        // The load by hand: a batch, a key, then the end.
+        app.initial_history_loader_rx = None;
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        app.apply_progressive_commits(commits, "startup.history.chunk.full.ui_apply");
+        app.maybe_restore_session_late();
+        assert!(!app.session_cursor_moved, "back on its commit: not moved");
+        press(&mut app, 'k');
+        let place = app.selected_hash();
+        app.maybe_restore_session_late();
+        app.history_loading = false;
+        app.status_message = Some("Full history loaded in 0.10s: 7 commits.".into());
+        app.maybe_restore_session_late();
+        assert!(app.session_pending.is_none() && !app.session_from_reload);
+        assert!(app.drill_stack.is_empty());
+        assert_eq!(app.selected_hash(), place);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some(
+                "Full history loaded in 0.10s: 7 commits. \
+                 Views and searches not put back: you moved in the list."
+            )
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The merge of the view is gone when the list is loaded again
+    /// (reset outside ghh): the whole list, and the status says so.
+    #[test]
+    fn a_reload_without_the_merge_of_the_view_falls_back() {
+        let (mut app, dir) = fixture("reload-merge-gone");
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 1);
+        run(&dir, &["reset", "-q", "--hard", "HEAD^"]);
+        app.reload_repo();
+        wait_for_reload(&mut app);
+        assert!(app.drill_stack.is_empty());
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.contains("No longer there: the merge view"), "{said}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An edit inside a merge view rewrites the merge of the view, and
+    /// the merge of the view outside it: both have new hashes, and the
+    /// user is still two views deep, on the edited commit.
+    #[test]
+    fn an_edit_inside_a_merge_view_stays_in_it() {
+        let (mut app, dir) = two_views_deep("edit-in-view");
+        let merges: Vec<String> = app.drill_stack.iter().map(|f| f.merge_hash.clone()).collect();
+        select(&mut app, "sub one");
+        app.enter_edit();
+        app.edit.as_mut().unwrap().message = "sub one, edited".into();
+        app.execute_save_edit();
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Commit modified successfully.")
+        );
+        assert_eq!(
+            app.selected_commit().map(|c| c.message.as_str()),
+            Some("sub one, edited")
+        );
+        let now: Vec<String> = app.drill_stack.iter().map(|f| f.merge_hash.clone()).collect();
+        assert_eq!(now.len(), 2);
+        assert!(now[0] != merges[0] && now[1] != merges[1], "rewritten merges");
+        assert_eq!(
+            [hash_of(&app, "merge topic"), hash_of(&app, "merge sub")],
+            [now[0].clone(), now[1].clone()]
+        );
+        assert_two_views_deep(&mut app, "sub one, edited");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A squash inside a merge view: the commits below the range move
+    /// up in the list, the merge of the view has a new hash, and the
+    /// view is still the one of that merge.
+    #[test]
+    fn a_squash_inside_a_merge_view_stays_in_it() {
+        let (mut app, dir) = fixture("squash-in-view");
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        search(&mut app, "topic");
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        select(&mut app, "topic two");
+        app.enter_squash();
+        app.handle_squash(key(KeyCode::Down));
+        app.handle_squash(key(KeyCode::Char(' ')));
+        let base = hash_of(&app, "topic two");
+        let folded = vec![hash_of(&app, "topic one")];
+        app.execute_squash_with_message(base, folded, "topic squashed".into());
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Squashed 1 commit successfully.")
+        );
+        assert_eq!(app.drill_stack.len(), 1);
+        assert_eq!(app.drill_stack[0].merge_hash, hash_of(&app, "merge topic"));
+        assert_eq!(
+            app.selected_commit().map(|c| c.message.as_str()),
+            Some("topic squashed")
+        );
+        // The header of the view is a match too.
+        assert_eq!(
+            found(&app),
+            ("topic".into(), vec!["merge topic".into(), "topic squashed".into()])
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A commit made in staging puts a row on top of the list: the
+    /// collapsed merge below stays collapsed, the search is run again.
+    /// A rewrite of a list with nothing to keep says nothing about it.
+    #[test]
+    fn a_rewrite_keeps_what_its_commits_still_name() {
+        let (mut app, dir) = fixture("rewrite-keeps");
+        let merge = hash_of(&app, "merge topic");
+        select(&mut app, "merge topic");
+        app.toggle_collapse();
+        search(&mut app, "main");
+        let before = found(&app);
+        crate::git::refs::testing::commit(&dir, "n.txt", "newest");
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        assert_eq!(app.replace_commits(commits), "");
+        assert!(app.collapsed_merges.contains(&merge));
+        assert_eq!(found(&app), before);
+        // The matches are those of the new list, one row further down.
+        assert!(app.search.matches.iter().all(|idx| app.commits[*idx].message.contains("main")));
+
+        // The merge of a view is gone: the whole list, and it is said.
+        select(&mut app, "merge topic");
+        app.toggle_collapse();
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 1, "{:?}", app.status_message);
+        let commits: Vec<_> = (app.commits.iter())
+            .filter(|c| c.hash != merge)
+            .cloned()
+            .collect();
+        let lost = app.replace_commits(commits);
+        assert!(lost.contains("No longer there: the merge view"), "{lost}");
+        assert!(app.drill_stack.is_empty());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

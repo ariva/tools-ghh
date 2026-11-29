@@ -328,28 +328,31 @@ impl App {
             Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {
                 Ok(commits) => {
                     self.record_rewrite(before, format!("Squashed {} commits", n + 1));
-                    self.replace_commits(commits);
                     // The squashed commit sits where the newest commit of
                     // the range was: n commits above the oldest one.
-                    let squashed_idx = self
-                        .squash
-                        .as_ref()
-                        .map(|sq| {
-                            let oldest = sq
-                                .squash_set
-                                .iter()
-                                .copied()
-                                .chain(std::iter::once(sq.base_idx))
-                                .max()
-                                .unwrap_or(sq.base_idx);
-                            oldest.saturating_sub(n)
-                        })
-                        .unwrap_or(0);
+                    let oldest = (self.squash.as_ref()).map(|sq| {
+                        (sq.squash_set.iter().copied())
+                            .chain(std::iter::once(sq.base_idx))
+                            .max()
+                            .unwrap_or(sq.base_idx)
+                    });
+                    let squashed_idx = oldest.map_or(0, |oldest| oldest.saturating_sub(n));
+                    // Where a commit of the old list is now: the range
+                    // is one commit, what is below it moved up by n.
+                    let moved = move |idx: usize| match oldest {
+                        Some(oldest) if idx > oldest => idx - n,
+                        _ => idx.min(squashed_idx),
+                    };
+                    let as_expected = oldest.is_some() && commits.len() + n == self.commits.len();
+                    let lost = self.replace_commits_moved(
+                        commits,
+                        as_expected.then_some(&moved as &dyn Fn(usize) -> usize),
+                    );
                     // A commit index, not a row: the "Uncommitted changes"
-                    // row and the reset collapse state shift the rows.
+                    // row and a collapsed merge shift the rows.
                     self.select_commit_idx(squashed_idx.min(self.commits.len().saturating_sub(1)));
                     self.status_message = Some(format!(
-                        "Squashed {} commit{} successfully.",
+                        "Squashed {} commit{} successfully.{lost}",
                         n,
                         if n == 1 { "" } else { "s" }
                     ));

@@ -584,6 +584,111 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// Every view has its own status line: what the commit list says is
+    /// there again after a look at another view, and so is what that
+    /// view said. A view that says something on the way in is believed.
+    #[test]
+    fn each_view_keeps_its_own_status_line() {
+        let (mut app, dir) = app("views-status-own");
+        let said = |app: &App| app.status_message.clone().unwrap_or_default();
+        // Said in the background, before any key was pressed: the first
+        // key already leaves the list, and the line must not be lost.
+        app.status_message = Some("Full history loaded in 0.10s: 3 commits.".into());
+
+        // Stashes says its own on the way in; the list's line waits.
+        press(&mut app, '6');
+        assert_eq!(said(&app), "No stashes.");
+        // Back by Esc, by the digit, by an arrow: the list's line is back.
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.current_view(), Some(1));
+        assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
+        press(&mut app, '6');
+        press(&mut app, '1');
+        assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
+
+        // Round all the views by arrow: each arrives with what it has to
+        // say, and the list has its line at the end.
+        app.view_status[2] = None;
+        for _ in 0..8 {
+            arrow(&mut app, KeyCode::Right);
+        }
+        assert_eq!(app.current_view(), Some(1));
+        assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
+
+        // A view's own line comes back too: Options, after a change
+        // (said after the last key there, as a background result is).
+        press(&mut app, 'O');
+        app.status_message = Some("Ask before quitting: yes.".into());
+        press(&mut app, '1');
+        assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
+        press(&mut app, 'O');
+        assert_eq!(said(&app), "Ask before quitting: yes.");
+
+        // A popup in between loses nothing: help over the list.
+        press(&mut app, '1');
+        press(&mut app, '?');
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
+        // A click on the first line changes the view like a key.
+        crate::app::layout::TEST_SCREEN
+            .with(|area| area.set(Some(ratatui::layout::Rect::new(0, 0, 160, 30))));
+        let strip = app.title_layout(160).strip;
+        let (_, start, _) = strip.iter().find(|(text, ..)| text.contains("Stashes")).unwrap().clone();
+        app.handle_mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: start + 1,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!((app.current_view(), said(&app).as_str()), (Some(6), "No stashes."));
+        press(&mut app, '1');
+        assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The history finishes loading while another view is on screen (a
+    /// start in the stash view): what the load says is the commit list's.
+    /// It is not shown over the stashes, and it is there in the list.
+    #[test]
+    fn what_the_load_says_waits_for_the_commit_list() {
+        let (mut app, dir) = app("views-status-load");
+        press(&mut app, '6');
+        assert_eq!(app.status_message.as_deref(), Some("No stashes."));
+        // The background step of a turn of the loop, as the load ends.
+        let before = app.status_message.clone();
+        app.status_message = Some("Session restored. Full history loaded in 9.21s: 3 commits.".into());
+        app.keep_list_status_for_the_list(app.current_view(), before);
+        assert_eq!(app.status_message.as_deref(), Some("No stashes."), "the stashes keep their line");
+        press(&mut app, '1');
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Session restored. Full history loaded in 9.21s: 3 commits.")
+        );
+        // The step itself went to another view (it was the list's turn
+        // when it began): the list's older line is not shown in the view
+        // arrived in, and what the step said is the list's.
+        press(&mut app, '1');
+        app.status_message = Some("Loaded 500 commits, loading more...".into());
+        let (view_before, before) = (app.current_view(), app.status_message.clone());
+        app.switch_view_to(5);
+        app.status_message = Some("Session restored. Full history loaded in 9.21s: 3 commits.".into());
+        app.keep_list_status_for_the_list(view_before, before);
+        assert_eq!(app.current_view(), Some(5));
+        assert_eq!(app.status_message, None, "nothing of the list in staging");
+        press(&mut app, '1');
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Session restored. Full history loaded in 9.21s: 3 commits.")
+        );
+        // In the commit list itself the load speaks at once.
+        let before = app.status_message.clone();
+        app.status_message = Some("Full history loaded in 0.20s: 3 commits.".into());
+        app.keep_list_status_for_the_list(app.current_view(), before);
+        assert_eq!(app.status_message.as_deref(), Some("Full history loaded in 0.20s: 3 commits."));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// The app on a fresh test repository, its history taken as loaded.
     fn app(name: &str) -> (App, std::path::PathBuf) {
         let dir = repo(name);

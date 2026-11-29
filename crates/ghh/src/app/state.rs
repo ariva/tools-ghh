@@ -219,8 +219,18 @@ pub struct App {
     /// The repository's files, for the suggestions of the search popup's
     /// File field; read when the popup is first opened.
     pub search_file_candidates: Vec<String>,
-    /// The message on the status line: the result of the last action.
+    /// The message on the status line: the result of the last action, in
+    /// the view on screen. Each view has its own (`view_status`).
     pub status_message: Option<String>,
+    /// The status line of each view that is not on screen, by its number
+    /// (1-8): put aside when the view is left, shown again when it comes
+    /// back. What the commit list has to say while another view is open
+    /// (the history is loaded, the session restored) waits here too.
+    pub(crate) view_status: [Option<String>; 9],
+    /// The view `status_message` belongs to, and what it last said there:
+    /// known from the end of the last key or click, so that a popup in
+    /// between does not lose it.
+    pub(crate) status_home: Option<(usize, Option<String>)>,
     /// When the stats and the diff of the selected commit are to be read.
     /// Set a moment ahead on every cursor move, so holding an arrow key
     /// reads nothing until the cursor rests.
@@ -412,6 +422,8 @@ impl App {
                 settings.resolved.watch_secs,
             ),
             drawn_scroll: Default::default(),
+            view_status: Default::default(),
+            status_home: None,
             diff_look: Default::default(),
             squash_msg: None,
             commit_msg_editor: None,
@@ -477,6 +489,72 @@ impl App {
     /// The active mode (top of the navigation stack).
     pub fn mode(&self) -> &Mode {
         self.nav.mode()
+    }
+
+    // ── App impl: a status line for each view ─────
+
+    /// Before every key and click: what the view on screen says now is
+    /// what it will be left with. The line may have changed since the
+    /// last key without one (the history finished loading, a fetch came
+    /// back), and before the first key nothing is known at all.
+    pub(crate) fn note_view_status(&mut self) {
+        let Some(view) = self.current_view() else {
+            return;
+        };
+        if self.status_home.as_ref().is_none_or(|(home, _)| *home == view) {
+            self.status_home = Some((view, self.status_message.clone()));
+        }
+    }
+
+    /// After every key and click: when another view is on screen than
+    /// last time, the status line of the view that was left is put aside
+    /// and the one of the view arrived in comes back — unless that view
+    /// said something on the way in (`No stashes.`), which is newer.
+    pub(crate) fn follow_view_status(&mut self) {
+        // In a popup, an editor, squash or move the line belongs to the
+        // view under it: nothing to do until a view is on screen again.
+        let Some(view) = self.current_view() else {
+            return;
+        };
+        if self.status_home.as_ref().map(|(home, _)| *home) != Some(view) {
+            if let Some((left, said)) = self.status_home.take() {
+                self.view_status[left] = said;
+            }
+            match self.status_message.is_some() {
+                true => self.view_status[view] = None,
+                false => self.status_message = self.view_status[view].take(),
+            }
+        }
+        self.status_home = Some((view, self.status_message.clone()));
+    }
+
+    /// What the commit list has to say, said in the background (the
+    /// history is loaded, the session restored), must not land on the
+    /// status line of another view and go with it. `before` is the line
+    /// as it was before the background step: with another view on screen
+    /// it is put back, and the new text waits for the commit list.
+    ///
+    /// `view_before` is the view that was on screen then: when the step
+    /// itself went to another view (a session that ends in staging),
+    /// `before` was the line of the view that was left and is not shown
+    /// in the new one.
+    pub(crate) fn keep_list_status_for_the_list(
+        &mut self,
+        view_before: Option<usize>,
+        before: Option<String>,
+    ) {
+        let now = self.current_view();
+        let on_screen = now.or(self.status_home.as_ref().map(|(home, _)| *home));
+        if self.status_message == before || matches!(on_screen, Some(1) | None) {
+            return;
+        }
+        let same_view = view_before == now;
+        let back = if same_view { before } else { None };
+        self.view_status[1] = std::mem::replace(&mut self.status_message, back);
+        // The line of this view as it is now: the next key leaves it so.
+        if !same_view {
+            self.status_home = now.map(|view| (view, self.status_message.clone()));
+        }
     }
 
     // ── App impl: how diffs are shown ─────

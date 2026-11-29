@@ -1066,7 +1066,9 @@ mod tests {
         assert_eq!(refs(&app).main.as_deref(), Some("refs/heads/main"));
         press(&mut app, KeyCode::Esc);
         assert!(app.refs.is_none() && matches!(app.mode(), Mode::Normal));
-        assert_eq!(app.status_message, None);
+        // What the branches view said went with it; the commit list has
+        // the line it had before.
+        assert_eq!(app.status_message.as_deref(), Some("Loading initial history..."));
 
         press(&mut app, KeyCode::Char('T'));
         assert_eq!(refs(&app).group, RefGroup::Tag);

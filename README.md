@@ -118,6 +118,13 @@ around both ends, and a mouse click on a name in that line goes there too.
 | `7` | options: every setting, changed there | `O` |
 | `0` | undo list: the recorded branch and tag changes | `u` |
 
+- Every view has its own status line (the last row of the screen): what
+  the commit list said — `Full history loaded in 9.21s: …`, the result of
+  a search — is there again when you come back from another view, and so
+  is what that view said. What the list has to say while another view is
+  open (the history finished loading, the session was restored) waits for
+  the list. Notices that concern every view stay everywhere: a change made
+  outside ghh, a pull not finished, a fetch or push that is running.
 - The line starts with the program's name; a click on `ghh` opens the
   About popup: full name, version, build hash and date, author, license,
   where the source and the settings file are. Any key or click closes it.

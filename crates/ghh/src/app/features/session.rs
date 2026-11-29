@@ -566,14 +566,15 @@ impl App {
 
     /// The first step of restoring, before the history is loaded: search
     /// inputs, what the branches lists remember, the message draft, and
-    /// every view but staging with its selected stash or undo entry. The
-    /// session then waits in `session_pending` for the second step.
+    /// the view that was open (staging too: only a commit waits for the
+    /// history) with its selected stash or undo entry. The session then
+    /// waits in `session_pending` for the second step.
     pub(crate) fn restore_session_early(&mut self, session: Session) {
         self.apply_search_inputs(&session.search);
         self.refs_memo = session.refs.clone();
         self.commit_draft_memo = session.commit_draft.clone();
-        // Staging needs the loaded history; the other views open now.
-        if matches!(session.view, 2..=4 | 6 | 7 | 8) {
+        // Every view opens now, staging included: none needs the history.
+        if matches!(session.view, 2..=8) {
             self.switch_view_to(session.view);
             if let (Some(stash), Some(hash)) = (self.stash.as_mut(), &session.stash)
                 && let Some(row) = stash.entries.iter().position(|entry| &entry.hash == hash)
@@ -650,10 +651,6 @@ impl App {
             return;
         }
         let lost = self.restore_views(&session);
-        // Staging was left for now: it needs the loaded history.
-        if !from_reload && session.view == 5 && matches!(self.mode(), Mode::Normal) {
-            self.switch_view_to(5);
-        }
         self.schedule_selected_stats_load();
         // The cursor may be far from the top now: the rows around it.
         self.preload_details();
@@ -1292,7 +1289,7 @@ mod tests {
 
         let mut next = started(&dir);
         next.restore_session();
-        assert_eq!(next.current_view(), Some(1), "staging waits for the history");
+        assert_eq!(next.current_view(), Some(5), "staging opens at once: only a commit waits");
         // The other order is another load of the list: asked for, and the
         // rest follows when that load is in.
         next.maybe_restore_session_late();

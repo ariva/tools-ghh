@@ -19,6 +19,15 @@ impl App {
     /// matters — overlays first, then menus, then selection, then modes.
     /// Returns `true` if the app should quit (a click on Yes of "Quit?").
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
+        self.note_view_status();
+        let quit = self.route_mouse(mouse);
+        // A click on the first line may have changed the view.
+        self.follow_view_status();
+        quit
+    }
+
+    /// The routing itself (see `handle_mouse`).
+    fn route_mouse(&mut self, mouse: MouseEvent) -> bool {
         let click = matches!(mouse.kind, MouseEventKind::Down(_));
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         let right_click = mouse.kind == MouseEventKind::Down(MouseButton::Right);

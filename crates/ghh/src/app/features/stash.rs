@@ -607,7 +607,9 @@ mod tests {
         for leave in [KeyCode::Esc, KeyCode::Backspace] {
             assert!(!press(&mut app, leave));
             assert!(app.stash.is_none() && matches!(app.mode(), Mode::Normal));
-            assert_eq!(app.status_message, None);
+            // Nothing of the stash view is left on the line: the commit
+            // list has what it said before.
+            assert_ne!(app.status_message.as_deref(), Some("No stashes."));
             press(&mut app, KeyCode::Char('S'));
             assert!(app.stash.is_some() && matches!(app.mode(), Mode::Stash));
         }

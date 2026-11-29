@@ -129,6 +129,8 @@ impl App {
         self.maybe_reload_settings();
         self.maybe_refit_pictures();
         self.maybe_finish_net_job();
+        // What the load and the session say below is the commit list's.
+        let (view_before, said_before) = (self.current_view(), self.status_message.clone());
         // The receiver is taken out and put back while the load goes on;
         // leaving it out (full batch, error) is what ends the polling.
         if let Some(rx) = self.initial_history_loader_rx.take() {
@@ -255,6 +257,7 @@ impl App {
         self.maybe_finish_history_count_load();
         self.maybe_finish_commit_graph_warmup();
         self.maybe_restore_session_late();
+        self.keep_list_status_for_the_list(view_before, said_before);
         self.maybe_finish_details();
     }
 

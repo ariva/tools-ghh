@@ -12,6 +12,7 @@ impl App {
     /// Enhanced key handler: emits KeyPress + ScreenChange events around the dispatch.
     /// Call this from the event loop instead of `handle_key` directly.
     pub fn process_key(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        self.note_view_status();
         let screen_before = self.current_screen();
         // Don't log key presses while the debugger itself is open — it would
         // flood the log with navigation noise.
@@ -50,6 +51,7 @@ impl App {
         } else {
             should_quit
         };
+        self.follow_view_status();
         let screen_after = self.current_screen();
         if screen_before != screen_after {
             self.event_bus.emit(AppEvent::ScreenChange {

@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[On the Linux kernel](#ghh-on-the-linux-kernel) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -31,12 +31,36 @@ around the cursor ahead of you (`preload_diffs`), so a key never waits for
 one. The very first start in a huge repository shows the newest commits
 at once, by date, while git puts the whole history in order; ghh then
 writes git's commit-graph, and every later start is ordered from the
-first row.
+first row. In numbers: [ghh on the Linux kernel](#ghh-on-the-linux-kernel).
 
 ![ghh on a made-up repository: the commit list and its diff pane, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, the undo list](docs/assets/demo.gif)
 
 **Every feature with a picture: [docs/FEATURES.md](docs/FEATURES.md).** At
 the command line: `ghh features`.
+
+## ghh on the Linux kernel
+
+The Linux kernel repository: 1.5 million commits, 20 years, a 6.7 GB
+pack. ghh opens it like any other.
+
+- **The list is there at once.** The first commits are on screen in about
+  50 ms. You scroll and read commits and their diffs while the rest
+  streams in; a search, and the jumps that need the whole history (`G`,
+  `m`), wait for it.
+- **All 1,509,132 commits in 9.2 seconds**, graph included.
+- **Every commit of one author in 156 ms**: 47,443 matches out of 1.5
+  million; `n` / `N` walk them, `z` shows only them.
+- **`G` goes to commit 1,509,132**, the first one, from 2005 — 17,291
+  files, a diff of 6.8 million lines — and it opens.
+
+![ghh on the Linux kernel: the status line says "Full history loaded in 9.21s: 1,509,132 (1.5M) commits"](docs/assets/linux/ghh_linux_load_repo.png)
+
+| A search over 1.5 million commits: 47,443 matches in 156 ms | The last row: the first commit of 2005, 17,291 files |
+|---|---|
+| ![The status line after a search by author: "Search: 47443 matches in 156 ms"](docs/assets/linux/ghh_linux_search.png) | ![Row 1,509,132 of the list, Linux-2.6.12-rc2, with its 17,291 files and a diff of 6,821,319 lines](docs/assets/linux/ghh_last_commit_view.png) |
+
+Measured on an Intel Xeon W-1290 (10 cores), disk cache warm, git's
+commit-graph in place. Your numbers will differ; the shape will not.
 
 ## Install
 

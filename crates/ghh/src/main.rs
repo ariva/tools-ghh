@@ -474,6 +474,10 @@ fn run_tui(
         default_panic(info);
     }));
 
+    // Before the first question to the terminal: that one already reads
+    // from it, and a terminal can be gone by then.
+    spawn_terminal_watch(shutdown_requested.clone());
+
     let terminal_init_started = Instant::now();
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -525,7 +529,13 @@ fn run_tui(
     // Terminal first: what is printed after this (the `--stats` report, an
     // error) must land on the normal screen.
     let terminal_restore_started = Instant::now();
-    restore_guard.restore(&mut terminal)?;
+    // A terminal that is gone cannot be given back: that is no reason to
+    // lose the session and the settings saved below.
+    let gone = terminal_gone();
+    let restored = restore_guard.restore(&mut terminal);
+    if !gone {
+        restored?;
+    }
     app.save_settings();
     if keeps_session {
         // Not written over a session another ghh saved in between, unless
@@ -545,7 +555,19 @@ fn run_tui(
     drop(tracing_guard);
     if let Some(perf) = perf {
         perf.mark_terminal_restore(terminal_restore_started.elapsed());
-        print!("{}", perf.report());
+        // `print!` panics when it cannot write.
+        if !gone {
+            print!("{}", perf.report());
+        }
+    }
+    // The loop may have ended on a failed draw: with the terminal gone
+    // that is the normal end, not an error to report.
+    if gone {
+        // Dropped, ratatui would try to show the cursor and report the
+        // failure with `eprintln!`, which panics on a terminal that is
+        // gone. Everything is saved: the process just ends.
+        std::mem::forget(terminal);
+        return Ok(());
     }
 
     result
@@ -596,7 +618,7 @@ fn event_loop(
             watchdog_epoch.elapsed().as_millis() as u64,
             Ordering::Relaxed,
         );
-        if shutdown_requested.load(Ordering::Relaxed) {
+        if shutdown_requested.load(Ordering::Relaxed) || terminal_gone() {
             return Ok(());
         }
         let drain_started = Instant::now();
@@ -670,7 +692,8 @@ fn event_loop(
             watchdog_epoch.elapsed().as_millis() as u64,
             Ordering::Relaxed,
         );
-        if shutdown_requested.load(Ordering::Relaxed) {
+        // A closed terminal ends the loop like a signal: see `terminal_gone`.
+        if shutdown_requested.load(Ordering::Relaxed) || terminal_gone() {
             break;
         }
         // Full repaint on Ctrl+L or when a popup/dim-overlay closes: the diff
@@ -716,8 +739,15 @@ fn event_loop(
         }
         // Wait at most 50 ms: without input the loop still turns, so
         // traces and a finished background load show up.
+        // The wait is ghh's own where it can be (`wait_on_terminal`);
+        // crossterm is then only asked what has already arrived — input,
+        // or a new size of the window.
         let poll_started = Instant::now();
-        let has_event = event::poll(std::time::Duration::from_millis(50))?;
+        let has_event = match wait_on_terminal(50) {
+            TerminalWait::Gone => break,
+            TerminalWait::There => event::poll(std::time::Duration::ZERO)?,
+            TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(50))?,
+        };
         if let Some(perf) = perf.as_deref_mut() {
             perf.record_poll(poll_started.elapsed());
         }
@@ -727,6 +757,9 @@ fn event_loop(
             // full redraw per event turns that burst into visible scroll lag.
             let mut handled = 0usize;
             loop {
+                if terminal_gone() {
+                    break 'main_loop;
+                }
                 let read_started = Instant::now();
                 let event = event::read()?;
                 if let Some(perf) = perf.as_deref_mut() {
@@ -784,13 +817,108 @@ fn event_loop(
                 }
                 handled += 1;
                 // Cap the batch so a held key can never starve the redraw.
-                if handled >= MAX_EVENT_BATCH || !event::poll(std::time::Duration::ZERO)? {
+                if handled >= MAX_EVENT_BATCH
+                    || terminal_gone()
+                    || !event::poll(std::time::Duration::ZERO)?
+                {
                     break;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// The terminal ghh runs on is gone: its window or tab was closed, the
+/// tmux pane killed, the ssh connection dropped.
+///
+/// Asked before every wait for input. The input library (crossterm) must
+/// never be handed a closed terminal: its read loop takes "end of input"
+/// for "nothing yet" and reads again without end, a whole processor core
+/// for as long as the process lives, and never comes back to this code.
+fn terminal_gone() -> bool {
+    wait_on_terminal(0) == TerminalWait::Gone
+}
+
+/// What [`wait_on_terminal`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalWait {
+    /// The terminal is gone.
+    Gone,
+    /// It is there; the wait ended on input, a signal or the time.
+    There,
+    /// Input is no terminal (a file, /dev/null), or this is no Unix:
+    /// nothing was waited for, the caller waits in crossterm.
+    NotWatched,
+}
+
+/// Waits up to `millis` for input from the terminal and says whether the
+/// terminal is still there. The main loop waits here, not in crossterm,
+/// so a terminal that goes away during the wait is seen by ghh first.
+#[cfg(unix)]
+fn wait_on_terminal(millis: u16) -> TerminalWait {
+    // Input that is no terminal is not what crossterm reads: it opens
+    // /dev/tty then.
+    static INPUT_IS_A_TERMINAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // SAFETY: isatty and poll are called with a valid descriptor number
+    // and a pointer to one pollfd that lives on this stack frame.
+    if !*INPUT_IS_A_TERMINAL.get_or_init(|| unsafe { libc::isatty(libc::STDIN_FILENO) } == 1) {
+        return TerminalWait::NotWatched;
+    }
+    let mut stdin = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
+    if ready > 0 && stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        TerminalWait::Gone
+    } else {
+        TerminalWait::There
+    }
+}
+
+/// Elsewhere a closed console ends the process by itself.
+#[cfg(not(unix))]
+fn wait_on_terminal(_millis: u16) -> TerminalWait {
+    TerminalWait::NotWatched
+}
+
+/// How often the terminal is looked at by [`spawn_terminal_watch`].
+const TERMINAL_WATCH_MS: u64 = 500;
+/// How long the main loop gets to leave by itself (and save the session)
+/// once the terminal is gone, before the process is ended from outside it.
+const TERMINAL_GONE_GRACE_MS: u64 = 3_000;
+
+/// The last resort against a ghh that outlives its terminal: a thread
+/// that looks at the terminal twice a second. When it is gone it asks the
+/// main loop to leave, as a signal would, and after a short grace ends
+/// the process itself, without touching the terminal — whatever the main
+/// thread is stuck in by then (see [`terminal_gone`]).
+fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(TERMINAL_WATCH_MS));
+            if terminal_gone() {
+                shutdown_requested.store(true, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(TERMINAL_GONE_GRACE_MS));
+                exit_without_terminal();
+            }
+        }
+    });
+}
+
+/// Ends the process at once: nothing is written to the terminal and no
+/// exit handler runs, so it cannot wait on anything. 129 is what a shell
+/// reports for a process ended by a hang-up.
+fn exit_without_terminal() -> ! {
+    #[cfg(unix)]
+    // SAFETY: `_exit` takes no pointers and does not return.
+    unsafe {
+        libc::_exit(129)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(129)
 }
 
 /// Escape hatch for a stuck UI thread: while the main loop is silent for
@@ -826,7 +954,10 @@ fn spawn_hang_watchdog(
             // the terminal buffer; drain them looking for a quit key. The
             // staleness re-check keeps this off the main loop's input once it
             // resumes (crossterm serializes concurrent readers internally).
-            while stale(&heartbeat) && event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+            while stale(&heartbeat)
+                && !terminal_gone()
+                && event::poll(std::time::Duration::ZERO).unwrap_or(false)
+            {
                 match event::read() {
                     Ok(Event::Key(key)) => {
                         let ctrl_c = key.modifiers.contains(event::KeyModifiers::CONTROL)
@@ -876,6 +1007,9 @@ fn disable_keyboard_enhancement(out: &mut impl Write) {
 /// Restore the terminal from raw/alternate-screen mode and exit immediately.
 /// Used only by the hang watchdog, where the normal restore path is stuck.
 fn force_restore_and_exit(reason: &str) -> ! {
+    if terminal_gone() {
+        exit_without_terminal();
+    }
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
     disable_keyboard_enhancement(&mut stdout);
@@ -887,7 +1021,9 @@ fn force_restore_and_exit(reason: &str) -> ! {
         Show
     );
     let _ = stdout.flush();
-    eprintln!("ghh: force exit — {reason}.");
+    // Not `eprintln!`: it panics when it cannot write, and this thread
+    // would end without the process.
+    let _ = writeln!(io::stderr(), "ghh: force exit — {reason}.");
     std::process::exit(130);
 }
 

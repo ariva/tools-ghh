@@ -155,6 +155,7 @@ force-push afterwards. Each asks before doing anything.
 | 6.9 | "Repository changed outside ghh. r: reload" does not go away. | HEAD is not the commit the list was loaded for; `r` reloads. It also goes away when HEAD is back where it was | [README](../README.md#changes-made-outside-ghh-r) |
 | 6.10 | `Ctrl+Shift+Enter` in the message editor adds a line instead of saving. | the terminal does not tell `Ctrl+Shift+Enter` from `Enter`; use `Ctrl+S`, or `Esc` and then `Enter` | [README](../README.md#message-editor) |
 | 6.11 | Which version of ghh is this? | click `ghh` at the start of the first line: the About popup shows version, build hash and date, author, license and where the source is. From a shell: `ghh --version` (it also prints the path of the settings file) | |
+| 6.12 | I closed the terminal window (or killed the tmux pane) with ghh in it. Is it still running? | no: ghh notices that its terminal is gone and ends within a moment, saving the session as `Ctrl+C` does (it never replaces a session another ghh saved). Versions before this fix stayed behind and used a whole processor core: look for them with `pgrep -a ghh` and end them with `kill -9` | [README](../README.md#start-where-you-left) |
 
 ## Keeping this file and the help popup in step
 

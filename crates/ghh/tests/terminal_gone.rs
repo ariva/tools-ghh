@@ -1,0 +1,148 @@
+//! ghh must end when its terminal goes away (a closed window or tab, a
+//! killed tmux pane, a dropped ssh connection).
+//!
+//! It did not: crossterm's read loop takes "end of input" for "nothing
+//! yet" and reads again without end, so the process stayed, used a whole
+//! processor core and ignored SIGTERM. The real binary is run here on a
+//! pseudo-terminal that is then closed.
+#![cfg(unix)]
+
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A folder of this test under the temp folder, empty.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ghh-tty-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A repository with one commit.
+fn repository(root: &Path) -> PathBuf {
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"],
+    ] {
+        let done = Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap();
+        assert!(done.success(), "git {args:?}");
+    }
+    repo
+}
+
+/// ghh started on a new pseudo-terminal of 120 x 30; the returned
+/// descriptor is the terminal's side: dropping it closes the terminal.
+fn ghh_on_a_terminal(root: &Path, repo: &Path) -> (Child, OwnedFd) {
+    // One start at a time: see the note on inheriting below.
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (mut terminal, mut inside) = (0, 0);
+    let size = libc::winsize { ws_row: 30, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: openpty fills the two descriptors; no name or termios is
+    // asked for, the size is read from a value on this stack frame.
+    let opened = unsafe {
+        libc::openpty(&mut terminal, &mut inside, std::ptr::null_mut(), std::ptr::null(), &size)
+    };
+    assert_eq!(opened, 0, "openpty");
+    // Not inherited by a ghh another test of this file starts meanwhile:
+    // a terminal stays open for as long as anybody holds its other side.
+    for fd in [terminal, inside] {
+        // SAFETY: fcntl on a descriptor that was just opened.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    // SAFETY: both descriptors were just opened and are owned by nothing else.
+    let (terminal, inside) = unsafe { (OwnedFd::from_raw_fd(terminal), OwnedFd::from_raw_fd(inside)) };
+    let end = || Stdio::from(inside.try_clone().unwrap());
+    let child = Command::new(env!("CARGO_BIN_EXE_ghh"))
+        .arg("--path")
+        .arg(repo)
+        .args(["--fresh", "--logs", "off"])
+        // Its own settings file: the test must not touch the user's.
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("TERM", "xterm-256color")
+        .stdin(end())
+        .stdout(end())
+        .stderr(end())
+        .spawn()
+        .unwrap();
+    // The child holds its own copies; the terminal must not stay open
+    // through ours.
+    drop(inside);
+    (child, terminal)
+}
+
+/// Reads away what ghh draws for `time`, so it never waits on a full
+/// terminal.
+fn let_it_draw(terminal: &OwnedFd, time: Duration) {
+    // SAFETY: fcntl and read on a descriptor this test owns, into a
+    // buffer on this stack frame.
+    unsafe {
+        let flags = libc::fcntl(terminal.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(terminal.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    let until = Instant::now() + time;
+    let mut buffer = [0u8; 65536];
+    while Instant::now() < until {
+        let read = unsafe { libc::read(terminal.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+        if read <= 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The exit code of `child` if it ends within `time`; it is killed if not.
+fn ends_within(child: &mut Child, time: Duration) -> Option<i32> {
+    let until = Instant::now() + time;
+    while Instant::now() < until {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status.code().unwrap_or(-1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// The terminal closes while ghh shows the commit list: ghh leaves the
+/// normal way (exit code 0) and the session is saved.
+///
+/// The terminal is closed after 4 seconds: at start ghh asks the terminal
+/// a question and waits up to 2 seconds for an answer this test does not
+/// give.
+#[test]
+fn ghh_ends_and_saves_the_session_when_its_terminal_closes() {
+    let root = scratch("running");
+    let repo = repository(&root);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo);
+    let_it_draw(&terminal, Duration::from_secs(4));
+    assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the terminal closed");
+    drop(terminal);
+    let code = ends_within(&mut ghh, Duration::from_secs(3));
+    assert_eq!(code, Some(0), "ghh must leave by itself, the normal way");
+    assert!(
+        repo.join(".git/ghh/session.json").is_file(),
+        "the session is saved on the way out"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The terminal closes while ghh is still starting (inside the question
+/// to the terminal, where only the watching thread can help): the process
+/// still ends, with the exit code of a hang-up.
+#[test]
+fn ghh_ends_when_its_terminal_closes_during_the_start() {
+    let root = scratch("starting");
+    let repo = repository(&root);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo);
+    let_it_draw(&terminal, Duration::from_millis(700));
+    drop(terminal);
+    // The watch looks twice a second and gives the main loop 3 seconds.
+    let code = ends_within(&mut ghh, Duration::from_secs(6));
+    assert!(matches!(code, Some(0 | 129)), "ghh did not end: {code:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

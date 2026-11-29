@@ -675,7 +675,7 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     if entry.view.as_deref() == Some(defaults.view.as_deref().unwrap_or("focused")) {
         entry.view = None;
     }
-    if entry.show_details == Some(defaults.show_details.unwrap_or(false)) {
+    if entry.show_details == Some(defaults.show_details.unwrap_or(true)) {
         entry.show_details = None;
     }
     if entry.splits == Some(defaults.splits.unwrap_or_default()) {
@@ -1059,8 +1059,9 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // Default: "focused".
       view: "focused",
 
-      // Diff/details pane open on start: true | false. Default: false.
-      show_details: false,
+      // The diff pane beside the commit list is open: true | false.
+      // v in the commit list changes it too. Default: true.
+      show_details: true,
 
       // Debug screen + verbosity master knob. Either a plain level string
       // ("INFO") or this object form:
@@ -1716,7 +1717,7 @@ mod tests {
         let entry = &parsed.repos["example-repo"];
         assert!(entry.short_name.is_some() && entry.path.is_some() && entry.origin.is_some());
         assert_eq!(entry.view.as_deref(), Some("focused"));
-        assert_eq!(entry.show_details, Some(false));
+        assert_eq!(entry.show_details, Some(true));
         assert_eq!(debug_norm(entry.debug.as_ref()), ("INFO".into(), true));
         assert_eq!(
             logs_norm(entry.logs.as_ref()),
@@ -1737,7 +1738,8 @@ mod tests {
         let full_entry = || RepoSettings {
             short_name: Some("r.git".into()),
             view: Some("focused".into()),
-            show_details: Some(false),
+            // The built-in default: the diff pane is shown.
+            show_details: Some(true),
             debug: Some(DebugSetting::Full(DebugSettings {
                 log_level: Some("INFO".into()),
                 log_events: Some(true),

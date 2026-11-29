@@ -19,7 +19,7 @@ file, and `just check` fails on a number out of order.
 |---|---|---|---|
 | 1.1 | How do I open a repository? | `ghh` in it, or `ghh ~/some/repo` | [README](../README.md#repository-path) |
 | 1.2 | How do I move through the list? | `j`/`k` or arrows, `PgUp`/`PgDn` (or `P`/`p` on a keyboard without them), `g`/`G` for top and bottom | |
-| 1.3 | How do I see what a commit changed? | `v` shows and hides the diff pane; `Tab` moves focus to it, `Esc` gives the focus back to the list | |
+| 1.3 | How do I see what a commit changed? | in the diff pane beside the list: it is open unless you closed it (setting `show_details`). `v` shows and hides it; `Tab` moves focus to it, `Esc` gives the focus back to the list | |
 | 1.4 | How do I change how the graph is drawn? | `l` cycles focused (gitk-style), graph and simple; `L` goes the other way | [architecture](ARCHITECTURE.md#the-commit-graph) |
 | 1.5 | How do I hide the commits of a merged branch? | `Space` on the merge collapses and expands it | |
 | 1.6 | How do I see only what one merge brought in? | `Enter` on the merge drills in; `Esc` or `Backspace` goes back (the first line of the screen says so while you are inside) | |

@@ -336,7 +336,7 @@ impl App {
             Some("graph") => CommitListView::Graph,
             _ => CommitListView::Focused,
         };
-        let show_commit_diff = settings.resolved.show_details.unwrap_or(false);
+        let show_commit_diff = settings.resolved.show_details.unwrap_or(true);
         let splits = settings.resolved.splits.unwrap_or_default().clamped();
         let side_panes = settings.resolved.side_panes.unwrap_or_default();
         let trace_min_level = settings
@@ -521,7 +521,7 @@ impl App {
             Some("graph") => CommitListView::Graph,
             _ => CommitListView::Focused,
         };
-        if resolved.show_details.unwrap_or(false) != self.show_commit_diff {
+        if resolved.show_details.unwrap_or(true) != self.show_commit_diff {
             self.toggle_commit_diff();
         }
         self.splits = resolved.splits.unwrap_or_default().clamped();

@@ -1471,6 +1471,8 @@ mod repo_tests {
         let mut app = App::new(dir.to_path_buf(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
+        // The tests open the diff pane (shown by default) themselves.
+        app.show_commit_diff = false;
         let commits = git::load_commits(dir, app.commit_sort).unwrap();
         app.replace_commits(commits);
         app.status_message = None;
@@ -1952,6 +1954,9 @@ pub(crate) mod testing {
         let mut app = App::new(dir.clone(), true);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
+        // The tests start from the list alone and open the diff pane
+        // (shown by default) where they are about it.
+        app.show_commit_diff = false;
         // Nothing is left behind in the temp folder: whatever asks git
         // later gets "no repository" from a missing folder just as well.
         let _ = std::fs::remove_dir(&dir);

@@ -209,7 +209,7 @@ if already pushed).
 - Limits: only commits above the newest merge on the current branch; clean working
   tree required; not inside a drill view or search filter.
 
-Related keys: `v` toggles the diff pane, `l` / `L` cycle the list view forward / back.
+Related keys: `v` hides / shows the diff pane (shown at first; setting `show_details`), `l` / `L` cycle the list view forward / back.
 
 ## Changed files beside the diff
 

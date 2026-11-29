@@ -739,6 +739,8 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
         app.history_loading = false; // merge_point_of is gated on full load
+        // Tests open the diff pane (shown by default) where they need it.
+        app.show_commit_diff = false;
         app.apply_progressive_commits(commits, "test.apply");
         app.head_hash = Some(app.commits[0].hash.clone());
         app

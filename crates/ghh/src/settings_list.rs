@@ -203,7 +203,7 @@ pub const SETTINGS: &[Setting] = &[
         group: "Looks",
         label: "Diff pane beside the commit list",
         kind: Kind::Bool,
-        default: "no",
+        default: "yes",
         at_once: true,
         text: "The changes of the selected commit beside the commit list. v in the commit list changes it too.",
     },

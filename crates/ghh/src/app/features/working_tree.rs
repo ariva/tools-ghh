@@ -385,6 +385,8 @@ mod tests {
         app.set_working_tree(crate::git::load_status(&dir).unwrap());
         assert_eq!(app.working_tree.counts(), (1, 1, 1));
         app.list_state.select(Some(0));
+        // Closed, then opened: opening is what reads the patch.
+        app.show_commit_diff = false;
         app.toggle_commit_diff();
 
         let lines = app.commit_diff_cache[WORKING_TREE_KEY].clone();

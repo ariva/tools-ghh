@@ -113,7 +113,7 @@ Every field is optional — files only state what they override.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `view` | `"focused" \| "graph" \| "simple"` | Commit list view mode |
-| `show_details` | bool | Diff/details pane open on start |
+| `show_details` | bool | The diff pane beside the commit list is open (commit info, changed files, patch). Default `true`; `v` in the commit list changes it and the answer is kept |
 | `debug` | level string or object | Verbosity master knob + debug screen settings. String form: `"INFO"` = minimum trace level. Object form: `{ log_level: "INFO", log_events: true }` — `log_level` (optional, default `INFO`) filters trace rows on the debug screen AND caps the log file's verbosity (one setting to quiet everything; `logs.log_level` may restrict further but never exceed it); `log_events` (optional, default `true`) shows/hides the KEY/SCRN/ACT event rows. Levels `TRACE\|DEBUG\|INFO\|WARN\|ERROR`, case-insensitive. `RUST_LOG`, when set, still caps what is captured at all. On start the app emits one trace per level (trace-check lines) so the active filters are visible at a glance. |
 | `splits.list_pct` | 15–85 | Commit list width, % of screen (rest = diff column) |
 | `splits.diff_info_pct` | 15–85 | Commit-info height, % of diff column (rest = patch) |

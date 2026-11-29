@@ -880,11 +880,12 @@ mod tests {
         press(&mut first, KeyCode::Char('O'));
         select(&mut first, "confirm_quit");
         press(&mut first, KeyCode::Char(' '));
-        second.show_commit_diff = true;
+        // Not the default (the pane is shown): it is written.
+        second.show_commit_diff = false;
         second.save_settings();
         let entry = on_file(&dir).repos["repo"].clone();
         assert_eq!(entry.confirm_quit, Some(true));
-        assert_eq!(entry.show_details, Some(true));
+        assert_eq!(entry.show_details, Some(false));
         let _ = std::fs::remove_dir_all(dir);
     }
 

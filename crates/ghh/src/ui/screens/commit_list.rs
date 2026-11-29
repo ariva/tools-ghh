@@ -1895,6 +1895,8 @@ mod screen_tests {
         let mut app = App::new(dir.clone(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
+        // The list alone, without the diff pane beside it.
+        app.show_commit_diff = false;
         let commits = crate::git::load_commits(&dir, app.commit_sort).unwrap();
         app.replace_commits(commits);
         app.list_state.select(Some(0));

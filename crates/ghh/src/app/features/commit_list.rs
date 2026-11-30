@@ -42,6 +42,21 @@ fn collapsed_row_position(visible: &[VisibleRow], merge_hash: &str) -> Option<us
 
 // ── App impl: selected commit, lazy details ────────────────
 
+/// Where a commit stands in the merge view that is open
+/// (`App::merge_point_in_view`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InView {
+    /// A merge inside the view (its list position) brought it onto the
+    /// line of the view.
+    Merge(usize),
+    /// It is on the line of the view: the merge of the view (its list
+    /// position) brought it in.
+    OnLine(usize),
+    /// No view is open, or the commit is not one of its commits (the
+    /// header row of the view, for one).
+    NoView,
+}
+
 impl App {
     /// The commit under the cursor: a commit row or the header of a merge
     /// view. `None` on the working tree row and on a collapsed-branch
@@ -569,6 +584,56 @@ impl App {
         (stamp != u32::MAX).then_some(stamp as usize)
     }
 
+    /// In a merge view, where `commit_idx` stands in it: on the view's own
+    /// line, or brought onto that line by a merge inside the view — the
+    /// next level down, which `\` opens and `m` jumps to.
+    ///
+    /// The line of a view is the first-parent chain of the branch its
+    /// merge brought in (from each parent but the first), as far as it
+    /// stays in the view. As for the mainline (`compute_merge_points`):
+    /// from each commit of that chain, oldest first, the ancestors not
+    /// claimed yet are that commit's. Only the commits of the view are
+    /// walked, so the size of the history does not matter.
+    pub(crate) fn merge_point_in_view(&mut self, commit_idx: usize) -> InView {
+        let Some(view_hash) = self.drill_stack.last().map(|frame| frame.merge_hash.clone()) else {
+            return InView::NoView;
+        };
+        let Some(view_merge) = self.commit_position(&view_hash) else {
+            return InView::NoView;
+        };
+        let scope: HashSet<usize> = self.drill_scope_depths(&view_hash).into_keys().collect();
+        if !scope.contains(&commit_idx) {
+            return InView::NoView;
+        }
+        let parents_of = |idx: usize| self.commits[idx].parent_indices.as_deref().unwrap_or(&[]);
+        let mut claimed: HashSet<usize> = HashSet::new();
+        for &tip in parents_of(view_merge).iter().skip(1) {
+            // The line of the branch, newest first.
+            let mut line = Vec::new();
+            let mut cursor = Some(tip);
+            while let Some(idx) = cursor.filter(|idx| scope.contains(idx) && claimed.insert(*idx)) {
+                line.push(idx);
+                cursor = parents_of(idx).first().copied();
+            }
+            if line.contains(&commit_idx) {
+                return InView::OnLine(view_merge);
+            }
+            for &on_line in line.iter().rev() {
+                let mut stack: Vec<usize> = parents_of(on_line).to_vec();
+                while let Some(idx) = stack.pop() {
+                    if !scope.contains(&idx) || !claimed.insert(idx) {
+                        continue;
+                    }
+                    if idx == commit_idx {
+                        return InView::Merge(on_line);
+                    }
+                    stack.extend(parents_of(idx));
+                }
+            }
+        }
+        InView::NoView
+    }
+
     /// Row currently showing `commit_idx`, DrillHeader included.
     fn visible_row_of(&self, commit_idx: usize) -> Option<usize> {
         self.visible.iter().position(|row| {
@@ -646,6 +711,25 @@ impl App {
         let Some(commit_idx) = self.selected_commit_index() else {
             return;
         };
+        // Inside a merge view the answer is looked for in the view first:
+        // the merge that brought the commit onto the line of the view, or
+        // the merge of the view itself (its header row).
+        let in_view = match self.merge_point_in_view(commit_idx) {
+            InView::Merge(merge_idx) => Some((merge_idx, "inside this view")),
+            InView::OnLine(view_merge) => Some((view_merge, "the merge of this view")),
+            InView::NoView => None,
+        };
+        if let Some((merge_idx, what)) = in_view
+            && let Some(row) = self.visible_row_of(merge_idx)
+        {
+            self.list_state.select(Some(row));
+            self.merge_jump_origin = Some(self.commits[commit_idx].hash.clone());
+            self.schedule_selected_stats_load();
+            let c = &self.commits[merge_idx];
+            self.status_message =
+                Some(format!("Merged via {} {} ({what}). M: back", c.short_hash(), c.message));
+            return;
+        }
         match self.merge_point_of(commit_idx) {
             Some(merge_idx) => match self.reveal_and_select_commit(merge_idx) {
                 Ok(note) => {
@@ -1053,7 +1137,22 @@ impl App {
         let Some(commit_idx) = self.selected_commit_index() else {
             return;
         };
-        let Some(merge_idx) = self.merge_point_of(commit_idx) else {
+        // Inside a merge view: one level down, to the merge that brought
+        // the commit onto the line of the view. A commit on that line
+        // itself was brought in by the merge of the view, which is open.
+        let merge_idx = match self.merge_point_in_view(commit_idx) {
+            InView::Merge(merge_idx) => Some(merge_idx),
+            InView::OnLine(view_merge) => {
+                let hash = &self.commits[view_merge].hash;
+                let short = &hash[..hash.len().min(8)];
+                self.status_message = Some(format!(
+                    "Already showing the merge of this commit ({short}). Backspace: back."
+                ));
+                return;
+            }
+            InView::NoView => self.merge_point_of(commit_idx),
+        };
+        let Some(merge_idx) = merge_idx else {
             self.status_message = Some("Commit is on the mainline — no containing merge.".into());
             return;
         };
@@ -1688,8 +1787,125 @@ mod repo_tests {
 
 #[cfg(test)]
 mod feature_tests {
-    use super::testing::{app_with, dirty_files, linear, merge_chain};
+    use super::testing::{app_with, commit, dirty_files, linear, merge_chain};
+    use crate::app::App;
     use crate::app::models::{CommitListFocus, VisibleRow};
+    use crate::git::CommitInfo;
+
+    /// A pull request that has merges of its own, as on linux:
+    ///   0 head -> [1]
+    ///   1 PR   -> [9, 2]   the merge on the mainline
+    ///   2 A1   -> [5, 3]   tip of the branch, itself a merge (brings 3, 4)
+    ///   3      -> [4]
+    ///   4      -> [8]
+    ///   5 A2   -> [8, 6]   a merge on the line of the branch (brings 6, 7)
+    ///   6      -> [7]
+    ///   7      -> [8]
+    ///   8      -> [9]      the first commit of the branch
+    ///   9      -> [10]     mainline
+    ///   10     -> []
+    fn pull_request_with_merges() -> Vec<CommitInfo> {
+        [vec![1], vec![9, 2], vec![5, 3], vec![4], vec![8], vec![8, 6], vec![7], vec![8], vec![9], vec![10], vec![]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, parents)| commit(i, parents))
+            .collect()
+    }
+
+    /// Inside a merge view `\` goes one level down: to the merge inside
+    /// the view that brought the commit onto the view's line — not to the
+    /// merge on the mainline, which is the view that is open already.
+    #[test]
+    fn backslash_inside_a_merge_view_opens_the_merge_one_level_down() {
+        use super::InView;
+        let mut app = app_with(pull_request_with_merges(), "feat-in-view");
+        let views = |app: &App| -> Vec<String> {
+            app.drill_stack.iter().map(|frame| frame.merge_hash.clone()).collect()
+        };
+        // From the whole list: the merge on the mainline, as ever.
+        app.select_commit_idx(6);
+        assert_eq!(app.merge_point_in_view(6), InView::NoView);
+        app.drill_into_merge_of_selected();
+        assert_eq!(views(&app), ["hash1"]);
+        assert_eq!(app.selected_commit_index(), Some(6), "the cursor stays on the commit");
+
+        // In that view: where each commit stands.
+        assert_eq!(app.merge_point_in_view(6), InView::Merge(5));
+        assert_eq!(app.merge_point_in_view(7), InView::Merge(5));
+        assert_eq!(app.merge_point_in_view(3), InView::Merge(2));
+        for on_line in [2, 5, 8] {
+            assert_eq!(app.merge_point_in_view(on_line), InView::OnLine(1), "{on_line}");
+        }
+        assert_eq!(app.merge_point_in_view(1), InView::NoView, "the header row");
+        assert_eq!(app.merge_point_in_view(9), InView::NoView, "not in the view");
+
+        // `\` again: one level down, into the merge that brought it in.
+        app.drill_into_merge_of_selected();
+        assert_eq!(views(&app), ["hash1", "hash5"]);
+        assert_eq!(app.selected_commit_index(), Some(6));
+        assert!(app.status_message.as_deref().unwrap().starts_with("Merged via hash5"), "{:?}", app.status_message);
+        // There the commit is on the view's own line: nothing below.
+        assert_eq!(app.merge_point_in_view(6), InView::OnLine(5));
+        app.drill_into_merge_of_selected();
+        assert_eq!(views(&app), ["hash1", "hash5"], "no third level, and the view stays");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Already showing the merge of this commit (hash5). Backspace: back.")
+        );
+        // Backspace goes up one level at a time, the cursor on the commit.
+        app.drill_back();
+        assert_eq!(views(&app), ["hash1"]);
+        assert_eq!(app.selected_commit_index(), Some(6));
+        app.drill_back();
+        assert!(app.drill_stack.is_empty());
+
+        // A commit on the line of the first view: that view's merge
+        // brought it in, and it is open.
+        app.select_commit_idx(8);
+        app.drill_into_merge_of_selected();
+        assert_eq!(views(&app), ["hash1"]);
+        app.drill_into_merge_of_selected();
+        assert_eq!(views(&app), ["hash1"]);
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Already showing the merge of this commit (hash1). Backspace: back.")
+        );
+    }
+
+    /// `m` inside a merge view jumps to the merge inside the view (or, for
+    /// a commit on the view's line, to the header of the view) and stays
+    /// in the view; `M` goes back.
+    #[test]
+    fn m_inside_a_merge_view_jumps_to_the_merge_in_the_view() {
+        let mut app = app_with(pull_request_with_merges(), "feat-in-view-m");
+        app.select_commit_idx(6);
+        app.drill_into_merge_of_selected();
+        app.jump_to_merge_point();
+        assert_eq!(app.drill_stack.len(), 1, "the view stays");
+        assert_eq!(app.selected_commit_index(), Some(5));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Merged via hash5 subject-5 (inside this view). M: back")
+        );
+        app.jump_back_from_merge_point();
+        assert_eq!((app.selected_commit_index(), app.drill_stack.len()), (Some(6), 1));
+        // On the line of the view: the header, which is the merge of the view.
+        app.select_commit_idx(5);
+        app.jump_to_merge_point();
+        assert_eq!(app.drill_stack.len(), 1);
+        assert_eq!(app.list_state.selected(), Some(0), "the header row");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Merged via hash1 subject-1 (the merge of this view). M: back")
+        );
+        // Outside a view nothing changed: the merge on the mainline.
+        app.drill_back();
+        app.select_commit_idx(6);
+        app.jump_to_merge_point();
+        assert_eq!(app.selected_commit_index(), Some(1));
+        assert!(app.status_message.as_deref().unwrap().starts_with("Merged via hash1 subject-1"));
+        assert!(!app.status_message.as_deref().unwrap().contains("view"));
+    }
 
     /// The selected commit is what the actions work on; a row that is no
     /// commit gives none.

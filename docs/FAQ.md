@@ -78,6 +78,7 @@ file, and `just check` fails on a number out of order.
 | 2.6 | How do I clear one search field? | `Alt+Backspace` (mac: `Option+Delete`) or `Ctrl+U` | [README](../README.md#search-clearing-an-input-field) |
 | 2.7 | Which commits touched this file? | `/`, then the File field; it completes paths with `Tab` | |
 | 2.8 | I am inside a merge (after `Enter` on it). What does `/` search? | the commits of that view only — the popup title says "Search this merge view". To search everything: `Backspace` out of the view (the search of the list outside is back as it was, inputs and results), then `/` `Enter` | [README](../README.md#search-inside-a-merge-view) |
+| 2.9 | Inside a merge view, `\\` on a commit said "Already showing the merge of this commit". How do I open the merge inside it? | it does that now: inside a view `\\` opens the merge *inside the view* that brought the commit in, one level down with each press (`Backspace` comes back up); `m` jumps to that merge row. Only a commit on the view's own line has nothing below it | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
 
 ## 3. Changing history
 

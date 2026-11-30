@@ -201,6 +201,18 @@ status line says which). Commits on the mainline itself report "committed
 directly". Pairs well with `Enter` (drill into everything that PR brought) and
 `[` `]` `{` `}` topology jumps.
 
+A pull request often has merges of its own (on linux nearly every one
+does). Inside a merge view both keys look in the view first:
+
+| Key, inside a merge view | On a commit a merge inside the view brought in | On a commit of the view's own line |
+|---|---|---|
+| `\` (or `Shift+Enter`) | opens that merge: one level down, the cursor stays on the commit. The title shows the way: `Commits ▸ ebb7a8dc (50) ▸ 889dd444 (5)` | nothing below: `Already showing the merge of this commit` |
+| `m` | jumps to that merge row, in the view | jumps to the header row, the merge of the view; `m` there leaves the view for the merge on the mainline |
+
+So `\` goes down a level with each press and `Backspace` comes back up;
+`m` climbs a level with each press and `M` returns. Outside a merge
+view both mean the merge on the mainline, as before.
+
 ## Move a commit up or down (`E`)
 
 Press `E` (Shift+e) on a commit, slide it with `↑`/`↓` (live preview, git untouched), `Enter`

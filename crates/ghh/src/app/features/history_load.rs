@@ -1770,33 +1770,38 @@ mod tests {
         assert_eq!(app.search.values[SearchField::Quick.index()], "fix", "the input of that list");
     }
 
-    /// M pressed again inside the view it opened: same merge, so no second
-    /// level is stacked; the commit stays selected.
+    /// `\` pressed again inside the view it opened goes one level down,
+    /// to the merge inside the view that brought the commit in; pressed
+    /// once more there, where the commit is on the view's own line, it
+    /// stacks nothing. The commit stays selected all the way.
     #[test]
-    fn drill_into_containing_merge_twice_does_not_stack() {
+    fn drill_into_containing_merge_again_goes_one_level_down_and_stops() {
         let mut app = test_app_with(nested_merge_chain(), "drill-merge-twice");
         app.select_commit_idx(5);
         app.drill_into_merge_of_selected();
         assert_eq!(app.drill_stack.len(), 1);
+        assert_eq!(app.drill_stack[0].merge_hash, "hash1", "the merge on the mainline");
 
         app.drill_into_merge_of_selected();
+        assert_eq!(app.drill_stack.len(), 2);
+        assert_eq!(app.drill_stack[1].merge_hash, "hash2", "the merge inside that view");
         app.drill_into_merge_of_selected();
-        assert_eq!(
-            app.drill_stack.len(),
-            1,
-            "same merge must not be drilled again"
-        );
+        app.drill_into_merge_of_selected();
+        assert_eq!(app.drill_stack.len(), 2, "the same merge is not opened again");
         assert_eq!(app.selected_commit_index(), Some(5));
 
-        // One Backspace is enough to be out.
+        // A Backspace a level.
+        app.drill_back();
+        assert_eq!(app.drill_stack.len(), 1);
         app.drill_back();
         assert!(app.drill_stack.is_empty());
     }
 
-    /// M from a deeper level whose containing merge is an OUTER level
-    /// already on the stack: return to that level, do not nest it again.
+    /// `\` in a view of a merge inside a view, on a commit of that inner
+    /// view's own line: the inner merge brought it in and is open, so
+    /// nothing moves — `\` only ever goes down, Backspace goes up.
     #[test]
-    fn drill_into_containing_merge_returns_to_open_outer_level() {
+    fn drill_into_containing_merge_stays_in_the_inner_view() {
         use crate::app::models::VisibleRow;
         let mut app = test_app_with(nested_merge_chain(), "drill-merge-outer");
         app.select_commit_idx(1);
@@ -1817,31 +1822,19 @@ mod tests {
         app.list_state.select(Some(inner_row));
 
         app.drill_into_merge_of_selected();
-        assert_eq!(
-            app.drill_stack.len(),
-            1,
-            "back at the open level of merge 1"
-        );
-        assert_eq!(
-            app.drill_stack.last().map(|f| f.merge_hash.as_str()),
-            Some("hash1")
-        );
+        assert_eq!(app.drill_stack.len(), 2, "still in the view of merge 2");
         assert_eq!(app.selected_commit_index(), Some(5));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Already showing the merge of this commit (hash2). Backspace: back.")
+        );
     }
 
-    /// m in the flat view: selection lands on the merge row.
+    /// m in the view of the mainline merge: a commit a merge inside the
+    /// view brought in goes to that merge; a commit on the view's own line
+    /// goes to the DrillHeader row, the merge of the view. The view stays.
     #[test]
-    fn merge_jump_selects_merge_in_flat_view() {
-        let mut app = test_app_with(nested_merge_chain(), "mp-flat");
-        app.select_commit_idx(5);
-        app.jump_to_merge_point();
-        assert_eq!(app.list_state.selected(), Some(1));
-    }
-
-    /// m while drilled into the mainline merge itself: the merge is the
-    /// DrillHeader row — selection lands on it, drill view preserved.
-    #[test]
-    fn merge_jump_selects_drill_header_when_merge_is_the_scope() {
+    fn merge_jump_inside_a_view_finds_the_merge_in_the_view_or_its_header() {
         let mut app = test_app_with(nested_merge_chain(), "mp-header");
         app.select_commit_idx(1);
         app.drill_into_selected();
@@ -1855,6 +1848,10 @@ mod tests {
         app.list_state.select(Some(inner_row));
         app.jump_to_merge_point();
         assert!(!app.drill_stack.is_empty(), "should stay drilled");
+        assert_eq!(app.selected_commit_index(), Some(2), "the merge inside the view that brought 5 in");
+        // That merge is on the line of the view: its merge is the header.
+        app.jump_to_merge_point();
+        assert!(!app.drill_stack.is_empty(), "should stay drilled");
         assert_eq!(
             app.list_state.selected(),
             Some(0),
@@ -1862,8 +1859,9 @@ mod tests {
         );
     }
 
-    /// m while drilled into a sub-merge whose PR merge lives outside the
-    /// scope: the drill view is exited and the merge row selected.
+    /// m in the view of a sub-merge, on a commit of its line: first to the
+    /// header (the merge of the view); m on the header, whose own merge
+    /// lives outside the view, leaves the view and selects that merge row.
     #[test]
     fn merge_jump_leaves_drill_when_merge_is_outside_scope() {
         let mut app = test_app_with(nested_merge_chain(), "mp-outside");
@@ -1876,6 +1874,9 @@ mod tests {
             .position(|row| matches!(row, crate::app::models::VisibleRow::Commit { idx, .. } if *idx == 5))
             .expect("commit 5 in M2 scope");
         app.list_state.select(Some(inner_row));
+        app.jump_to_merge_point();
+        assert_eq!(app.drill_stack.len(), 1, "still in the view of M2");
+        assert_eq!(app.list_state.selected(), Some(0), "on its header");
         app.jump_to_merge_point();
         assert!(app.drill_stack.is_empty(), "drill should be exited");
         assert_eq!(
@@ -1944,11 +1945,16 @@ mod tests {
                 .position(|line| line.starts_with(start))
                 .unwrap_or_else(|| panic!("{start:?} missing from help"))
         };
+        // In this order under the header; the lines between them are
+        // the second and third lines of a key (what it does in a merge view).
         let header = at("── Merges and branches");
         assert_eq!(at("m  "), header + 1);
-        assert_eq!(at("M  "), header + 2);
-        assert_eq!(at("\\, S-Enter"), header + 3);
-        assert_eq!(at("b / t"), header + 4);
+        let order = [at("m  "), at("M  "), at("\\, S-Enter"), at("b / t")];
+        assert!(order.is_sorted(), "{order:?}");
+        for between in &lines[order[0] + 1..order[3]] {
+            let key_line = ["M  ", "\\, S-Enter"].iter().any(|key| between.starts_with(key));
+            assert!(key_line || between.starts_with("           "), "{between:?}");
+        }
     }
 
     /// M after m: back on the commit the jump started from, once.

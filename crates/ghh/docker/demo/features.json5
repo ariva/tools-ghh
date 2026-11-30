@@ -14,7 +14,9 @@
 // title     what the user gets, in a few words (also the heading's anchor)
 // keys      the keys that do it
 // text      two to five plain sentences
-// stills    pictures: file under docs/assets/features/, and what it shows
+// stills    pictures: file under docs/assets/features/, and what it shows;
+//           `by_hand: true` for one the scene cannot take (terminal
+//           graphics): `just features-kitty` takes those, on the host
 // scene     scenes/<scene>.tape in this folder, which shows it
 // in_demo   part of the demo film (docs/assets/demo.gif), not only of the document
 {
@@ -25,6 +27,8 @@
       more: [
         { label: "Views", link: "../README.md#views-1--7-0" },
         { label: "Changed files beside the diff", link: "../README.md#changed-files-beside-the-diff" },
+        { label: "ghh on the Linux kernel", link: "../README.md#ghh-on-the-linux-kernel" },
+        { label: "Stats for nerds", link: "STATS-FOR-NERDS.md" },
       ],
       features: [
         {
@@ -40,10 +44,26 @@
           id: "diff-pane",
           title: "What a commit changed, beside the list",
           keys: "`v`, `Tab`",
-          text: "`v` opens the diff of the selected commit beside the list: the commit's info on top, the changed files in a column, the patch next to it. Select a file to see only its part, or scroll the whole patch. `Tab` moves between the panes; every border can be dragged with the mouse, and the sizes are remembered.",
+          text: "The diff of the selected commit stands beside the list: the commit's info on top, the changed files in a column, the patch next to it. `v` hides it and shows it again. Select a file to see only its part, or scroll the whole patch. `Tab` moves between the panes; every border can be dragged with the mouse, and the sizes are remembered.",
           stills: [{ file: "commit-list-diff.png", alt: "Diff pane: commit info, changed files column and the patch" }],
           scene: "commit-list",
           in_demo: true,
+        },
+        {
+          id: "diff-look",
+          title: "Line numbers, wrapped lines and sideways scroll in every diff",
+          keys: "`#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$`",
+          text: "Every line of a patch has its number in the file before the change and after it; `#` hides them. A line longer than the pane is cut, and `Shift+→` or `)` moves the patch sideways, `$` to the end of the longest line, `^` back; the sideways wheel does the same. `~` wraps long lines instead. The same keys work in every diff: commits, staging, stashes, branches, undo. Two settings keep your choice.",
+          stills: [{ file: "diff-wrap.png", alt: "The patch with line numbers and its long lines wrapped" }],
+          scene: "commit-list",
+          in_demo: true,
+        },
+        {
+          id: "speed",
+          title: "Fast on huge repositories",
+          keys: "",
+          text: "The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.",
+          scene: "commit-list",
         },
       ],
     },
@@ -64,7 +84,7 @@
           id: "merge-view",
           title: "Only what one merge brought in",
           keys: "`Enter` on a merge, `Backspace`",
-          text: "`Enter` on a merge shows only the commits of that pull request, as a list of its own; `Backspace` or `Esc` returns to the whole history. A search started there looks at those commits only.",
+          text: "`Enter` on a merge shows only the commits of that pull request, as a list of its own; `Backspace` or `Esc` returns to the whole history. A search started there looks at those commits only, and every view keeps a search of its own: back outside, the search of the whole list is as you left it. A reload and a rewrite keep the views and their searches.",
           stills: [{ file: "merge-view.png", alt: "Merge view: only the commits of one pull request" }],
           scene: "merge",
           in_demo: true,
@@ -84,6 +104,7 @@
       title: "Search",
       more: [
         { label: "Search inside a merge view", link: "../README.md#search-inside-a-merge-view" },
+        { label: "File search on a large repository", link: "../README.md#file-search-on-a-large-repository" },
         { label: "FAQ: finding commits", link: "FAQ.md#2-finding-commits" },
       ],
       features: [
@@ -91,7 +112,7 @@
           id: "search",
           title: "Search by text, hash, author, date, file, branch or tag",
           keys: "`/`, `Enter`, `n` `N`",
-          text: "`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them.",
+          text: "`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type, and several values are joined with OR. The whole popup works from the keyboard: `Tab` walks it from top to bottom, `→` at the end of a field reaches its `[ OR ]` and `[ clear ]`. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them. A search for a file on a large repository does not hold ghh: it runs beside it.",
           stills: [
             { file: "search-popup.png", alt: "Search popup with its fields and suggestions" },
             { file: "search-matches.png", alt: "Matches highlighted in the commit list" },
@@ -183,7 +204,7 @@
           id: "branches",
           title: "Local branches, remote branches and tags as lists",
           keys: "`2` `3` `4` (or `B`, `T`), `o`",
-          text: "Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence.",
+          text: "Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line.",
           stills: [
             { file: "branches-local.png", alt: "Local branches with upstream state and the Merged column" },
             { file: "branches-remote.png", alt: "Remote branches" },
@@ -388,8 +409,12 @@
           id: "image-preview",
           title: "A changed image is shown as a picture",
           keys: "`v`, `s`",
-          text: "A binary file in a diff says how large it was and is, and from when. When it is an image, the picture follows: the version before and the one after side by side, drawn with coloured half blocks. Coarse, but enough to see which picture it is and that it changed, in any terminal. In kitty and Ghostty the terminal draws the real picture instead. A setting switches it off.",
-          stills: [{ file: "image-diff.png", alt: "A changed image in staging: size and date before and after, the two pictures side by side" }],
+          text: "A binary file in a diff says how large it was and is, and from when. When it is an image, the picture follows: the version before and the one after side by side, drawn with coloured half blocks. Coarse, but enough to see which picture it is and that it changed, in any terminal. In kitty and Ghostty the terminal draws the real picture instead: the second and third picture show one changed image, a screenshot of ghh, both ways. A setting chooses between them or switches pictures off.",
+          stills: [
+            { file: "image-diff.png", alt: "A changed image in staging: size and date before and after, the two pictures side by side" },
+            { file: "image-diff-kitty.png", alt: "In kitty: the terminal draws the real picture, before and after", by_hand: true },
+            { file: "image-diff-blocks.png", alt: "The same change drawn with half blocks, as in any other terminal", by_hand: true },
+          ],
           scene: "picture",
           in_demo: true,
         },
@@ -406,7 +431,7 @@
           id: "help",
           title: "Every screen lists its own keys",
           keys: "`h` or `?`",
-          text: "`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time.",
+          text: "`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch.",
           stills: [{ file: "help.png", alt: "The help of the commit list" }],
           scene: "help",
         },

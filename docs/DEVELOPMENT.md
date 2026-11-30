@@ -115,6 +115,7 @@ the interface as it is:
 | `just features` | the pictures in `docs/assets/features/` and `docs/FEATURES.md` | every scene |
 | `just features pull staging` | the pictures of those scenes, and the document | the named scenes |
 | `just features-doc` | `docs/FEATURES.md` and the table of all features (`crates/ghh/docker/demo/docs/FEATURES-LIST.md`), no recording (seconds) | the features list |
+| `just features-kitty` | `image-diff-kitty.png` and `image-diff-blocks.png`: the pictures marked `by_hand`, which the recorder cannot take (no terminal graphics). On the host, in a kitty window; not part of `just features` or `just media` | `crates/ghh/docker/demo/kitty-stills` |
 | `just demo` | `docs/assets/demo.gif`, the clip at the top of the README | the scenes marked `in_demo` |
 | `just media` | all of it | |
 

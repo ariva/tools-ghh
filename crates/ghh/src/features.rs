@@ -70,6 +70,12 @@ pub struct Still {
     pub file: String,
     /// What the picture shows (alt text).
     pub alt: String,
+    /// Not taken by the scene: the recorder cannot show it (it has no
+    /// terminal graphics). `just features-kitty` takes these on the host.
+    // Read by the tests only: they do not look for it in the scene.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[serde(default)]
+    pub by_hand: bool,
 }
 
 /// The compiled-in list, parsed. Panics when the file is not valid; the
@@ -254,8 +260,9 @@ mod tests {
         assert!(!list.scenes(true).is_empty(), "the demo shows something");
     }
 
-    /// The pictures: each one a feature names is taken by its scene and
-    /// is in the repository; each one a scene takes is named by a feature.
+    /// The pictures: each one a feature names is taken by its scene (or
+    /// marked `by_hand`) and is in the repository; each one a scene takes
+    /// is named by a feature.
     #[test]
     fn stills_are_taken_named_and_there() {
         let list = list();
@@ -266,14 +273,16 @@ mod tests {
             for still in &feature.stills {
                 assert!(!still.alt.trim().is_empty(), "{}: alt text", still.file);
                 assert!(
-                    tape.lines().any(|line| line.trim() == format!("Screenshot {}", still.file)),
+                    still.by_hand
+                        || tape.lines().any(|line| line.trim() == format!("Screenshot {}", still.file)),
                     "{}: scene {} does not take {}",
                     feature.id,
                     feature.scene,
                     still.file
                 );
                 let picture = root().join("docs/assets/features").join(&still.file);
-                assert!(picture.exists(), "{} is not recorded: just features", still.file);
+                let recipe = if still.by_hand { "just features-kitty" } else { "just features" };
+                assert!(picture.exists(), "{} is not recorded: {recipe}", still.file);
                 named.insert(still.file.clone());
             }
         }

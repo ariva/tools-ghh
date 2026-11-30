@@ -61,6 +61,8 @@ repositories: [docs/STATS-FOR-NERDS.md](docs/STATS-FOR-NERDS.md).
 
 ## Install
 
+Rust 1.100.0 or newer is needed (with `cargo`): [how to install Rust](https://www.rust-lang.org/tools/install). Check yours with `rustc --version`; `rustup update` brings it up to date.
+
 It builds the binary from the source and installs it to `~/.cargo/bin/ghh` (or `$CARGO_HOME/bin` if set).
 
 ```sh

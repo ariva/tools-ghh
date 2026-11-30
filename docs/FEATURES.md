@@ -20,11 +20,23 @@ ghh opens on the history of the repository: hash, date, author and message of ev
 
 Keys: `v`, `Tab`
 
-`v` opens the diff of the selected commit beside the list: the commit's info on top, the changed files in a column, the patch next to it. Select a file to see only its part, or scroll the whole patch. `Tab` moves between the panes; every border can be dragged with the mouse, and the sizes are remembered.
+The diff of the selected commit stands beside the list: the commit's info on top, the changed files in a column, the patch next to it. `v` hides it and shows it again. Select a file to see only its part, or scroll the whole patch. `Tab` moves between the panes; every border can be dragged with the mouse, and the sizes are remembered.
 
 <p><img src="assets/features/commit-list-diff.png" alt="Diff pane: commit info, changed files column and the patch" width="860"></p>
 
-→ [Views](../README.md#views-1--7-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff)
+### Line numbers, wrapped lines and sideways scroll in every diff
+
+Keys: `#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$`
+
+Every line of a patch has its number in the file before the change and after it; `#` hides them. A line longer than the pane is cut, and `Shift+→` or `)` moves the patch sideways, `$` to the end of the longest line, `^` back; the sideways wheel does the same. `~` wraps long lines instead. The same keys work in every diff: commits, staging, stashes, branches, undo. Two settings keep your choice.
+
+<p><img src="assets/features/diff-wrap.png" alt="The patch with line numbers and its long lines wrapped" width="860"></p>
+
+### Fast on huge repositories
+
+The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.
+
+→ [Views](../README.md#views-1--7-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel) · [Stats for nerds](STATS-FOR-NERDS.md)
 
 ## Finding your way
 
@@ -40,7 +52,7 @@ On any commit, `m` jumps to the merge that brought it into the main line — the
 
 Keys: `Enter` on a merge, `Backspace`
 
-`Enter` on a merge shows only the commits of that pull request, as a list of its own; `Backspace` or `Esc` returns to the whole history. A search started there looks at those commits only.
+`Enter` on a merge shows only the commits of that pull request, as a list of its own; `Backspace` or `Esc` returns to the whole history. A search started there looks at those commits only, and every view keeps a search of its own: back outside, the search of the whole list is as you left it. A reload and a rewrite keep the views and their searches.
 
 <p><img src="assets/features/merge-view.png" alt="Merge view: only the commits of one pull request" width="860"></p>
 
@@ -60,7 +72,7 @@ Keys: `Space`
 
 Keys: `/`, `Enter`, `n` `N`
 
-`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them.
+`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type, and several values are joined with OR. The whole popup works from the keyboard: `Tab` walks it from top to bottom, `→` at the end of a field reaches its `[ OR ]` and `[ clear ]`. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them. A search for a file on a large repository does not hold ghh: it runs beside it.
 
 <p><img src="assets/features/search-popup.png" alt="Search popup with its fields and suggestions" width="860"></p>
 
@@ -74,7 +86,7 @@ Keys: `z`, `Z`
 
 <p><img src="assets/features/search-filter.png" alt="The commit list filtered to the search matches" width="860"></p>
 
-→ [Search inside a merge view](../README.md#search-inside-a-merge-view) · [FAQ: finding commits](FAQ.md#2-finding-commits)
+→ [Search inside a merge view](../README.md#search-inside-a-merge-view) · [File search on a large repository](../README.md#file-search-on-a-large-repository) · [FAQ: finding commits](FAQ.md#2-finding-commits)
 
 ## Uncommitted work
 
@@ -132,7 +144,7 @@ The stashes view lists every stash with what it holds. `a` applies one and keeps
 
 Keys: `2` `3` `4` (or `B`, `T`), `o`
 
-Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence.
+Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line.
 
 <p><img src="assets/features/branches-local.png" alt="Local branches with upstream state and the Merged column" width="860"></p>
 
@@ -304,9 +316,13 @@ The Options view lists every setting with its value; the pane beside it says wha
 
 Keys: `v`, `s`
 
-A binary file in a diff says how large it was and is, and from when. When it is an image, the picture follows: the version before and the one after side by side, drawn with coloured half blocks. Coarse, but enough to see which picture it is and that it changed, in any terminal. In kitty and Ghostty the terminal draws the real picture instead. A setting switches it off.
+A binary file in a diff says how large it was and is, and from when. When it is an image, the picture follows: the version before and the one after side by side, drawn with coloured half blocks. Coarse, but enough to see which picture it is and that it changed, in any terminal. In kitty and Ghostty the terminal draws the real picture instead: the second and third picture show one changed image, a screenshot of ghh, both ways. A setting chooses between them or switches pictures off.
 
 <p><img src="assets/features/image-diff.png" alt="A changed image in staging: size and date before and after, the two pictures side by side" width="860"></p>
+
+<p><img src="assets/features/image-diff-kitty.png" alt="In kitty: the terminal draws the real picture, before and after" width="860"></p>
+
+<p><img src="assets/features/image-diff-blocks.png" alt="The same change drawn with half blocks, as in any other terminal" width="860"></p>
 
 ### Earlier messages and names come back
 
@@ -320,7 +336,7 @@ What you typed as commit messages, branch names and tag names is remembered per 
 
 Keys: `h` or `?`
 
-`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time.
+`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch.
 
 <p><img src="assets/features/help.png" alt="The help of the commit list" width="860"></p>
 

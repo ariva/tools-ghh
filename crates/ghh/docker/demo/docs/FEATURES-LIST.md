@@ -8,6 +8,8 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 |---|---|---|
 | [History as a graph, one row per commit](../../../../../docs/FEATURES.md#history-as-a-graph-one-row-per-commit) | `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `o` | yes |
 | [What a commit changed, beside the list](../../../../../docs/FEATURES.md#what-a-commit-changed-beside-the-list) | `v`, `Tab` | yes |
+| [Line numbers, wrapped lines and sideways scroll in every diff](../../../../../docs/FEATURES.md#line-numbers-wrapped-lines-and-sideways-scroll-in-every-diff) | `#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$` | yes |
+| [Fast on huge repositories](../../../../../docs/FEATURES.md#fast-on-huge-repositories) |  |  |
 | [Which pull request brought this commit in](../../../../../docs/FEATURES.md#which-pull-request-brought-this-commit-in) | `m`, `M` | yes |
 | [Only what one merge brought in](../../../../../docs/FEATURES.md#only-what-one-merge-brought-in) | `Enter` on a merge, `Backspace` | yes |
 | [Fold a merged branch away](../../../../../docs/FEATURES.md#fold-a-merged-branch-away) | `Space` | yes |

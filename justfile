@@ -68,6 +68,11 @@ features-doc:
     cargo run -q -p tool-ghh -- features --list-markdown > crates/ghh/docker/demo/docs/FEATURES-LIST.md.new
     mv crates/ghh/docker/demo/docs/FEATURES-LIST.md.new crates/ghh/docker/demo/docs/FEATURES-LIST.md
 
+# the pictures the recorder cannot take (`by_hand` in the features list): a changed image as kitty draws it and as half blocks. On the host: needs kitty, ImageMagick and an X11 display; a kitty window opens twice for a few seconds
+features-kitty:
+    RUSTC_WRAPPER= cargo build --release
+    crates/ghh/docker/demo/kitty-stills target/release/ghh docs/assets/features
+
 # the demo film docs/assets/demo.gif: the scenes the features list marks `in_demo` — those without `# setup:` lines first, in its order, in one session; then each scene that needs the repository prepared, after a restart of ghh
 demo:
     docker build -f crates/ghh/docker/demo/Dockerfile -t ghh-demo .

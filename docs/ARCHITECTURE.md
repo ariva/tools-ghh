@@ -298,7 +298,8 @@ All three are used on purpose.
   the ignored test `both_readers_agree_on_a_whole_repository`. What
   gitoxide cannot open or read, libgit2 reads, silently. It is not
   used for anything else: it has no patch text, no index editing, no
-  reset, and is no faster for diffs or status (tickets G-0031, G-0032).
+  reset, and is no faster for diffs or status. What the load costs
+  today, time and memory: [STATS-FOR-NERDS.md](STATS-FOR-NERDS.md).
 - A hidden setting for diagnosis, in no list, example or settings doc:
   `"history_reader": "libgit2"` in the settings file (under `defaults`
   or a repository) makes libgit2 read all commits again, as before

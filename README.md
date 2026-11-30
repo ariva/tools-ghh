@@ -23,15 +23,9 @@ any order, also after a restart.
 
 **One of the fastest Git tools around, also on large repositories.** Every
 key is answered within milliseconds, on a history of a million commits
-too: walking the list never waits for git. History streams in while
-you already work, rows are built only when they scroll into view, and
-whole-graph answers, like the PR merge of every commit, take a single pass.
-Diffs are read in the background, the selected commit first and the rows
-around the cursor ahead of you (`preload_diffs`), so a key never waits for
-one. The very first start in a huge repository shows the newest commits
-at once, by date, while git puts the whole history in order; ghh then
-writes git's commit-graph, and every later start is ordered from the
-first row. In numbers: [ghh on the Linux kernel](#ghh-on-the-linux-kernel).
+too. The Linux kernel, 1.5 million commits: first page in ~50 ms, the whole
+history in a few seconds, and you work while it loads. More numbers:
+[ghh on the Linux kernel](#ghh-on-the-linux-kernel).
 
 ![ghh on a made-up repository: the commit list and its diff pane, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, the undo list](docs/assets/demo.gif)
 
@@ -60,8 +54,10 @@ pack. ghh opens it like any other.
 |---|---|
 | ![The status line after a search by author: "Search: 47443 matches in 80 ms"](docs/assets/linux/ghh_linux_search.png) | ![Row 1,509,132 of the list, Linux-2.6.12-rc2: 17,291 files, 6,718,755 lines added; the file CREDITS picked in the Files column, its diff with line numbers](docs/assets/linux/ghh_last_commit_view.png) |
 
-Measured on an Intel Xeon W-1290 (10 cores), disk cache warm, git's
-commit-graph in place. Your numbers will differ; the shape will not.
+Measured on my machine from 2021, an Intel Xeon W-1290 (10 cores), disk
+cache warm, git's commit-graph in place. Your numbers will differ; the
+shape will not. Every number, memory and binary size included, on four
+repositories: [docs/STATS-FOR-NERDS.md](docs/STATS-FOR-NERDS.md).
 
 ## Install
 
@@ -884,6 +880,7 @@ Nothing found is not an error: it says so and exits with 0 (`--json` prints
 | [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md) | branches and tags: the lists, and how switching, deleting and undo will work |
 | [docs/SETTINGS.md](docs/SETTINGS.md) | every settings key |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how the code is put together, module by module, and why |
+| [docs/STATS-FOR-NERDS.md](docs/STATS-FOR-NERDS.md) | measurements on four repositories, small to the Linux kernel: load time, memory, binary size |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | building, testing, adding a feature |
 | [docs/CODING-STYLE.md](docs/CODING-STYLE.md) | the rules new code follows |
 

@@ -380,6 +380,16 @@ pub struct RepoSettings {
     /// Default true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_line_numbers: Option<bool>,
+    /// Which library reads the commits when the history is loaded:
+    /// "gitoxide" (default; libgit2 still reads what gitoxide cannot) or
+    /// "libgit2" (as before gitoxide was added). The list is the same.
+    ///
+    /// Hidden on purpose: not in the Options view, not in the example
+    /// file, not in docs/SETTINGS.md. The fast reader is what a user
+    /// gets; this is for diagnosis, written by hand into the settings
+    /// file (docs/ARCHITECTURE.md says how).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_reader: Option<String>,
 }
 
 impl RepoSettings {
@@ -418,6 +428,7 @@ impl RepoSettings {
         take!(image_preview);
         take!(diff_wrap);
         take!(diff_line_numbers);
+        take!(history_reader);
         take!(input_history);
         take!(input_history_keep);
         take!(complete_from_repo);
@@ -735,6 +746,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.diff_line_numbers, &defaults.diff_line_numbers, true) {
         entry.diff_line_numbers = None;
+    }
+    if same(&entry.history_reader, &defaults.history_reader, "gitoxide".into()) {
+        entry.history_reader = None;
     }
     if same(&entry.input_history, &defaults.input_history, true) {
         entry.input_history = None;

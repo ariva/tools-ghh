@@ -20,6 +20,7 @@ chrono = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
 git2 = { workspace = true }
+gix = { workspace = true }
 image = { workspace = true }
 ratatui-image = { workspace = true }
 json5 = { workspace = true }

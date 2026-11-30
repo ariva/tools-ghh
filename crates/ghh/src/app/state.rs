@@ -338,9 +338,11 @@ impl App {
         let head_hash = git::head_commit_hash(&repo_path);
         let ref_labels = git::load_ref_labels(&repo_path);
         let preload = crate::app::features::diff_preload::Preload::start(repo_path.clone());
+        // Before the load starts: it asks which library reads the commits.
+        let settings = Settings::load(&repo_path);
+        git::set_history_reader_libgit2(settings.resolved.history_reader.as_deref() == Some("libgit2"));
         let initial_history_loader_rx =
             spawn_initial_history_loader(repo_path.clone(), commit_sort);
-        let settings = Settings::load(&repo_path);
         let commit_list_view = match settings.resolved.view.as_deref() {
             Some("simple") => CommitListView::Simple,
             Some("graph") => CommitListView::Graph,
@@ -613,6 +615,8 @@ impl App {
         self.undo.set_keep(resolved.undo_keep);
         self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
         self.apply_image_preview();
+        // For the next load of the history (`r`, another order).
+        git::set_history_reader_libgit2(resolved.history_reader.as_deref() == Some("libgit2"));
         self.load_input_history();
         // The views that are open follow their pane switch.
         let panes = self.side_panes;

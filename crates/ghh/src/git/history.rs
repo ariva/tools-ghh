@@ -1,5 +1,5 @@
 //! Commit history: loading the commit list (order from `git rev-list`,
-//! metadata from libgit2), what a commit changed (stats, diff, patch, file
+//! the commits read through gitoxide, see `commit_reader.rs`), what a commit changed (stats, diff, patch, file
 //! search), and the two rewrites done in-process — editing a commit and
 //! squashing a range.
 
@@ -281,7 +281,7 @@ pub fn load_commits(repo_path: &Path, sort: CommitSort) -> Result<Vec<CommitInfo
 /// only: the e-mail and the full message are read when something asks for
 /// them, and `parent_indices` stays `None` until the caller resolves the ids
 /// to list positions.
-fn read_commit_info(repo: &Repository, oid: Oid) -> Result<(CommitInfo, Vec<Oid>)> {
+pub(crate) fn read_commit_info(repo: &Repository, oid: Oid) -> Result<(CommitInfo, Vec<Oid>)> {
     let commit = repo.find_commit(oid)?;
     let author = commit.author();
     let time = author.when();
@@ -329,7 +329,12 @@ where
 {
     use std::io::BufRead;
     let open_started = Instant::now();
-    let repo = Repository::discover(repo_path)?;
+    // No repository here: the error of libgit2, as before gitoxide.
+    Repository::discover(repo_path)?;
+    // The commits are read through gitoxide where it can, the way libgit2
+    // reads them (`git/commit_reader.rs`).
+    let reader = super::commit_reader::HistoryReader::open(repo_path);
+    let mut first_rows = reader.thread();
     let mut child = Command::new("git")
         .arg("-C")
         .arg(repo_path)
@@ -379,7 +384,7 @@ where
         let Ok(oid) = Oid::from_str(line?.trim()) else {
             continue;
         };
-        let (info, parents) = read_commit_info(&repo, oid)?;
+        let (info, parents) = first_rows.read(oid)?;
         commits.push(info);
         parent_oids.push(parents);
         oid_to_index.insert(oid, commits.len() - 1);
@@ -414,9 +419,9 @@ where
     }
 
     // Bulk phase: drain the remaining OIDs (23 MB of hex lines on a 568k
-    // repo — order only), then read commit metadata in parallel. Each worker
-    // opens its own Repository; chunks keep walk order, so batch prefixes
-    // stay stable.
+    // repo — order only), then read commit metadata in parallel. The
+    // workers share the object database; chunks keep walk order, so batch
+    // prefixes stay stable.
     let remaining: Vec<Oid> = lines
         .map_while(std::result::Result::ok)
         .filter_map(|line| Oid::from_str(line.trim()).ok())
@@ -443,11 +448,11 @@ where
                 let (parent_chunk, parent_rest) = parent_tail.split_at_mut(slice.len());
                 commit_tail = commit_rest;
                 parent_tail = parent_rest;
-                let path = repo_path.to_path_buf();
+                let reader = &reader;
                 handles.push(s.spawn(move || -> Result<()> {
-                    let repo = Repository::discover(&path)?;
+                    let mut rows = reader.thread();
                     for (i, &oid) in slice.iter().enumerate() {
-                        let (info, parents) = read_commit_info(&repo, oid)?;
+                        let (info, parents) = rows.read(oid)?;
                         commit_chunk[i] = info;
                         parent_chunk[i] = parents;
                     }
@@ -470,6 +475,7 @@ where
 
     resolve_parents(&mut commits, &parent_oids, &oid_to_index);
     let read_parse = read_parse_started.elapsed();
+    tracing::info!("history: {} commits read by {}", commits.len(), reader.report());
     let (git_spawn, data_init) = startup_timings
         .take()
         .map(|(spawn, init)| (Some(spawn), Some(init)))

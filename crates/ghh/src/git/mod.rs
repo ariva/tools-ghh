@@ -3,6 +3,7 @@
 //! No TUI code here; the `app` layer calls in through the re-exports below.
 
 pub mod binary;
+pub mod commit_reader;
 pub mod error;
 pub mod graph;
 pub mod graph_engine;
@@ -20,6 +21,7 @@ pub mod watch;
 pub use error::{Error, Result};
 pub use graph::{compute_merge_points, find_branch_commit_indices};
 pub use graph_engine::{ClassicEngine, GraphEngine, GraphEngineKind, TreeEngine};
+pub use commit_reader::set_history_reader_libgit2;
 pub use history::{
     CommitSort, ProgressiveLoadTimings, commit_graph_usable, count_head_commits,
     ensure_commit_graph, load_newest_commits,

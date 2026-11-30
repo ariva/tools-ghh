@@ -47,17 +47,18 @@ pack. ghh opens it like any other.
   50 ms. You scroll and read commits and their diffs while the rest
   streams in; a search, and the jumps that need the whole history (`G`,
   `m`), wait for it.
-- **All 1,509,132 commits in 9.2 seconds**, graph included.
-- **Every commit of one author in 156 ms**: 47,443 matches out of 1.5
+- **All 1,509,132 commits in 5.9 seconds**, graph included.
+- **Every commit of one author in 80 ms**: 47,443 matches out of 1.5
   million; `n` / `N` walk them, `z` shows only them.
 - **`G` goes to commit 1,509,132**, the first one, from 2005 — 17,291
-  files, a diff of 6.8 million lines — and it opens.
+  files, 6.7 million lines added — and it opens; pick a file in the
+  Files column and its part of the diff is there, with line numbers.
 
-![ghh on the Linux kernel: the status line says "Full history loaded in 9.21s: 1,509,132 (1.5M) commits"](docs/assets/linux/ghh_linux_load_repo.png)
+![ghh on the Linux kernel: the status line says "Full history loaded in 5.89s: 1,509,132 (1.5M) commits"](docs/assets/linux/ghh_linux_load_repo.png)
 
-| A search over 1.5 million commits: 47,443 matches in 156 ms | The last row: the first commit of 2005, 17,291 files |
+| A search over 1.5 million commits: 47,443 matches in 80 ms | The last row: the first commit of 2005, 17,291 files |
 |---|---|
-| ![The status line after a search by author: "Search: 47443 matches in 156 ms"](docs/assets/linux/ghh_linux_search.png) | ![Row 1,509,132 of the list, Linux-2.6.12-rc2, with its 17,291 files and a diff of 6,821,319 lines](docs/assets/linux/ghh_last_commit_view.png) |
+| ![The status line after a search by author: "Search: 47443 matches in 80 ms"](docs/assets/linux/ghh_linux_search.png) | ![Row 1,509,132 of the list, Linux-2.6.12-rc2: 17,291 files, 6,718,755 lines added; the file CREDITS picked in the Files column, its diff with line numbers](docs/assets/linux/ghh_last_commit_view.png) |
 
 Measured on an Intel Xeon W-1290 (10 cores), disk cache warm, git's
 commit-graph in place. Your numbers will differ; the shape will not.
@@ -119,7 +120,7 @@ around both ends, and a mouse click on a name in that line goes there too.
 | `0` | undo list: the recorded branch and tag changes | `u` |
 
 - Every view has its own status line (the last row of the screen): what
-  the commit list said — `Full history loaded in 9.21s: …`, the result of
+  the commit list said — `Full history loaded in 5.89s: …`, the result of
   a search — is there again when you come back from another view, and so
   is what that view said. What the list has to say while another view is
   open (the history finished loading, the session was restored) waits for

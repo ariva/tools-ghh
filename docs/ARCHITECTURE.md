@@ -21,7 +21,7 @@ layers, each knowing only the ones below it:
    keys, mouse, paste, resize              .git, working tree
         |                                        ^
         v                                        |
-  main.rs  event loop                     git/  libgit2 + the git command
+  main.rs  event loop                     git/  libgit2, gitoxide + the git command
         |                                        ^
         v                                        |
   app/input/   dispatch.rs, mouse.rs             |
@@ -57,6 +57,7 @@ layers, each knowing only the ones below it:
 | Path | What it holds |
 |---|---|
 | `main.rs` | CLI (`clap`), the non-interactive `--hash … --mod-*` path, terminal setup and restore, the event loop, the top-level `Error` |
+| `git/commit_reader.rs` | the list row of a commit when the history is loaded: the object through gitoxide, parsed as libgit2 parses it; libgit2 as the fallback |
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
 | `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage/unstage, commit, per-file diff (libgit2) |
@@ -280,12 +281,30 @@ Rules that hold for all of them:
 The same edit is available without the UI: `ghh --hash <h>
 --mod-commit/--mod-author/--mod-email/--mod-date`.
 
-## libgit2 and the git command
+## libgit2, gitoxide and the git command
 
-Both are used on purpose.
+All three are used on purpose.
 
 - libgit2 (`git2`): reading objects, the diff of a commit or of one
   file, staging, and the rewrites above. In-process, no parsing.
+- gitoxide (`gix`, pinned to one version: it has no 1.0 yet): one job,
+  reading the commits when the history is loaded
+  (`git/commit_reader.rs`). On eight threads it reads the 1.5 million
+  commits of linux in a third of the time libgit2 needs, which takes
+  the load from 9.5 s to 6 s (3.0 s to 1.7 s on 570,000 commits). Only
+  its object database is used: the commit object is parsed in ghh, the
+  way libgit2 parses it (subject, author name, time), so the list is
+  the same letter for letter — proven over every commit of linux by
+  the ignored test `both_readers_agree_on_a_whole_repository`. What
+  gitoxide cannot open or read, libgit2 reads, silently. It is not
+  used for anything else: it has no patch text, no index editing, no
+  reset, and is no faster for diffs or status (tickets G-0031, G-0032).
+- A hidden setting for diagnosis, in no list, example or settings doc:
+  `"history_reader": "libgit2"` in the settings file (under `defaults`
+  or a repository) makes libgit2 read all commits again, as before
+  gitoxide. `"gitoxide"` or nothing is the default. The Debug screen
+  (`D`) and the log say which library read
+  (`history: N commits read by gitoxide`).
 - The `git` command: streaming `rev-list` for the history (faster than
   walking in-process on large repositories and easy to read in
   batches), `rebase`, `stash`, file-history search, `commit-graph

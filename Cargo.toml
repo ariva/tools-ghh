@@ -16,6 +16,10 @@ chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
 git2 = "0.19"
+# Reads the commits of the history (git/commit_reader.rs): three to four
+# times faster than libgit2 there (ticket G-0031). Only its object
+# database is used. Pinned: no 1.0 yet, its API changes between releases.
+gix = { version = "=0.91.0", default-features = false, features = ["max-performance", "sha1"] }
 # Pictures in a diff (git/binary.rs): only the formats repositories hold.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # Pictures through a terminal's own graphics (kitty, iTerm2, sixel). 8.1.1 is

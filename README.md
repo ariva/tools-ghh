@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[On the Linux kernel](#ghh-on-the-linux-kernel) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[On the Linux kernel](#ghh-on-the-linux-kernel) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -736,9 +736,10 @@ you back there on the next start:
   back to the default for that one thing; the status line says
   `Session restored. No longer there: the selected commit.` How long the
   history took to load follows on the same line.
-- A search with a file pattern over the whole repository is not run by
-  itself (it asks git for every branch: seconds on a large repository).
-  Its inputs are back; `/` `Enter` runs it.
+- A search with a file pattern over the whole repository of 20,000
+  commits and more comes back a little later than the rest: git reads
+  every branch for it while ghh is already usable
+  ([File search on a large repository](#file-search-on-a-large-repository)).
 - Not restored: open popups and help, a squash, move or edit in
   progress, which pane had the focus, the selected file in staging.
 - Kept in `.git/ghh/session.json` of the repository — state of this
@@ -788,7 +789,7 @@ brought in. A search started there looks at those commits and nothing
 else: the popup title reads "Search this merge view: N commits", `n`/`N`
 and the `z` filter stay inside the view, suggestions come from its
 commits, and a File search asks git for that merge only instead of every
-branch (on a repository of 500k commits: 0.03 s instead of 7 s). The
+branch (on a repository of 570,000 commits: 0.03 s instead of 3.5 s). The
 result line says "this merge view only". No match there says so too;
 `Esc`, then `Backspace` out of the view, and `/` `Enter` searches the whole
 repository with the same input.
@@ -812,9 +813,44 @@ the view you arrive in, Alexey, then Linus.
 A reload (`r`, `o`, a pull) and a rewrite (edit, squash, move, commit)
 keep all of it: the views, and the search of each, run again on the new
 list. An edit or a squash inside a merge view gives that merge another
-hash; the view is still the one of that merge. One search is not run
-again: a File search over the whole repository (seconds on a large one).
-Its inputs are back, `/` `Enter` runs it.
+hash; the view is still the one of that merge. A File search over the
+whole repository is run again too; on a large one its result comes a
+little later ([File search on a large repository](#file-search-on-a-large-repository)).
+
+## File search on a large repository
+
+For a File search over the whole list git reads the history of every
+branch. That takes time, and the time grows with the repository:
+
+| Search (full history) | 570,000 commits | Linux kernel, 1.5 M commits |
+|---|---:|---:|
+| one file | 3.5 s | 11 s |
+| a folder | 4.4 s | 20 s |
+| a glob (`*.rs`) | 4.3 s | minutes |
+| one file, "Full history" off | 0.5 s | 1 – 3 s |
+| inside a merge view | — | under 0.1 s |
+
+ghh does not wait for it. From 20,000 commits on, `Enter` in the search
+popup closes the popup and git works beside ghh: the list, the diffs
+and every other view stay usable, and the status line says
+`Searching files… (6 s), Esc stops it`. When git is done the matches
+are marked and the first one is selected, as after any search; no match
+is said in the status line. The search before is cleared when the new
+one starts, with its `z` filter, and the list goes to its first row.
+
+- `Esc` in the commit list stops the search; so does `Z`, and a new
+  search takes its place.
+- A result that arrives while a popup or another view is open waits:
+  the status line says `File search done: the commit list shows it`,
+  and it is shown when you are back in the list. Nothing moves under a
+  question.
+- A merge view entered meanwhile: the result is the one of the list
+  outside, and is there on the way back.
+- From 200,000 commits on the popup says it before you press `Enter`:
+  `File search over 1,509,132 commits takes time. Esc stops it.`
+- Faster: turn "Full history" off (merges that changed the file are
+  then left out), name a file instead of a glob, or search inside a
+  merge view.
 
 ## Search: clearing an input field
 
@@ -839,6 +875,21 @@ Full clear roster, in reliability order:
 │ ✕ click                            │ everywhere with mouse                        │
 └────────────────────────────────────┴──────────────────────────────────────────────┘
 ```
+
+The `[ OR ]` and `[ clear ]` buttons after a field's text are reached
+from the keyboard too: `→` at the end of the text goes to `[ OR ]`, `→`
+again to `[ clear ]`, `←` comes back. `Enter` or `Space` presses the
+focused button (here `Enter` does not run the search): `[ OR ]` adds
+the joiner and the next term is typed at once, `[ clear ]` drops the
+last alternative, then the field. Any other key is the field's again:
+a letter is typed, `↑` / `↓` / `Tab` go to the next field. ` OR ` can
+also simply be typed.
+
+`Tab` and `↓` walk the popup from top to bottom: the fields, then —
+while the File field has text — the file action (the one in use is
+selected; `←` / `→` change it), the "Full history" checkbox (`Space` or
+`Enter` ticks it), then the buttons `[ Search ]` `[ Cancel ]` `[ Reset ]`
+`[ Help ]` (`←` / `→` between them). `Shift+Tab` and `↑` go back.
 
 Discoverability: the popup's hint line opens with "Alt+Backspace/Ctrl+U: clear
 field", and the Search help section lists it too.

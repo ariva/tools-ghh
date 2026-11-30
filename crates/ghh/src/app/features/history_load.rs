@@ -257,6 +257,7 @@ impl App {
         self.maybe_finish_history_count_load();
         self.maybe_finish_commit_graph_warmup();
         self.maybe_restore_session_late();
+        self.maybe_finish_file_search();
         self.keep_list_status_for_the_list(view_before, said_before);
         self.maybe_finish_details();
     }
@@ -2842,8 +2843,8 @@ mod tests {
         assert_eq!(app.search.matches, vec![0], "old matches survive");
     }
 
-    /// Full-history checkbox: 4th ring slot only with file text; Enter/Space
-    /// toggles it; Right from Reset stops at it (or at Reset when hidden).
+    /// The file action and the full-history checkbox are focus stops only
+    /// with file text, between the fields and the buttons.
     #[test]
     fn full_history_checkbox_focus_and_toggle() {
         use crate::app::features::search::SearchField;
@@ -2872,33 +2873,63 @@ mod tests {
         assert!(app.show_help, "Help button opens the help overlay");
         app.show_help = false;
 
+        // With file text the focus walks the popup top to bottom: from the
+        // last field (Tag) Tab goes to the file action, then to the
+        // checkbox, then to the buttons; ↓ does the same, ↑ goes back.
+        use crate::app::features::search::FileAction;
+        let key = |app: &mut App, code| app.handle_search(KeyEvent::new(code, KeyModifiers::NONE));
+        app.search.button_focus = None;
         app.search.set_field(SearchField::File);
         *app.search.value_mut() = "src/a.rs".into();
-        app.search.button_focus = Some(3);
-        app.handle_search(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.search.button_focus, Some(4), "checkbox reachable now");
-        app.handle_search(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(!app.search.file_full_history, "Enter toggles off");
-        app.handle_search(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
-        assert!(app.search.file_full_history, "Space toggles back on");
-
-        // Slot 5: the action selector; Enter/Space cycles through the actions.
-        use crate::app::features::search::FileAction;
-        app.handle_search(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(
-            app.search.button_focus,
-            Some(5),
-            "action selector reachable"
-        );
+        app.search.set_field(SearchField::Tag);
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.search.button_focus, Some(5), "the file action first");
+        // The action in use is the one selected; ← / → change it, around.
         assert_eq!(app.search.file_action, FileAction::All);
-        app.handle_search(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        key(&mut app, KeyCode::Right);
         assert_eq!(app.search.file_action, FileAction::Added);
-        app.handle_search(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        key(&mut app, KeyCode::Left);
+        key(&mut app, KeyCode::Left);
+        assert_eq!(app.search.file_action, FileAction::Renamed);
+        assert_eq!(app.search.button_focus, Some(5), "the arrows stay on the row");
+        key(&mut app, KeyCode::Right);
+        // Enter / Space step through the actions too.
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char(' '));
         assert_eq!(app.search.file_action, FileAction::Modified);
         for _ in 0..3 {
-            app.handle_search(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            key(&mut app, KeyCode::Enter);
         }
         assert_eq!(app.search.file_action, FileAction::All, "cycle wraps");
+
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.search.button_focus, Some(4), "then the checkbox");
+        key(&mut app, KeyCode::Enter);
+        assert!(!app.search.file_full_history, "Enter toggles off");
+        key(&mut app, KeyCode::Char(' '));
+        assert!(app.search.file_full_history, "Space toggles back on");
+        key(&mut app, KeyCode::Right);
+        assert_eq!(app.search.button_focus, Some(4), "nothing beside the checkbox");
+
+        key(&mut app, KeyCode::Down);
+        assert_eq!(app.search.button_focus, Some(0), "then [ Search ]");
+        key(&mut app, KeyCode::Left);
+        assert_eq!(app.search.button_focus, Some(0), "the buttons end at Search");
+        for _ in 0..5 {
+            key(&mut app, KeyCode::Right);
+        }
+        assert_eq!(app.search.button_focus, Some(3), "and at Help");
+        key(&mut app, KeyCode::Tab);
+        assert_eq!((app.search.button_focus, app.search.field), (None, SearchField::Quick));
+        key(&mut app, KeyCode::BackTab);
+        assert_eq!(app.search.button_focus, Some(3));
+        app.search.button_focus = Some(0);
+        key(&mut app, KeyCode::Up);
+        assert_eq!(app.search.button_focus, Some(4));
+        key(&mut app, KeyCode::Up);
+        assert_eq!(app.search.button_focus, Some(5));
+        key(&mut app, KeyCode::Up);
+        assert_eq!((app.search.button_focus, app.search.field), (None, SearchField::Tag));
     }
 
     /// Search records timing: a search.execute perf metric for --stats and a

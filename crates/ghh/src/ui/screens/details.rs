@@ -222,9 +222,36 @@ pub fn status_line_content(app: &App) -> Line<'static> {
 /// The status row: the messages, with the notices that stay put in front
 /// of them. Each notice is inserted at the start, so the last one handled
 /// here comes first on screen: outside change, unfinished pull, network
-/// command, then the messages.
+/// command, file search, then the messages.
 fn status_line(app: &App, commit_list: bool) -> Line<'static> {
     let mut line = status_line_messages(app, commit_list);
+    // A file search git is working on: said in every view, with the key
+    // that stops it where that key does so.
+    if let Some(job) = &app.file_search_job {
+        if !line.spans.is_empty() {
+            line.spans.insert(
+                0,
+                Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)),
+            );
+        }
+        let text = match (job.is_done(), commit_list) {
+            (true, _) => "File search done: the commit list shows it".to_string(),
+            (false, true) => format!(
+                "Searching files\u{2026} ({} s), Esc stops it",
+                job.started.elapsed().as_secs()
+            ),
+            (false, false) => format!("Searching files\u{2026} ({} s)", job.started.elapsed().as_secs()),
+        };
+        line.spans.insert(
+            0,
+            Span::styled(
+                text,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        );
+    }
     // First and always there while it is true: every other segment is
     // replaced by the next action, this one must not be.
     // A network command in the background: named for as long as it runs.

@@ -852,10 +852,12 @@ impl App {
     /// Put the search of the view shown now back: its inputs, and, when
     /// it had matches, the search run again with its filter and `n`/`N`
     /// position. What the view took over from the list outside on
-    /// entering is not its search and goes first. Returns true when the
-    /// search was not run: one with a file pattern over the whole
-    /// repository asks git for every branch (seconds on a large
-    /// repository); its inputs are back, running it is the user's call.
+    /// entering is not its search and goes first. A search with a file
+    /// pattern over the whole list of a large repository asks git for
+    /// every branch (seconds and more): it is started beside the UI and
+    /// its result comes later (`maybe_finish_file_search`). Returns true
+    /// when such a search could not be started: its inputs are back,
+    /// running it is the user's call.
     fn restore_view_search(&mut self, memo: &SearchMemo) -> bool {
         self.apply_search_inputs(memo);
         self.search.clear_matches();
@@ -866,8 +868,15 @@ impl App {
             return false;
         }
         let file = memo.values.get(SearchField::File.index());
-        if file.is_some_and(|value| !value.trim().is_empty()) && self.drill_stack.is_empty() {
-            return true;
+        if file.is_some_and(|value| !value.trim().is_empty())
+            && self.drill_stack.is_empty()
+            && self.commits.len() >= self.file_search_background_from
+        {
+            // git works on it beside the UI; the result comes with its
+            // filter and position when it is there.
+            self.execute_search_as(Some((memo.filter, memo.match_pos)));
+            self.search.notice = None;
+            return self.file_search_job.is_none();
         }
         self.open_search();
         self.execute_search();
@@ -924,6 +933,90 @@ mod tests {
         app.replace_commits(commits);
         app.head_hash = git::head_commit_hash(dir);
         app
+    }
+
+    /// Turn the loop until the file search git works on is taken in.
+    fn finish_file_search(app: &mut App) {
+        for _ in 0..2000 {
+            app.maybe_finish_file_search();
+            if app.file_search_job.as_ref().is_none_or(|job| job.is_done()) {
+                return app.maybe_finish_file_search();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the file search did not end");
+    }
+
+    /// A file search over the whole list of a large repository runs
+    /// beside the UI: the popup closes, the result comes on a later turn
+    /// and is the one the search gives at once.
+    #[test]
+    fn file_search_runs_beside_the_ui() {
+        let (mut app, dir) = fixture("file-search-beside");
+        let file = SearchField::File.index();
+        app.open_search();
+        app.search.values[file] = "a.txt".into();
+        app.execute_search();
+        let at_once = app.search.matches.clone();
+        assert!(!at_once.is_empty() && app.file_search_job.is_none());
+
+        // The search before, its filter and the place in the list go
+        // when the new search starts.
+        app.toggle_search_filter();
+        app.select_commit_idx(*at_once.last().unwrap());
+        app.file_search_background_from = 0;
+        app.open_search();
+        app.execute_search();
+        assert!(matches!(app.mode(), Mode::Normal), "the popup is left");
+        assert!(app.search.matches.is_empty() && app.file_search_job.is_some());
+        assert!(!app.search.filter_active);
+        assert_eq!(app.list_state.selected(), Some(0));
+        finish_file_search(&mut app);
+        assert_eq!(app.search.matches, at_once);
+        assert_eq!(app.selected_commit_index(), at_once.first().copied());
+        assert!(app.status_message.as_deref().unwrap().starts_with("Search: "));
+
+        // Under a popup the result waits: nothing moves under a question.
+        app.clear_search_results();
+        app.open_search();
+        app.execute_search();
+        app.open_search();
+        finish_file_search(&mut app);
+        assert!(app.search.matches.is_empty());
+        assert!(app.file_search_job.as_ref().is_some_and(|job| job.is_done()));
+        app.cancel_search();
+        app.maybe_finish_file_search();
+        assert_eq!(app.search.matches, at_once);
+
+        // Esc in the list stops git.
+        app.open_search();
+        app.execute_search();
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.file_search_job.is_none());
+        assert_eq!(app.status_message.as_deref(), Some("File search stopped."));
+        assert!(app.search.matches.is_empty());
+
+        // No match: said in the status line, there is no popup to say it in.
+        app.open_search();
+        app.search.values[file] = "no-such-file".into();
+        app.execute_search();
+        finish_file_search(&mut app);
+        assert!(app.search.matches.is_empty());
+        assert!(app.status_message.as_deref().unwrap().starts_with("No matches"));
+
+        // A merge view entered meanwhile: the result is the one of the
+        // list outside, and is there on the way back.
+        app.open_search();
+        app.search.values[file] = "a.txt".into();
+        app.execute_search();
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        assert_eq!(app.drill_stack.len(), 1);
+        finish_file_search(&mut app);
+        assert_eq!(app.drill_stack[0].outer_search.matches, at_once);
+        app.drill_back();
+        assert_eq!(app.search.matches, at_once);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     fn press(app: &mut App, c: char) {
@@ -1345,8 +1438,8 @@ mod tests {
         let metrics = next.drain_perf_metrics();
         assert!(metrics.iter().any(|(name, _)| *name == "startup.session.restore_late"));
 
-        // A search with a file pattern over the whole repository is not
-        // run by itself: its inputs are back, and the status says so.
+        // A search with a file pattern over the whole repository: run at
+        // once on a small repository.
         let mut slow = Session {
             version: VERSION,
             view: 1,
@@ -1360,9 +1453,26 @@ mod tests {
         let mut next = started(&dir);
         next.restore_session();
         next.maybe_restore_session_late();
-        assert!(next.search.matches.is_empty());
+        let at_once = next.search.matches.clone();
+        assert!(!at_once.is_empty());
         assert_eq!(next.search.values[SearchField::File.index()], "a.txt");
-        assert!(next.status_message.as_deref().unwrap().contains("/ Enter runs it"));
+        // On a large one git works beside the UI: nothing yet, the
+        // result comes later with the filter of the session, and the
+        // selected commit stays selected when it is a match.
+        slow.search.filter = true;
+        slow.selected_commit = Some(next.commits[*at_once.last().unwrap()].hash.clone());
+        slow.save(&dir);
+        let mut next = started(&dir);
+        next.file_search_background_from = 0;
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert!(next.search.matches.is_empty());
+        assert!(next.file_search_job.is_some());
+        assert!(!next.status_message.as_deref().unwrap_or("").contains("/ Enter runs it"));
+        finish_file_search(&mut next);
+        assert_eq!(next.search.matches, at_once);
+        assert!(next.search.filter_active);
+        assert_eq!(next.selected_commit().map(|c| &c.hash), slow.selected_commit.as_ref());
 
         // No file, a broken file, a file of another version: no session.
         std::fs::write(dir.join(".git/ghh/session.json"), "{ not json").unwrap();

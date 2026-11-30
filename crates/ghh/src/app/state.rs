@@ -96,6 +96,11 @@ pub struct App {
     pub undo: crate::app::features::undo::UndoJournal,
     /// The open Undo view (`Mode::UndoList`).
     pub undo_view: Option<crate::app::features::undo::UndoViewState>,
+    /// The file search git is working on beside the UI, if any.
+    pub file_search_job: Option<crate::app::features::search::FileSearchJob>,
+    /// A file search over the whole list runs beside the UI from this many
+    /// commits on; below it git answers before a key is missed.
+    pub file_search_background_from: usize,
     /// The network command running in the background, if any.
     pub net_job: Option<crate::app::features::remote_actions::NetJob>,
     /// Session read at start whose second step waits for the history.
@@ -397,6 +402,8 @@ impl App {
             ref_choice: None,
             undo,
             undo_view: None,
+            file_search_job: None,
+            file_search_background_from: crate::app::features::search::FILE_SEARCH_BACKGROUND_FROM,
             net_job: None,
             pull_state: None,
             session_pending: None,

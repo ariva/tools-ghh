@@ -345,6 +345,8 @@ impl App {
             KeyCode::Esc if self.commit_list_focus != CommitListFocus::List => {
                 self.commit_list_focus = CommitListFocus::List;
             }
+            // A file search git is still working on: Esc stops it first.
+            KeyCode::Esc if self.stop_file_search() => {}
             // On the list, inside a merge: one level out, like Backspace.
             KeyCode::Esc if !self.drill_stack.is_empty() => {
                 self.mark_perf_action("commit_list.action.drill_back");

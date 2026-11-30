@@ -628,10 +628,9 @@ impl App {
         let value_lens: [usize; 9] = std::array::from_fn(|i| self.search.values[i].chars().count());
         // [ OR ] hides while the tail segment is empty (an " OR " was just
         // appended) — two joiners in a row make no sense.
-        let or_button_visible =
-            crate::app::features::search::SearchState::multi_value_separator(self.search.field)
-                .is_some()
-                && !self.search.active_prefix().trim().is_empty();
+        // The place of [ OR ] is kept right after a joiner too (it then
+        // shows where the next alternative is typed): [ clear ] stays put.
+        let or_button_visible = self.search.or_slot_shown();
         search_popup_hit_in(
             popup,
             self.search.reset_backup.is_some(),
@@ -1432,7 +1431,23 @@ pub fn multiline_editor_popup_rect_in(lines: usize, area: Rect) -> Rect {
 
 /// Search popup height — ONE source for renderer and hit-testing; a mismatch
 /// centers them differently and every click lands off by a row.
-pub const SEARCH_POPUP_HEIGHT: u16 = 22;
+/// Two rows more than its content needs: an empty row above and under the
+/// popup's status line. A terminal too low for them gets the popup without
+/// (`SEARCH_POPUP_MIN_HEIGHT`).
+pub const SEARCH_POPUP_HEIGHT: u16 = 25;
+
+/// The lowest search popup that still holds every row.
+pub const SEARCH_POPUP_MIN_HEIGHT: u16 = 22;
+
+/// Rows under the fields and the suggestions, counted from the first row
+/// inside the popup: the file action, an empty row, the full-history
+/// checkbox, an empty row, the buttons. The two file rows are there only
+/// while the File field has text.
+pub const FILE_ACTION_ROW: u16 = VISUAL_ROWS + SUGGESTION_LINES + 2;
+pub const FULL_HISTORY_ROW: u16 = FILE_ACTION_ROW + 2;
+pub const SEARCH_BUTTONS_ROW: u16 = FULL_HISTORY_ROW + 2;
+/// Column of the full-history checkbox: under the first file action.
+pub const FULL_HISTORY_X: u16 = 16;
 
 /// The popup rect for a given screen area — the ONLY place popup geometry
 /// is computed; renderer and hit-testing both call this.
@@ -1577,8 +1592,8 @@ pub fn search_popup_hit_in(
             inner_width,
             value_lens[index],
             active.then_some(active_cursor),
-            // [ OR ] only on the focused multi-value field with a non-empty
-            // tail segment.
+            // The place of [ OR ]: only on the focused multi-value field
+            // that has text.
             multi && active && or_button_visible,
             true,
             16,
@@ -1611,7 +1626,7 @@ pub fn search_popup_hit_in(
         return Some(SearchPopupHit::Field(index));
     }
     // ── the rows of the file options: only while the File field has text ──
-    if row == inner_y + VISUAL_ROWS + SUGGESTION_LINES + 2
+    if row == inner_y + FILE_ACTION_ROW
         && value_lens[SearchField::File.index()] > 0
     {
         let col = column.checked_sub(inner_x)?;
@@ -1622,15 +1637,15 @@ pub fn search_popup_hit_in(
         }
         return None;
     }
-    if row == inner_y + VISUAL_ROWS + SUGGESTION_LINES + 3
+    if row == inner_y + FULL_HISTORY_ROW
         && value_lens[SearchField::File.index()] > 0
-        && column >= inner_x
-        && column < inner_x + 4 + FULL_HISTORY_LABEL.len() as u16
+        && column >= inner_x + FULL_HISTORY_X
+        && column < inner_x + FULL_HISTORY_X + 4 + FULL_HISTORY_LABEL.len() as u16
     {
         return Some(SearchPopupHit::FullHistoryToggle);
     }
     // ── the buttons ──
-    if row == inner_y + VISUAL_ROWS + SUGGESTION_LINES + 5 {
+    if row == inner_y + SEARCH_BUTTONS_ROW {
         let labels = [
             "Search",
             "Cancel",
@@ -1856,22 +1871,22 @@ mod search_hit_tests {
             Some(SearchPopupHit::Field(SearchField::DateTo.index()))
         );
 
-        // Buttons at row 6 + 8 + 3 + 5 = 22: [ Search ] from x=12 width 10.
+        // Buttons at row 6 + 8 + 3 + 6 = 23: [ Search ] from x=12 width 10.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12, 22),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12, 23),
             Some(SearchPopupHit::Button(0))
         );
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 25, 22),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 25, 23),
             Some(SearchPopupHit::Button(1))
         );
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 38, 22),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 38, 23),
             Some(SearchPopupHit::Button(2))
         );
         // Gap between buttons hits nothing.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 22, 22),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 22, 23),
             None
         );
         assert_eq!(
@@ -1887,21 +1902,24 @@ mod search_hit_tests {
         use crate::app::SearchField;
         let popup = Rect::new(10, 5, 70, 22);
         let lens = [0usize; 9];
-        // Checkbox row 6 + 8 + 3 + 3 = 20. Empty file field: nothing there.
+        // Checkbox row 6 + 8 + 3 + 4 = 21, from column 12 + 16 = 28 on. Empty file field: nothing there.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12, 20),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 28, 21),
             None
         );
         let mut with_file = lens;
         with_file[SearchField::File.index()] = 8;
         assert_eq!(
-            search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12, 20),
+            search_popup_hit_in(popup, false, &with_file, 0, 0, true, 28, 21),
             Some(SearchPopupHit::FullHistoryToggle)
         );
+        // Left of it, under the label column, and the empty row above.
+        assert_eq!(search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12, 21), None);
+        assert_eq!(search_popup_hit_in(popup, false, &with_file, 0, 0, true, 28, 20), None);
         // Past the label is dead space.
-        let past = 12 + 4 + super::FULL_HISTORY_LABEL.len() as u16;
+        let past = 28 + 4 + super::FULL_HISTORY_LABEL.len() as u16;
         assert_eq!(
-            search_popup_hit_in(popup, false, &with_file, 0, 0, true, past, 20),
+            search_popup_hit_in(popup, false, &with_file, 0, 0, true, past, 21),
             None
         );
 

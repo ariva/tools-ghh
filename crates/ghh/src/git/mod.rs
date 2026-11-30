@@ -28,7 +28,7 @@ pub use history::{
     file_status_in_commit, get_commit_author_email, get_commit_details, get_commit_diff,
     get_commit_full_message,
     get_commit_patch, get_commit_stats, head_commit_hash, list_repo_files, load_commits,
-    load_commits_progressive, load_ref_labels, matching_commit_hashes_for_file, modify_commit,
+    load_commits_progressive, load_ref_labels, matching_commit_hashes_for_file, FileSearch, modify_commit,
     populate_commit_parents, squash_commits,
 };
 pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageState};

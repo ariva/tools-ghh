@@ -32,8 +32,25 @@ pub struct TextInput<'a> {
     pub show_or_button: bool,
     /// Leave room for and draw the `[ clear ]` button.
     pub show_clear_button: bool,
+    /// The place of `[ OR ]` shows a row of underscores instead: the
+    /// value ends with a joiner, and the next alternative is typed there.
+    pub or_slot_is_input: bool,
+    /// `[ OR ]` has the focus: drawn as the focused button.
+    pub or_focused: bool,
+    /// `[ clear ]` has the focus.
+    pub clear_focused: bool,
     /// Cells the caller's label occupies before the text area.
     pub label_width: u16,
+}
+
+/// A button after the text: in its own colour, or black on yellow when
+/// it has the focus.
+pub fn field_button_style(colour: Color, focused: bool) -> Style {
+    match focused {
+        true => Style::default().fg(Color::Black).bg(Color::Yellow),
+        false => Style::default().fg(colour),
+    }
+    .add_modifier(Modifier::BOLD)
 }
 
 /// Render into `area` (one row; x is the line start, label included in
@@ -90,16 +107,33 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
                 .fg(Color::Black)
                 .bg(Color::Yellow)
                 .add_modifier(Modifier::BOLD)
-        } else if sep_char[i] {
+        } else if sep_char[i] && chars[i] != ' ' {
             // Chip look: bg makes the joiner read as a button.
+            // Black on the gray: cyan on it could hardly be read.
             Style::default()
-                .fg(Color::Cyan)
+                .fg(Color::Black)
                 .bg(crate::ui::helpers::MUTED)
                 .add_modifier(Modifier::BOLD)
+        } else if sep_char[i] && crate::ui::helpers::ascii_symbols() {
+            // No half blocks with --ascii: the whole space is the chip's.
+            Style::default().bg(crate::ui::helpers::MUTED)
+        } else if sep_char[i] {
+            // The half of the joiner's space that is on the side of the
+            // letters, in the gray of the chip (below).
+            Style::default().fg(crate::ui::helpers::MUTED)
         } else {
             Style::default().fg(Color::White)
         };
-        spans.push(Span::styled(chars[i].to_string(), style));
+        // A space of the joiner is drawn as a half block: the chip is half
+        // a cell wider on each side, and half a cell stays empty between
+        // it and the text. One cell, as the space it stands for.
+        let half_blocks = sep_char[i] && !selected && !crate::ui::helpers::ascii_symbols();
+        let shown = match (half_blocks, chars[i], chars.get(i + 1)) {
+            (true, ' ', Some('O')) => '\u{2590}',
+            (true, ' ', _) => '\u{258c}',
+            (_, ch, _) => ch,
+        };
+        spans.push(Span::styled(shown.to_string(), style));
     }
     let window_end = layout.window_start + layout.window_len;
     // Covers the empty-field case too (0 == 0) — exactly ONE cursor.
@@ -139,13 +173,32 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
     if let Some(x) = layout.right_more_x {
         more(frame, x);
     }
-    if let Some(x) = layout.or_x {
+    if let Some(x) = layout.or_x.filter(|_| input.or_slot_is_input) {
+        // Everything fits: the mark starts right after the cursor, over
+        // the gap before the place of the button. With the buttons pinned
+        // at the right edge that gap is text.
+        let fits = layout.left_more_x.is_none() && layout.right_more_x.is_none();
+        let (x, width) = match fits {
+            true => (x.saturating_sub(2), OR_BUTTON_WIDTH + 2),
+            false => (x, OR_BUTTON_WIDTH),
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "_".repeat(usize::from(width)),
+                Style::default().fg(crate::ui::helpers::MUTED),
+            )),
+            Rect {
+                x: area.x + x,
+                y,
+                width,
+                height: 1,
+            },
+        );
+    } else if let Some(x) = layout.or_x {
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "[ OR ]",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
+                field_button_style(Color::Cyan, input.or_focused),
             )),
             Rect {
                 x: area.x + x,
@@ -159,9 +212,7 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
         frame.render_widget(
             Paragraph::new(Span::styled(
                 "[ clear ]",
-                Style::default()
-                    .fg(Color::LightRed)
-                    .add_modifier(Modifier::BOLD),
+                field_button_style(Color::LightRed, input.clear_focused),
             )),
             Rect {
                 x: area.x + x,
@@ -197,6 +248,9 @@ mod tests {
                         color_or_separators: false,
                         show_or_button: false,
                         show_clear_button: true,
+                        or_slot_is_input: false,
+                        or_focused: false,
+                        clear_focused: false,
                         label_width: 16,
                     },
                 );

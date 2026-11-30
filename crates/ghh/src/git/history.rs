@@ -646,6 +646,21 @@ pub fn matching_commit_hashes_for_file(
     diff_filter: Option<char>,
     range: Option<&str>,
 ) -> Result<HashSet<String>> {
+    let output = file_search_command(repo_path, patterns, full_history, diff_filter, range).output()?;
+    if !output.status.success() {
+        return Err(Error::command("git file search", &output.stderr));
+    }
+    Ok(parse_hash_lines(&output.stdout))
+}
+
+/// The `git log` of a file search, ready to run.
+fn file_search_command(
+    repo_path: &Path,
+    patterns: &[&str],
+    full_history: bool,
+    diff_filter: Option<char>,
+    range: Option<&str>,
+) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo_path).arg("log");
     command.arg(range.unwrap_or("--all"));
@@ -663,14 +678,85 @@ pub fn matching_commit_hashes_for_file(
             command.arg("-M");
         }
     }
-    let output = command
-        .args(["--format=%H", "--"])
-        .args(patterns)
-        .output()?;
-    if !output.status.success() {
-        return Err(Error::command("git file search", &output.stderr));
+    command.args(["--format=%H", "--"]).args(patterns);
+    command
+}
+
+/// A file search over every branch and tag that runs beside the caller:
+/// `git log` as a child process and a thread that reads what it prints.
+/// On a large repository git needs seconds for one file and minutes for a
+/// glob. Dropping the value stops git.
+pub struct FileSearch {
+    /// Shared with the reading thread, so that `stop` can reach it.
+    child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+    rx: std::sync::mpsc::Receiver<Result<HashSet<String>>>,
+}
+
+impl FileSearch {
+    /// Start git; the arguments are those of
+    /// [`matching_commit_hashes_for_file`] without a range.
+    pub fn start(
+        repo_path: &Path,
+        patterns: &[&str],
+        full_history: bool,
+        diff_filter: Option<char>,
+    ) -> Result<Self> {
+        use std::io::Read;
+        use std::process::Stdio;
+        let mut child = file_search_command(repo_path, patterns, full_history, diff_filter, None)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waited = std::sync::Arc::clone(&child);
+        std::thread::spawn(move || {
+            // The hashes first, to their end: git writes its few words of
+            // error only when it gives up, and then closes both.
+            let (mut hashes, mut said) = (Vec::new(), Vec::new());
+            let read = stdout.map_or(Ok(0), |mut out| out.read_to_end(&mut hashes));
+            if let Some(mut err) = stderr {
+                let _ = err.read_to_end(&mut said);
+            }
+            let status = waited.lock().map(|mut child| child.wait());
+            let result = match (read, status) {
+                (Ok(_), Ok(Ok(status))) if status.success() => Ok(parse_hash_lines(&hashes)),
+                (Err(err), _) | (_, Ok(Err(err))) => Err(err.into()),
+                _ => Err(Error::command("git file search", &said)),
+            };
+            let _ = tx.send(result);
+        });
+        Ok(Self { child, rx })
     }
-    Ok(parse_hash_lines(&output.stdout))
+
+    /// The hashes when git is done, its error when it failed; `None`
+    /// while it still runs. Asked again after an answer, it says that the
+    /// search ended.
+    pub fn try_result(&self) -> Option<Result<HashSet<String>>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err(Error::command("git file search", b"ended without a result")))
+            }
+        }
+    }
+
+    /// Kill git. The lock is held by the thread only while git is on its
+    /// way out, and then there is nothing to kill.
+    fn stop(&self) {
+        if let Ok(mut child) = self.child.try_lock() {
+            let _ = child.kill();
+        }
+    }
+}
+
+impl Drop for FileSearch {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// The full 40-hex hashes among the output lines; anything else is skipped.
@@ -1545,6 +1631,18 @@ mod tests {
             "merge touching the file must be found"
         );
         assert!(!hashes.contains(&main.to_string()), "main didn't touch it");
+        // The search that runs beside the caller finds the same commits.
+        let wait = |search: super::FileSearch| loop {
+            match search.try_result() {
+                Some(result) => break result,
+                None => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
+        };
+        let beside = wait(super::FileSearch::start(&dir, &["CHANGELOG.md"], true, None).unwrap());
+        assert_eq!(beside.unwrap(), hashes);
+        // What git refuses is an error, not an empty result.
+        let refused = wait(super::FileSearch::start(&dir, &[":(nope)x"], true, None).unwrap());
+        assert!(refused.is_err());
         // Fast mode documents the tradeoff: the merge is simplified away.
         let fast =
             super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], false, None, None).unwrap();

@@ -63,6 +63,15 @@ impl SearchField {
     }
 }
 
+/// The two buttons after the text of a field in the search popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldButton {
+    /// `[ OR ]`: adds the joiner for one more alternative.
+    Or,
+    /// `[ clear ]`: empties the field, or drops its last alternative.
+    Clear,
+}
+
 /// The search of one view: what is typed in the popup and the outcome
 /// of the last executed search. A merge view keeps the one of the list
 /// outside it (`DrillFrame::outer_search`) while it is open: every view
@@ -99,6 +108,9 @@ pub struct SearchState {
     /// Focused bottom slot (0 Search, 1 Cancel, 2 Reset/Undo Reset, 3 Help,
     /// 4 full-history checkbox, 5 file action); None = fields.
     pub button_focus: Option<usize>,
+    /// The button of the focused field that has the focus instead of its
+    /// text (`→` at the end of the text goes there, `←` comes back).
+    pub field_button: Option<FieldButton>,
     /// Inputs saved by Reset; present = "Undo Reset" shown. Any typing drops it.
     pub reset_backup: Option<[String; 9]>,
     /// Message shown inside the popup (no matches / search errors). The
@@ -165,10 +177,16 @@ impl FileAction {
             FileAction::Renamed => Some('R'),
         }
     }
-    /// The action after this one, wrapping around (Enter / Space on its slot).
+    /// The action after this one, wrapping around (Enter / Space / `→`
+    /// on its slot).
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+    /// The action before this one, wrapping around (`←` on its slot).
+    pub fn previous(self) -> Self {
+        let i = Self::ALL.iter().position(|a| *a == self).unwrap_or(0);
+        Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 }
 
@@ -532,6 +550,7 @@ impl Default for SearchState {
             match_pos: 0,
             filter_active: false,
             button_focus: None,
+            field_button: None,
             reset_backup: None,
             notice: None,
             open_backup: None,
@@ -563,6 +582,7 @@ impl SearchState {
     pub fn set_field(&mut self, field: SearchField) {
         self.field = field;
         self.select_all = false;
+        self.field_button = None;
         // Focusing an empty "Date to" pre-fills it with "Date from" (edit a
         // copied date instead of typing one). When From is empty too, the
         // END token shows instead.
@@ -642,6 +662,32 @@ impl SearchState {
         match field {
             SearchField::DateFrom | SearchField::DateTo => None,
             _ => Some(" OR "),
+        }
+    }
+
+    /// The focused field shows `[ OR ]`: alternatives can be joined in
+    /// it and there is one to join to. Right after an " OR " there is
+    /// none: two joiners in a row make no sense.
+    pub fn or_button_shown(&self) -> bool {
+        Self::multi_value_separator(self.field).is_some() && !self.active_prefix().trim().is_empty()
+    }
+
+    /// The focused field keeps the place of `[ OR ]` after its text:
+    /// alternatives can be joined in it and it is not empty. The place
+    /// holds the button, or, right after a joiner, the mark that says
+    /// "the next alternative is typed here".
+    pub fn or_slot_shown(&self) -> bool {
+        Self::multi_value_separator(self.field).is_some() && !self.value(self.field).is_empty()
+    }
+
+    /// The row of the focused field shows `[ clear ]`: it has text. The
+    /// two dates share a row and one button.
+    pub fn clear_button_shown(&self) -> bool {
+        match self.field {
+            SearchField::DateFrom | SearchField::DateTo => {
+                !self.value(SearchField::DateFrom).is_empty() || !self.value(SearchField::DateTo).is_empty()
+            }
+            field => !self.value(field).is_empty(),
         }
     }
 
@@ -1319,6 +1365,45 @@ fn validate_date(input: &str) -> Result<Option<String>, String> {
     Ok(Some(value.to_string()))
 }
 
+/// From this many commits on, a file search over the whole list runs
+/// beside the UI. git needs about 6 ms per 1,000 commits for one file:
+/// below this the wait is too short to see.
+pub(crate) const FILE_SEARCH_BACKGROUND_FROM: usize = 20_000;
+
+/// From this many commits on, the popup says that a file search takes
+/// time: a second and more for one file, far longer for a glob.
+const FILE_SEARCH_CAUTION_FROM: usize = 200_000;
+
+/// A file search over the whole list that git is working on. The list
+/// stays free meanwhile; the result is taken in by
+/// [`App::maybe_finish_file_search`].
+pub struct FileSearchJob {
+    search: git::FileSearch,
+    /// When git was started: the status line counts from here.
+    pub started: std::time::Instant,
+    /// What git answered, and after how long. Kept here while the result
+    /// cannot be shown yet (another view or a popup is open).
+    answer: Option<(git::Result<HashSet<String>>, std::time::Duration)>,
+    query: SearchQuery,
+    /// The inputs the search was started with. The result is theirs: it
+    /// is dropped when the list has other inputs by then.
+    values: [String; 9],
+    file_action: FileAction,
+    file_full_history: bool,
+    branch_hashes: Option<HashSet<String>>,
+    tag_hashes: Option<HashSet<String>>,
+    /// Started by the session restore: the filter and the `n`/`N`
+    /// position to put back. The selection is then left where it is.
+    restore: Option<(bool, usize)>,
+}
+
+impl FileSearchJob {
+    /// git has answered; the result waits for the commit list.
+    pub fn is_done(&self) -> bool {
+        self.answer.is_some()
+    }
+}
+
 /// How many ranked suggestions to fetch — enough for a few "..." pages.
 const SUGGESTION_FETCH: usize = 30;
 
@@ -1662,6 +1747,13 @@ impl App {
     /// Otherwise the old results are replaced; with matches the popup closes
     /// and the first match is selected, without matches it stays open.
     pub(crate) fn execute_search(&mut self) {
+        self.execute_search_as(None);
+    }
+
+    /// [`Self::execute_search`]; with `restore` (the filter and the
+    /// `n`/`N` position of a saved session) for a file search that runs
+    /// beside the UI.
+    pub(crate) fn execute_search_as(&mut self, restore: Option<(bool, usize)>) {
         if self.history_loading {
             self.search.notice = Some(format!(
                 "History still loading ({} commits so far) — try again in a moment.",
@@ -1683,8 +1775,33 @@ impl App {
         let scope = self.search.scope.clone();
         let range = scope.as_ref().map(|(merge, _)| format!("{merge}^1..{merge}"));
 
-        // Hash sets that need the repo: file pathspec log + branch/tag refs.
+        // Hash sets that need the repo: branch/tag refs + file pathspec log.
         let search_started = std::time::Instant::now();
+        let values = self.search.values.clone();
+        let branch_hashes = match self.ref_target_hashes(&values, SearchField::Branch) {
+            Ok(hashes) => hashes,
+            Err(err) => {
+                self.search.notice = Some(err);
+                return;
+            }
+        };
+        let tag_hashes = match self.ref_target_hashes(&values, SearchField::Tag) {
+            Ok(hashes) => hashes,
+            Err(err) => {
+                self.search.notice = Some(err);
+                return;
+            }
+        };
+        // A new search takes the place of one git is still working on.
+        self.file_search_job = None;
+        // Every branch of a large repository: git works beside the UI.
+        if !query.file_patterns.is_empty()
+            && scope.is_none()
+            && self.commits.len() >= self.file_search_background_from
+        {
+            self.start_file_search(query, branch_hashes, tag_hashes, restore);
+            return;
+        }
         let mut file_search_elapsed = None;
         let file_hashes = if query.file_patterns.is_empty() {
             None
@@ -1716,21 +1833,6 @@ impl App {
                 }
             }
         };
-        let values = self.search.values.clone();
-        let branch_hashes = match self.ref_target_hashes(&values, SearchField::Branch) {
-            Ok(hashes) => hashes,
-            Err(err) => {
-                self.search.notice = Some(err);
-                return;
-            }
-        };
-        let tag_hashes = match self.ref_target_hashes(&values, SearchField::Tag) {
-            Ok(hashes) => hashes,
-            Err(err) => {
-                self.search.notice = Some(err);
-                return;
-            }
-        };
 
         // Everything that can fail is behind us: only now drop the old result.
         self.search.clear_matches();
@@ -1758,12 +1860,196 @@ impl App {
         self.report_search_timing(search_started.elapsed(), file_search_elapsed);
     }
 
-    /// Timing metrics + user-facing result messages, then close-or-stay.
-    fn report_search_timing(
+    // ── App impl: a file search beside the UI ────────────────
+
+    /// Start git on the file patterns of `query` and leave the popup: the
+    /// list is free while git works, the status line says that it does.
+    /// The result of the search before goes at once, with its filter,
+    /// and the list stands on its first row: what is on screen is not
+    /// taken for the answer. A search the session restore starts leaves
+    /// the selection where it is.
+    fn start_file_search(
+        &mut self,
+        query: SearchQuery,
+        branch_hashes: Option<HashSet<String>>,
+        tag_hashes: Option<HashSet<String>>,
+        restore: Option<(bool, usize)>,
+    ) {
+        let patterns: Vec<&str> = query.file_patterns.iter().map(String::as_str).collect();
+        let search = match git::FileSearch::start(
+            &self.repo_path,
+            &patterns,
+            self.search.file_full_history,
+            self.search.file_action.diff_filter(),
+        ) {
+            Ok(search) => search,
+            Err(err) => {
+                self.search.notice = Some(format!("Search error: {err}"));
+                return;
+            }
+        };
+        self.file_search_job = Some(FileSearchJob {
+            search,
+            started: std::time::Instant::now(),
+            answer: None,
+            query,
+            values: self.search.values.clone(),
+            file_action: self.search.file_action,
+            file_full_history: self.search.file_full_history,
+            branch_hashes,
+            tag_hashes,
+            restore,
+        });
+        self.status_message = None;
+        if matches!(self.mode(), Mode::Search) {
+            self.search.open_backup = None; // search accepted: keep the edits
+            self.nav.pop();
+        }
+        if restore.is_none() {
+            self.search.clear_matches();
+            self.file_status_cache.clear();
+            if std::mem::take(&mut self.search.filter_active) {
+                self.rebuild_visible();
+            }
+            self.move_top();
+            self.commit_diff_scroll = 0;
+            self.commit_diff_info_scroll = 0;
+            self.schedule_selected_stats_load();
+        }
+    }
+
+    /// `Esc` in the commit list, `Z`: stop the file search git is working
+    /// on. False when there is none.
+    pub(crate) fn stop_file_search(&mut self) -> bool {
+        let stopped = self.file_search_job.take().is_some();
+        if stopped {
+            self.status_message = Some("File search stopped.".into());
+        }
+        stopped
+    }
+
+    /// Once per main loop turn: take the result of the file search in,
+    /// when git has answered. It is shown only in the commit list with
+    /// nothing over it: a result that moves the selection or filters the
+    /// rows must not arrive under a confirm or in the middle of a squash.
+    /// While the history loads there is no list to match against.
+    pub(crate) fn maybe_finish_file_search(&mut self) {
+        let Some(mut job) = self.file_search_job.take() else {
+            return;
+        };
+        if job.answer.is_none() {
+            job.answer = (job.search.try_result()).map(|result| (result, job.started.elapsed()));
+        }
+        if job.answer.is_none() || self.history_loading || !matches!(self.mode(), Mode::Normal) {
+            self.file_search_job = Some(job);
+            return;
+        }
+        let Some((result, took)) = job.answer.take() else {
+            return;
+        };
+        let file_hashes = match result {
+            Ok(hashes) => hashes,
+            Err(err) => {
+                self.status_message = Some(format!("File search error: {err}"));
+                return;
+            }
+        };
+        let started = std::time::Instant::now();
+        let query = &job.query;
+        let matches = parallel_filter_indices(&self.commits, |commit: &git::CommitInfo| {
+            query.matches(
+                commit,
+                Some(&file_hashes),
+                job.branch_hashes.as_ref(),
+                job.tag_hashes.as_ref(),
+            )
+        });
+        let found = matches.len();
+        let same_inputs = |values: &[String; 9], action: FileAction, full: bool| {
+            *values == job.values && action == job.file_action && full == job.file_full_history
+        };
+        // A merge view is open: the search is the one of the list outside
+        // all views, which the first frame keeps.
+        if let Some(frame) = self.drill_stack.first_mut() {
+            let outer = &mut frame.outer_search;
+            if !same_inputs(&outer.values, outer.file_action, outer.file_full_history) {
+                return;
+            }
+            outer.match_pos = job.restore.map_or(0, |(_, pos)| pos.min(found.saturating_sub(1)));
+            outer.filter_active = found > 0 && job.restore.is_some_and(|(filter, _)| filter);
+            outer.executed_terms = (found > 0).then(|| query.executed_terms());
+            outer.active_file_patterns = match found {
+                0 => Vec::new(),
+                _ => query.file_patterns.clone(),
+            };
+            outer.matches = matches;
+            self.status_message = Some(format!(
+                "File search done: {} matches in the list outside this merge view.",
+                crate::app::state::grouped(found)
+            ));
+            return;
+        }
+        if !same_inputs(&self.search.values, self.search.file_action, self.search.file_full_history) {
+            return;
+        }
+        self.search.clear_matches();
+        self.search.scope = None;
+        self.search.executed_terms = Some(query.executed_terms());
+        self.search.matches = matches;
+        self.search.active_file_patterns = query.file_patterns.clone();
+        // The A/M/D/R letters were computed for the previous file patterns.
+        self.file_status_cache.clear();
+        let timing = self.search_timing(took + started.elapsed(), Some(took));
+        if found == 0 {
+            // No popup to say it in: it was left when git started.
+            self.status_message = Some(format!("No matches in {timing}. /: change the search."));
+            if std::mem::take(&mut self.search.filter_active) {
+                self.rebuild_visible();
+            }
+            return;
+        }
+        if self.search.filter_active {
+            // A live filter follows the new result set.
+            self.rebuild_visible();
+        }
+        match job.restore {
+            Some((filter, match_pos)) => {
+                if filter && !self.search.filter_active {
+                    self.toggle_search_filter();
+                }
+                self.search.match_pos = match_pos.min(found - 1);
+            }
+            None => {
+                self.select_commit_idx(self.search.matches[0]);
+                self.commit_diff_scroll = 0;
+                self.commit_diff_info_scroll = 0;
+                self.schedule_selected_stats_load();
+            }
+        }
+        self.status_message = Some(format!("Search: {found} matches in {timing}"));
+    }
+
+    /// What the popup says about a file search before it is run: on a
+    /// large repository git reads the whole history for it. `None` when
+    /// no file is asked for, in a merge view (git reads only what the
+    /// merge brought in) and on a repository where the wait is short.
+    pub(crate) fn file_search_caution(&self) -> Option<String> {
+        let asked = !self.search.value(SearchField::File).trim().is_empty();
+        (asked && self.search.scope.is_none() && self.commits.len() >= FILE_SEARCH_CAUTION_FROM).then(|| {
+            format!(
+                "File search over {} commits takes time. Esc stops it.",
+                crate::app::state::grouped(self.commits.len())
+            )
+        })
+    }
+
+    /// The timing of a search for the user: the metrics for `--stats`,
+    /// and the text the messages end with.
+    fn search_timing(
         &mut self,
         total_elapsed: std::time::Duration,
         file_search_elapsed: Option<std::time::Duration>,
-    ) {
+    ) -> String {
         // Timing: total search + the file-search git call, split by
         // full/fast history and action filter (--stats picks these up; the
         // messages below let the user compare modes interactively).
@@ -1778,7 +2064,7 @@ impl App {
             crate::app::state::shown(total_elapsed),
             file_search_elapsed.map(crate::app::state::shown),
         );
-        let timing_suffix = match file_search_elapsed {
+        match file_search_elapsed {
             Some(elapsed) => format!(
                 "{} ms (files {} ms, {} history, action {:?})",
                 total_elapsed.as_millis(),
@@ -1791,7 +2077,16 @@ impl App {
                 self.search.file_action,
             ),
             None => format!("{} ms", total_elapsed.as_millis()),
-        };
+        }
+    }
+
+    /// Timing metrics + user-facing result messages, then close-or-stay.
+    fn report_search_timing(
+        &mut self,
+        total_elapsed: std::time::Duration,
+        file_search_elapsed: Option<std::time::Duration>,
+    ) {
+        let timing_suffix = self.search_timing(total_elapsed, file_search_elapsed);
         if self.search.matches.is_empty() {
             // Stay in the popup so the inputs can be adjusted; the status
             // line is hidden behind it, so tell the user right here.
@@ -1883,6 +2178,7 @@ impl App {
     /// Clear the whole search from the list (key: Z): matches, filter, done.
     /// Popup inputs stay put — Undo Reset in the popup brings them back.
     pub(crate) fn clear_search_results(&mut self) {
+        self.file_search_job = None;
         let had_anything = !self.search.matches.is_empty() || self.search.filter_active;
         self.search.clear_matches();
         if self.search.filter_active {
@@ -1971,12 +2267,25 @@ impl App {
         }
     }
 
+    /// The bottom slots in the order the focus walks them, which is the
+    /// order they stand in the popup: the file action and the
+    /// full-history checkbox (while the File field has text), then the
+    /// four buttons.
+    fn search_slot_order(&self) -> &'static [usize] {
+        match self.search_button_count() {
+            4 => &[0, 1, 2, 3],
+            _ => &[5, 4, 0, 1, 2, 3],
+        }
+    }
+
     /// Move focus through the popup ring: 9 fields then the bottom slots.
     fn search_focus_step(&mut self, forward: bool) {
         let fields = SearchField::ALL.len();
-        let ring = fields + self.search_button_count();
+        let slots = self.search_slot_order();
+        let ring = fields + slots.len();
         let pos = match self.search.button_focus {
-            Some(button) => fields + button,
+            // A slot that is no longer shown counts as the first one.
+            Some(button) => fields + slots.iter().position(|slot| *slot == button).unwrap_or(0),
             None => self.search.field.index(),
         };
         let next = if forward {
@@ -1988,7 +2297,8 @@ impl App {
             self.search.button_focus = None;
             self.search.set_field(SearchField::ALL[next]);
         } else {
-            self.search.button_focus = Some(next - fields);
+            self.search.field_button = None;
+            self.search.button_focus = Some(slots[next - fields]);
         }
     }
 
@@ -2004,6 +2314,7 @@ impl App {
     ) {
         use crate::app::layout::SearchPopupHit;
         self.search.notice = None;
+        self.search.field_button = None;
         match hit {
             SearchPopupHit::Field(index) => {
                 let field = SearchField::ALL[index];
@@ -2187,6 +2498,7 @@ impl App {
         }
         self.search.notice = None;
         self.search.button_focus = None;
+        self.search.field_button = None;
         self.nav.pop();
     }
 
@@ -2326,17 +2638,55 @@ impl App {
                 KeyCode::Enter => self.activate_search_button(button),
                 KeyCode::Tab | KeyCode::Down => self.search_focus_step(true),
                 KeyCode::BackTab | KeyCode::Up => self.search_focus_step(false),
-                KeyCode::Left => {
+                // The file action: the arrows change it. The checkbox
+                // has nothing beside it. The buttons: the one beside.
+                KeyCode::Left if button == 5 => {
+                    self.search.file_action = self.search.file_action.previous();
+                }
+                KeyCode::Right if button == 5 => {
+                    self.search.file_action = self.search.file_action.next();
+                }
+                KeyCode::Left if button < 4 => {
                     self.search.button_focus = Some(button.saturating_sub(1));
                 }
-                KeyCode::Right => {
-                    self.search.button_focus =
-                        Some((button + 1).min(self.search_button_count() - 1));
+                KeyCode::Right if button < 4 => {
+                    self.search.button_focus = Some((button + 1).min(3));
                 }
                 KeyCode::Char(' ') => self.activate_search_button(button),
                 _ => {}
             }
             return false;
+        }
+        // Focus on a button of the field: Enter and Space press it, the
+        // arrows walk text ← [ OR ] ← → [ clear ]. Any other key is for
+        // the field again (a letter is typed, ↑/↓/Tab move on, Esc closes).
+        if let Some(button) = self.search.field_button.take() {
+            let field = self.search.field;
+            match (key.code, button) {
+                (KeyCode::Enter | KeyCode::Char(' '), FieldButton::Or) => {
+                    self.append_or_separator(field);
+                    return false;
+                }
+                (KeyCode::Enter | KeyCode::Char(' '), FieldButton::Clear) => {
+                    if matches!(field, SearchField::DateFrom | SearchField::DateTo) {
+                        self.clear_date_row_staged();
+                    } else {
+                        self.clear_field_staged(field);
+                    }
+                    return false;
+                }
+                (KeyCode::Right, _) => {
+                    self.search.field_button = Some(FieldButton::Clear);
+                    return false;
+                }
+                (KeyCode::Left, FieldButton::Clear) if self.search.or_button_shown() => {
+                    self.search.field_button = Some(FieldButton::Or);
+                    return false;
+                }
+                // Back in the text, at its end.
+                (KeyCode::Left, _) => return false,
+                _ => {}
+            }
         }
         // Double-click selection: destructive keys clear, typing replaces,
         // navigation deselects. Esc/Enter keep their popup meaning.
@@ -2384,6 +2734,17 @@ impl App {
                     self.search.cursor,
                     false,
                 );
+            }
+            // At the end of the text: on to the buttons of the field.
+            KeyCode::Right
+                if self.search.cursor >= self.search.value(self.search.field).chars().count()
+                    && self.search.clear_button_shown() =>
+            {
+                self.search.select_all = false;
+                self.search.field_button = Some(match self.search.or_button_shown() {
+                    true => FieldButton::Or,
+                    false => FieldButton::Clear,
+                });
             }
             KeyCode::Right => {
                 self.search.cursor = input_edit::step_cursor(

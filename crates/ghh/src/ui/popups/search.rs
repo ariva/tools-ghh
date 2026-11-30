@@ -44,7 +44,7 @@ pub fn render_search_popup(frame: &mut Frame, app: &mut App, area: Rect) {
     // Tiny/zero terminals (automation ptys report 0x0): every element below
     // positions absolutely inside the popup; with no room, fixed-width
     // widgets like [ clear ] would write outside the buffer and panic.
-    if popup.width < 40 || popup.height < crate::app::layout::SEARCH_POPUP_HEIGHT {
+    if popup.width < 40 || popup.height < crate::app::layout::SEARCH_POPUP_MIN_HEIGHT {
         return;
     }
     frame.render_widget(Clear, popup);
@@ -88,12 +88,10 @@ fn label_style(app: &App, active_for: &[SearchField]) -> Style {
 
 /// The `[ clear ]` button of the date row (the other rows get theirs from
 /// the text input widget).
-fn clear_button_span() -> Span<'static> {
+fn clear_button_span(focused: bool) -> Span<'static> {
     Span::styled(
         "[ clear ]",
-        Style::default()
-            .fg(Color::LightRed)
-            .add_modifier(Modifier::BOLD),
+        crate::ui::widgets::text_input::field_button_style(Color::LightRed, focused),
     )
 }
 
@@ -107,6 +105,7 @@ fn render_field_rows(frame: &mut Frame, app: &mut App, inner: Rect) {
         let active = field == app.search.field;
         let multi =
             crate::app::features::search::SearchState::multi_value_separator(field).is_some();
+        use crate::app::features::search::FieldButton;
         frame.render_widget(
             Paragraph::new(Span::styled(
                 format!("{:>14}: ", field.label()),
@@ -136,8 +135,11 @@ fn render_field_rows(frame: &mut Frame, app: &mut App, inner: Rect) {
                 color_or_separators: multi,
                 // [ OR ] only where alternatives can be joined, on the row
                 // being typed in, once there is something to join to.
-                show_or_button: multi && active && !app.search.active_prefix().trim().is_empty(),
+                show_or_button: active && app.search.or_slot_shown(),
                 show_clear_button: true,
+                or_slot_is_input: active && !app.search.or_button_shown(),
+                or_focused: active && app.search.field_button == Some(FieldButton::Or),
+                clear_focused: active && app.search.field_button == Some(FieldButton::Clear),
                 label_width: 16,
             },
         );
@@ -178,6 +180,9 @@ fn render_date_row(frame: &mut Frame, app: &mut App, inner: Rect) {
                 color_or_separators: false,
                 show_or_button: false,
                 show_clear_button: false,
+                or_slot_is_input: false,
+                or_focused: false,
+                clear_focused: false,
                 label_width: 0,
             },
         );
@@ -209,6 +214,9 @@ fn render_date_row(frame: &mut Frame, app: &mut App, inner: Rect) {
                 color_or_separators: false,
                 show_or_button: false,
                 show_clear_button: false,
+                or_slot_is_input: false,
+                or_focused: false,
+                clear_focused: false,
                 label_width: 0,
             },
         );
@@ -220,7 +228,10 @@ fn render_date_row(frame: &mut Frame, app: &mut App, inner: Rect) {
                 .min(inner.width.saturating_sub(crate::app::layout::DATE_CLEAR_X));
             if width > 0 {
                 frame.render_widget(
-                    Paragraph::new(clear_button_span()),
+                    Paragraph::new(clear_button_span(
+                        app.search.field_button.is_some()
+                            && matches!(app.search.field, SearchField::DateFrom | SearchField::DateTo),
+                    )),
                     Rect {
                         x: inner.x + crate::app::layout::DATE_CLEAR_X,
                         y,
@@ -349,9 +360,7 @@ fn render_file_options(frame: &mut Frame, app: &mut App, inner: Rect) {
             Rect {
                 x: inner.x,
                 y: inner.y
-                    + crate::app::layout::VISUAL_ROWS
-                    + crate::app::layout::SUGGESTION_LINES
-                    + 2,
+                    + crate::app::layout::FILE_ACTION_ROW,
                 width: 16.min(inner.width),
                 height: 1,
             },
@@ -384,9 +393,7 @@ fn render_file_options(frame: &mut Frame, app: &mut App, inner: Rect) {
                 Rect {
                     x: inner.x + x,
                     y: inner.y
-                        + crate::app::layout::VISUAL_ROWS
-                        + crate::app::layout::SUGGESTION_LINES
-                        + 2,
+                        + crate::app::layout::FILE_ACTION_ROW,
                     width,
                     height: 1,
                 },
@@ -420,13 +427,11 @@ fn render_file_options(frame: &mut Frame, app: &mut App, inner: Rect) {
                     },
                 ),
             ])),
+            // Under the first file action, an empty row between the two.
             Rect {
-                x: inner.x,
-                y: inner.y
-                    + crate::app::layout::VISUAL_ROWS
-                    + crate::app::layout::SUGGESTION_LINES
-                    + 3,
-                width: inner.width,
+                x: inner.x + crate::app::layout::FULL_HISTORY_X.min(inner.width),
+                y: inner.y + crate::app::layout::FULL_HISTORY_ROW,
+                width: inner.width.saturating_sub(crate::app::layout::FULL_HISTORY_X),
                 height: 1,
             },
         );
@@ -436,29 +441,44 @@ fn render_file_options(frame: &mut Frame, app: &mut App, inner: Rect) {
 /// Bottom block: buttons row, the field-specific hint line (hidden while the
 /// bottom slots have focus) and the notice/status line.
 fn render_footer(frame: &mut Frame, app: &mut App, inner: Rect) {
-    let hint = hint_for(app.search.field);
+    let hint = match app.search.field_button {
+        Some(_) => "Enter or Space: press the button. \u{2190}: back to the text.",
+        None => hint_for(app.search.field),
+    };
+    // Rows from the bottom: the status line with an empty row above and
+    // under it, the hint above that. A popup too low for the empty rows
+    // has the two on its last rows.
+    let roomy = inner.height + 2 >= crate::app::layout::SEARCH_POPUP_HEIGHT;
+    let (hint_up, said_up) = if roomy { (4, 2) } else { (2, 1) };
     if app.search.button_focus.is_none() {
         frame.render_widget(
             Paragraph::new(hint).style(Style::default().fg(Color::Gray)),
             Rect {
                 x: inner.x,
-                y: inner.y + inner.height.saturating_sub(2),
+                y: inner.y + inner.height.saturating_sub(hint_up),
                 width: inner.width,
                 height: 1,
             },
         );
     }
-    // Popup status line: bottom row, under the buttons.
-    if let Some(notice) = &app.search.notice {
+    // Popup status line: under the buttons and the hint. What went wrong,
+    // or, before a search that takes time, that it will.
+    let caution = app.file_search_caution();
+    let said = match (&app.search.notice, &caution) {
+        (Some(notice), _) => Some((notice.as_str(), Color::LightRed)),
+        (None, Some(caution)) => Some((caution.as_str(), Color::Yellow)),
+        (None, None) => None,
+    };
+    if let Some((text, colour)) = said {
         frame.render_widget(
-            Paragraph::new(notice.as_str()).style(
+            Paragraph::new(text).style(
                 Style::default()
-                    .fg(Color::LightRed)
+                    .fg(colour)
                     .add_modifier(Modifier::BOLD),
             ),
             Rect {
                 x: inner.x,
-                y: inner.y + inner.height.saturating_sub(1),
+                y: inner.y + inner.height.saturating_sub(said_up),
                 width: inner.width,
                 height: 1,
             },
@@ -497,7 +517,7 @@ fn render_footer(frame: &mut Frame, app: &mut App, inner: Rect) {
         Paragraph::new(Line::from(spans)),
         Rect {
             x: inner.x,
-            y: inner.y + crate::app::layout::VISUAL_ROWS + crate::app::layout::SUGGESTION_LINES + 5,
+            y: inner.y + crate::app::layout::SEARCH_BUTTONS_ROW,
             width: inner.width,
             height: 1,
         },
@@ -777,6 +797,102 @@ mod tests {
         );
     }
 
+    /// `→` at the end of a field's text goes to its buttons, `←` comes
+    /// back, Enter and Space press, any other key is the field's again.
+    #[test]
+    fn arrows_reach_the_buttons_of_a_field() {
+        use crate::app::features::search::{FieldButton, SearchField};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = std::env::temp_dir().join(format!("ghh-popup-arrows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::app::App::new(dir.clone(), true);
+        let _ = std::fs::remove_dir(&dir);
+        app.nav.push(crate::app::models::Mode::Search);
+        let press = |app: &mut crate::app::App, code| {
+            app.handle_search(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        // An empty field has no buttons to go to.
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.search.field_button, None);
+        for ch in "ab".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        // Inside the text the arrow moves the cursor.
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Right);
+        assert_eq!((app.search.cursor, app.search.field_button), (2, None));
+        // text → [ OR ] → [ clear ], and back the same way.
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.search.field_button, Some(FieldButton::Or));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.search.field_button, Some(FieldButton::Clear));
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.search.field_button, Some(FieldButton::Clear));
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.search.field_button, Some(FieldButton::Or));
+        press(&mut app, KeyCode::Left);
+        assert_eq!((app.search.cursor, app.search.field_button), (2, None));
+        // Enter on [ OR ] adds the joiner and does not search; the text
+        // has the focus again and the next term is typed at once.
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.search.value(SearchField::Quick), "ab OR ");
+        assert!(matches!(app.mode(), crate::app::models::Mode::Search));
+        assert_eq!(app.search.field_button, None);
+        // The joiner stands apart and the place of [ OR ] says that the
+        // next alternative is typed there; [ clear ] has not moved.
+        let row = |app: &mut crate::app::App| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal
+                .draw(|frame| render_search_popup(frame, app, Rect::new(0, 0, 80, 24)))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..24)
+                .map(|y| (0..80).map(|x| buffer.cell((x, y)).unwrap().symbol()).collect::<String>())
+                .find(|line: &String| line.contains("Quick search"))
+                .unwrap()
+        };
+        let after_or = row(&mut app);
+        assert!(after_or.contains("ab\u{2590}OR\u{258c}│________ [ clear ]"), "{after_or}");
+        app.search.values[0] = "ab OR c".into();
+        app.search.cursor = 7;
+        let typed = row(&mut app);
+        assert!(typed.contains("ab\u{2590}OR\u{258c}c│  [ OR ] [ clear ]"), "{typed}");
+        app.search.values[0] = "ab OR ".into();
+        app.search.cursor = 6;
+        // Right after a joiner there is no [ OR ]: → goes to [ clear ].
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.search.field_button, Some(FieldButton::Clear));
+        // A letter is typed into the field.
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(app.search.value(SearchField::Quick), "ab OR c");
+        assert_eq!(app.search.field_button, None);
+        // Space on [ clear ] drops the last alternative, then the rest.
+        for left in ["ab", ""] {
+            press(&mut app, KeyCode::End);
+            press(&mut app, KeyCode::Right);
+            if app.search.field_button == Some(FieldButton::Or) {
+                press(&mut app, KeyCode::Right);
+            }
+            press(&mut app, KeyCode::Char(' '));
+            assert_eq!(app.search.value(SearchField::Quick), left);
+        }
+        // ↓ from a button is the next field, with no button focused.
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Down);
+        assert_eq!((app.search.field, app.search.field_button), (SearchField::Hash, None));
+        // The dates share one [ clear ]: reached from either of them.
+        app.search.set_field(SearchField::DateFrom);
+        for ch in "20240115".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.search.field_button, Some(FieldButton::Clear));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.search.value(SearchField::DateFrom), "");
+    }
+
     /// The clear mark and the in-popup notice must actually draw.
     #[test]
     fn popup_renders_clear_mark_and_notice() {
@@ -790,13 +906,13 @@ mod tests {
         *app.search.value_mut() = "hello".into();
         app.search.notice = Some("No matches. Adjust the search.".into());
 
-        let backend = TestBackend::new(80, 24);
+        let backend = TestBackend::new(80, 26);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_search_popup(frame, &mut app, Rect::new(0, 0, 80, 24)))
+            .draw(|frame| render_search_popup(frame, &mut app, Rect::new(0, 0, 80, 26)))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
-        let all: String = (0..24)
+        let all: String = (0..26)
             .map(|y| {
                 (0..80)
                     .map(|x| buffer.cell((x, y)).unwrap().symbol().to_string())
@@ -821,6 +937,42 @@ mod tests {
         assert!(date_row.contains(" - "), "separator missing: {date_row}");
         assert!(all.contains("No matches"), "notice missing:\n{all}");
         assert!(all.contains("[ Search ]"), "buttons missing:\n{all}");
+        // A file search on a large repository is announced, whole, in
+        // the same row; not on a small one, not in a merge view.
+        app.search.notice = None;
+        app.search.values[crate::app::SearchField::File.index()] = "*.rs".into();
+        assert_eq!(app.file_search_caution(), None);
+        let commit = crate::git::CommitInfo {
+            hash: String::new(),
+            message: String::new(),
+            full_message: None,
+            author_name: String::new(),
+            author_email: String::new(),
+            timestamp: 0,
+            offset_minutes: 0,
+            parent_indices: None,
+            is_merge: false,
+            graph_prefix: String::new(),
+            graph_prefix_lanes: Vec::new(),
+        };
+        app.commits = vec![commit; 1_509_132];
+        let caution = app.file_search_caution().expect("a caution on a large repository");
+        terminal
+            .draw(|frame| render_search_popup(frame, &mut app, Rect::new(0, 0, 80, 26)))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let drawn: String = (0..26)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|at| buffer.cell(at).unwrap().symbol().to_string())
+            .collect();
+        assert!(drawn.contains(&caution), "caution cut or missing: {caution}");
+        // An empty row above and under it.
+        let rows: Vec<String> = drawn.chars().collect::<Vec<_>>().chunks(80).map(|row| row.iter().collect()).collect();
+        let at = rows.iter().position(|row| row.contains(&caution)).unwrap();
+        let empty = |row: &String| row.trim_matches(|c: char| c == ' ' || c == '│').is_empty();
+        assert!(empty(&rows[at - 1]) && empty(&rows[at + 1]), "no empty rows around the caution");
+        app.search.scope = Some((String::new(), Vec::new()));
+        assert_eq!(app.file_search_caution(), None);
         // Notice is the popup's status line: below the buttons.
         let rows: Vec<&str> = all.lines().collect();
         let notice_row = rows.iter().position(|r| r.contains("No matches")).unwrap();

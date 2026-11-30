@@ -2,6 +2,7 @@
 //! mode-aware scrolling.
 
 use crate::app::App;
+use crate::app::features::diff_files::{DiffFiles, SideFocus};
 use crate::app::models::{
     CommitListFocus, ContextMenuAction, Mode, ResizeTarget, TextSelection, VisibleRow,
 };
@@ -531,6 +532,15 @@ impl App {
                 && row < list.bottom()
                 && (column == pane.x || column + 1 == pane.x)
         };
+        // The border between a Files column and its patch, in the views
+        // whose Changes pane is beside a list.
+        let files_patch = || {
+            self.files_patch_regions().is_some_and(|(files, _)| {
+                row > files.y
+                    && row < files.bottom()
+                    && (column == files.right() || column + 1 == files.right())
+            })
+        };
         match self.mode() {
             // Squash and move are the commit list with marks on it.
             Mode::Normal | Mode::Squash | Mode::Move => {
@@ -572,12 +582,18 @@ impl App {
                 if beside(list, diff) {
                     return Some(ResizeTarget::ListDiff);
                 }
+                if files_patch() {
+                    return Some(ResizeTarget::FilesPatch);
+                }
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
             Mode::UndoList => {
                 let (list, changes, details) = self.undo_regions()?;
                 if beside(list, changes) {
                     return Some(ResizeTarget::ListDiff);
+                }
+                if files_patch() {
+                    return Some(ResizeTarget::FilesPatch);
                 }
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
@@ -598,6 +614,9 @@ impl App {
                 {
                     return Some(ResizeTarget::InfoPatch);
                 }
+                if files_patch() {
+                    return Some(ResizeTarget::FilesPatch);
+                }
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
             _ => None,
@@ -610,6 +629,15 @@ impl App {
         let Some(area) = Self::screen_area() else {
             return;
         };
+        // One width of the Files column for every view that has one.
+        if matches!(target, ResizeTarget::FilesPatch) {
+            if let Some(pane) = self.files_patch_pane() {
+                self.splits.files_pct =
+                    (u32::from(column.saturating_sub(pane.x)) * 100 / u32::from(pane.width)) as u16;
+                self.splits = self.splits.clamped();
+            }
+            return;
+        }
         // Every view but the commit list keeps sizes of its own.
         let own = match self.mode() {
             Mode::Staging => Some(&mut self.splits.staging),
@@ -656,15 +684,8 @@ impl App {
                         as u16;
                 }
             }
-            ResizeTarget::FilesPatch => {
-                if let Some((_, diff_rect)) = self.commit_list_regions()
-                    && diff_rect.width > 0
-                {
-                    self.splits.files_pct = (u32::from(column.saturating_sub(diff_rect.x)) * 100
-                        / u32::from(diff_rect.width))
-                        as u16;
-                }
-            }
+            // Done above, for every view.
+            ResizeTarget::FilesPatch => {}
             ResizeTarget::DetailsTop => {
                 // Details footer runs down to the status bar (last row).
                 self.splits.details_height = area.height.saturating_sub(1).saturating_sub(row);
@@ -889,25 +910,44 @@ impl App {
     /// Undo view: the wheel moves the selection, a click selects the line
     /// under it, a double click asks to undo it (like Enter).
     fn mouse_in_undo(&mut self, mouse: MouseEvent) {
-        let Some((list_rect, changes_rect, _)) = self.undo_regions() else {
+        let Some((list_rect, ..)) = self.undo_regions() else {
             return;
         };
+        // `None` while the Changes pane is hidden.
+        let side = self.files_patch_regions();
         let Some(view) = self.undo_view.as_mut() else {
             return;
         };
-        // Over the Changes pane: the wheel scrolls it, a click focuses it.
-        if Self::rect_contains(changes_rect, mouse.column, mouse.row) {
-            let step = crate::app::layout::pane_wheel_step(changes_rect) as isize;
-            match mouse.kind {
-                MouseEventKind::ScrollUp => view.scroll_changes(-step),
-                MouseEventKind::ScrollDown => view.scroll_changes(step),
-                MouseEventKind::Down(MouseButton::Left) => view.changes_focused = true,
-                _ => {}
+        // Over the Files column: a click picks a file, the wheel moves the
+        // pick. Over the patch: the wheel scrolls it, a click focuses it.
+        if let Some((files_rect, patch_rect)) = side {
+            let delta = match mouse.kind {
+                MouseEventKind::ScrollUp => -1,
+                MouseEventKind::ScrollDown => 1,
+                MouseEventKind::Down(MouseButton::Left) => 0,
+                _ => return,
+            };
+            if Self::rect_contains(files_rect, mouse.column, mouse.row) {
+                if delta == 0 {
+                    view.focus = SideFocus::Files;
+                }
+                // Not while "Reading…" stands for the patch.
+                if view.changes_shown() {
+                    files_column_mouse(&mut view.files, &mut view.changes_scroll, files_rect, mouse.row, delta);
+                }
+                return;
             }
-            return;
+            if Self::rect_contains(patch_rect, mouse.column, mouse.row) {
+                let step = crate::app::layout::pane_wheel_step(patch_rect) as isize;
+                match delta {
+                    0 => view.focus = SideFocus::Changes,
+                    delta => view.scroll_changes(delta * step),
+                }
+                return;
+            }
         }
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-            view.changes_focused = false;
+            view.focus = SideFocus::List;
         }
         match mouse.kind {
             MouseEventKind::ScrollUp => view.select_by(-1),
@@ -952,18 +992,28 @@ impl App {
             MouseEventKind::Down(_) => 0,
             _ => return,
         };
-        let Some((list_rect, commits_rect, changes_rect, _)) = self.refs_regions() else {
+        let Some((list_rect, commits_rect, ..)) = self.refs_regions() else {
             return;
         };
+        // Empty while the side panes are hidden.
+        let (files_rect, patch_rect) = self.files_patch_regions().unwrap_or_default();
         let Some(refs) = self.refs.as_mut() else {
             return;
         };
         use crate::app::features::refs::RefsFocus;
-        if Self::rect_contains(changes_rect, mouse.column, mouse.row) {
+        if Self::rect_contains(files_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                refs.side.focus = RefsFocus::Files;
+            }
+            // Not while "Reading…" stands for the patch.
+            if refs.changes_shown() {
+                files_column_mouse(&mut refs.side.files, &mut refs.side.changes_scroll, files_rect, mouse.row, delta);
+            }
+        } else if Self::rect_contains(patch_rect, mouse.column, mouse.row) {
             if delta == 0 {
                 refs.side.focus = RefsFocus::Changes;
             }
-            let step = crate::app::layout::pane_wheel_step(changes_rect) as isize;
+            let step = crate::app::layout::pane_wheel_step(patch_rect) as isize;
             refs.scroll_changes(delta * step);
         } else if Self::rect_contains(commits_rect, mouse.column, mouse.row) {
             if delta != 0 {
@@ -1003,7 +1053,10 @@ impl App {
             MouseEventKind::Down(_) => 0,
             _ => return,
         };
-        let Some((list_rect, diff_rect, _)) = self.stash_regions() else {
+        let Some((list_rect, ..)) = self.stash_regions() else {
+            return;
+        };
+        let Some((files_rect, diff_rect)) = self.files_patch_regions() else {
             return;
         };
         // Where the patch stood in the last frame: `wheel_target` lets a
@@ -1013,9 +1066,15 @@ impl App {
             return;
         };
         let row = stash.list_state.selected().unwrap_or(0);
-        if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
-            stash.diff_focused = delta == 0 || stash.diff_focused;
-            if delta != 0 {
+        if Self::rect_contains(files_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                stash.focus = SideFocus::Files;
+            }
+            files_column_mouse(&mut stash.files, &mut stash.diff_scroll, files_rect, mouse.row, delta);
+        } else if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                stash.focus = SideFocus::Changes;
+            } else {
                 stash.diff_scroll = crate::app::layout::wheel_target(
                     stash.diff_scroll,
                     drawn,
@@ -1026,7 +1085,7 @@ impl App {
             }
         } else if Self::rect_contains(list_rect, mouse.column, mouse.row) {
             let target = if delta == 0 {
-                stash.diff_focused = false;
+                stash.focus = SideFocus::List;
                 // Inside the border: first list row is list_rect.y + 1.
                 match mouse.row.checked_sub(list_rect.y + 1) {
                     Some(r) if mouse.row + 1 < list_rect.bottom() => {
@@ -1263,6 +1322,26 @@ impl App {
     }
 }
 
+/// A click (`delta` 0) or a wheel step (-1 / 1) over a Files column drawn
+/// in `rect`: the click picks the row under it, the wheel moves the pick,
+/// as in the commit list. `scroll` is the first line of the patch shown.
+fn files_column_mouse(
+    files: &mut DiffFiles,
+    scroll: &mut usize,
+    rect: Rect,
+    mouse_row: u16,
+    delta: isize,
+) {
+    if delta != 0 {
+        files.move_row(delta, scroll);
+    // Inside the border: the first file row is rect.y + 1.
+    } else if let Some(row) = mouse_row.checked_sub(rect.y + 1)
+        && mouse_row + 1 < rect.bottom()
+    {
+        files.select_row(files.list_state.offset() + usize::from(row), scroll);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::app::App;
@@ -1304,7 +1383,8 @@ mod tests {
     }
 
     /// Stashes: a click on a stash selects it and shows its changes; a
-    /// click on the changes gives them the focus; a click on the border
+    /// click on the changes or on the Files column gives it the focus; a
+    /// click on a file there shows only that file; a click on the border
     /// or under the last stash changes nothing.
     #[test]
     fn a_click_selects_a_stash() {
@@ -1315,20 +1395,59 @@ mod tests {
             run(&dir, &["stash", "push", "-q", "-m", &format!("idea {n}")]);
         }
         app.enter_stash();
-        let (list, diff, _) = app.stash_regions().unwrap();
+        let (list, ..) = app.stash_regions().unwrap();
+        let (files, diff) = app.files_patch_regions().unwrap();
         let message = |app: &App| app.stash.as_ref().unwrap().selected().unwrap().message.clone();
         assert!(message(&app).contains("idea 3"), "newest first");
         click(&mut app, list.x + 4, list.y + 1 + 2);
         assert!(message(&app).contains("idea 1"), "{}", message(&app));
         assert!(app.stash.as_ref().unwrap().diff_lines.iter().any(|line| line.contains("stash 1")));
-        assert!(!app.stash.as_ref().unwrap().diff_focused);
+        assert_eq!(app.stash.as_ref().unwrap().focus, crate::app::features::diff_files::SideFocus::List);
         // The border and the empty rows under the list.
         click(&mut app, list.x + 4, list.y);
         click(&mut app, list.x + 4, list.y + 1 + 9);
         assert!(message(&app).contains("idea 1"));
         click(&mut app, diff.x + 4, diff.y + 2);
-        assert!(app.stash.as_ref().unwrap().diff_focused);
+        assert_eq!(app.stash.as_ref().unwrap().focus, crate::app::features::diff_files::SideFocus::Changes);
         assert!(message(&app).contains("idea 1"), "the selection stays");
+        // The Files column: these stashes have one file, so a click on it
+        // gives the focus and picks nothing.
+        click(&mut app, files.x + 4, files.y + 1);
+        let stash = app.stash.as_ref().unwrap();
+        assert_eq!((stash.focus, stash.files.only()), (crate::app::features::diff_files::SideFocus::Files, None));
+        // Two files: a click picks one, a click on "All files" lets go.
+        let lines: Vec<String> = [
+            "diff --git a/a.txt b/a.txt",
+            "+one",
+            "diff --git a/b.txt b/b.txt",
+            "+two",
+            "+three",
+        ]
+        .map(String::from)
+        .to_vec();
+        let stash = app.stash.as_mut().unwrap();
+        stash.files.set(&lines);
+        stash.diff_lines = lines;
+        click(&mut app, files.x + 4, files.y + 1 + 2);
+        let stash = app.stash.as_ref().unwrap();
+        assert_eq!(stash.files.only(), Some(1), "the second file");
+        assert_eq!(stash.shown_lines(), ["diff --git a/b.txt b/b.txt", "+two", "+three"]);
+        wheel_up(&mut app, files.x + 4, files.y + 1);
+        assert_eq!(app.stash.as_ref().unwrap().files.only(), Some(0), "the wheel moves the pick");
+        click(&mut app, files.x + 4, files.y + 1);
+        assert_eq!(app.stash.as_ref().unwrap().files.only(), None, "All files");
+        click(&mut app, files.x + 4, files.bottom() - 1);
+        assert_eq!(app.stash.as_ref().unwrap().files.only(), None, "the border picks nothing");
+        // The border between the column and the patch is dragged like the
+        // one in the commit list, and it is the same width.
+        assert_eq!(
+            app.resize_target_at(files.right(), files.y + 2),
+            Some(ResizeTarget::FilesPatch)
+        );
+        app.apply_resize(ResizeTarget::FilesPatch, diff.x + diff.width / 2, files.y + 2);
+        assert!(app.splits.files_pct > 30, "{}", app.splits.files_pct);
+        assert!(app.files_patch_regions().unwrap().0.width > files.width);
+        app.splits.files_pct = 30;
         // A double click on a stash asks to pop it, as `p` does.
         click(&mut app, list.x + 4, list.y + 1 + 1);
         assert!(matches!(app.mode(), Mode::Stash), "one click only selects");
@@ -1380,6 +1499,90 @@ mod tests {
             click(&mut app, list.x + 6, list.y + 2 + other as u16);
         }
         assert_eq!(crate::git::current_branch(&dir).as_ref(), Some(&names[other]));
+        end_other_view(&dir);
+    }
+
+    /// The Files column of the undo list and of branches / tags: a click
+    /// on a file shows only its changes, the wheel moves the pick, the
+    /// border beside the patch can be dragged. While the changes of
+    /// another row are read, a click picks nothing.
+    #[test]
+    fn a_click_picks_a_file_in_the_undo_list_and_in_branches() {
+        use crate::app::features::diff_files::SideFocus;
+        use crate::app::features::refs::RefsFocus;
+        use crate::app::features::undo::UndoAction;
+        let (mut app, dir) = other_view_app("mouse-files");
+        let lines: Vec<String> = [
+            "commit 1234567",
+            "diff --git a/a.txt b/a.txt",
+            "+one",
+            "diff --git a/b.txt b/b.txt",
+            "+two",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        // The undo list.
+        app.undo.record(
+            &dir,
+            UndoAction::BranchRenamed {
+                old: "x".into(),
+                new: "y".into(),
+            },
+        );
+        press(&mut app, KeyCode::Char('0'));
+        let (files, patch) = app.files_patch_regions().unwrap();
+        let view = app.undo_view.as_mut().unwrap();
+        view.files.set(&lines);
+        view.changes = lines.clone();
+        view.changes_for = view.selected().map(|row| row.entry.id.clone());
+        // Nothing is read over what the test put there.
+        view.changes_rx = None;
+        click(&mut app, files.x + 3, files.y + 1 + 1);
+        let view = app.undo_view.as_ref().unwrap();
+        assert_eq!((view.focus, view.files.only()), (SideFocus::Files, Some(0)));
+        assert_eq!(view.files.shown(&view.changes), &lines[1..3]);
+        wheel_down(&mut app, files.x + 3, files.y + 1);
+        assert_eq!(app.undo_view.as_ref().unwrap().files.only(), Some(1));
+        click(&mut app, patch.x + 3, patch.y + 1);
+        assert_eq!(app.undo_view.as_ref().unwrap().focus, SideFocus::Changes);
+        assert_eq!(app.resize_target_at(files.right(), files.y + 1), Some(ResizeTarget::FilesPatch));
+        // "Reading…" is on screen: its files are not there to be picked.
+        let view = app.undo_view.as_mut().unwrap();
+        view.changes_for = None;
+        let mut scroll = 0;
+        view.files.select_row(0, &mut scroll);
+        click(&mut app, files.x + 3, files.y + 1 + 2);
+        assert_eq!(app.undo_view.as_ref().unwrap().files.only(), None);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+
+        // Branches: the same under the commits of the selected ref.
+        app.enter_refs(crate::git::RefGroup::Local);
+        let (files, patch) = app.files_patch_regions().unwrap();
+        let (.., changes, _) = app.refs_regions().unwrap();
+        assert_eq!((files.x, files.y, patch.right()), (changes.x, changes.y, changes.right()));
+        let refs = app.refs.as_mut().unwrap();
+        refs.preview = vec![crate::git::RefLogLine {
+            short_hash: "1234567".into(),
+            date: String::new(),
+            author: String::new(),
+            subject: String::new(),
+            only_here: false,
+        }];
+        refs.side.files.set(&lines);
+        refs.side.changes = lines.clone();
+        refs.side.changes_for = Some("1234567".into());
+        click(&mut app, files.x + 3, files.y + 1 + 2);
+        let refs = app.refs.as_ref().unwrap();
+        assert_eq!((refs.side.focus, refs.side.files.only()), (RefsFocus::Files, Some(1)));
+        wheel_up(&mut app, files.x + 3, files.y + 1);
+        assert_eq!(app.refs.as_ref().unwrap().side.files.only(), Some(0));
+        click(&mut app, files.x + 3, files.y + 1);
+        assert_eq!(app.refs.as_ref().unwrap().side.files.only(), None, "All files");
+        click(&mut app, patch.x + 3, patch.y + 1);
+        assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::Changes);
+        assert_eq!(app.resize_target_at(files.right(), files.y + 1), Some(ResizeTarget::FilesPatch));
         end_other_view(&dir);
     }
 

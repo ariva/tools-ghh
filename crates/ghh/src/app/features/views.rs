@@ -117,7 +117,7 @@ impl App {
                     ("^: upstream", local),
                     ("o: sort", true),
                     ("v: commits", true),
-                    ("Tab: list / commits / changes", true),
+                    ("Tab: list / commits / files / changes", true),
                     ("y: copy name", true),
                     ("r: reload", true),
                     ("Esc: back", true),
@@ -162,7 +162,7 @@ impl App {
                 "U: undo the newest",
                 "d: forget",
                 "v: changes",
-                "Tab: list / changes",
+                "Tab: list / files / changes",
                 "-: previous branch",
                 "r: check again",
                 "Esc: back",
@@ -174,7 +174,7 @@ impl App {
                 "a: apply",
                 "p: pop",
                 "d: drop",
-                "Tab: list / changes",
+                "Tab: list / files / changes",
                 "PgUp/PgDn: scroll changes",
                 "-: previous branch",
                 "r: reload",
@@ -1295,7 +1295,8 @@ mod tests {
             app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
         };
 
-        // Branches: the list; then the commits; then the changes.
+        // Branches: the list; then the commits; then (past the Files
+        // column) the changes.
         press(&mut app, '2');
         let refs = app.refs.as_mut().unwrap();
         refs.select_by(isize::MIN);
@@ -1323,13 +1324,14 @@ mod tests {
         let refs = app.refs.as_ref().unwrap();
         assert!(refs.side.selected > 1 && refs.list_state.selected() == Some(0));
         key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Tab);
         key(&mut app, KeyCode::PageDown);
         let refs = app.refs.as_ref().unwrap();
         assert!(refs.side.changes_scroll > 1);
         key(&mut app, KeyCode::Home);
         assert_eq!(app.refs.as_ref().unwrap().side.changes_scroll, 0);
 
-        // Undo: the list, then the changes.
+        // Undo: the list, then (past the Files column) the changes.
         for name in ["one", "two", "three"] {
             app.undo.record(
                 &dir,
@@ -1345,13 +1347,14 @@ mod tests {
         assert_eq!((view.list_state.selected(), view.changes_scroll), (Some(2), 0));
         view.changes = (0..200).map(|n| n.to_string()).collect();
         key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Tab);
         key(&mut app, KeyCode::PageDown);
         let view = app.undo_view.as_ref().unwrap();
         assert!(view.changes_scroll > 1 && view.list_state.selected() == Some(2));
         key(&mut app, KeyCode::PageUp);
         assert_eq!(app.undo_view.as_ref().unwrap().changes_scroll, 0);
 
-        // Stashes: the list, then the changes.
+        // Stashes: the list, then (past the Files column) the changes.
         for n in 0..3 {
             std::fs::write(dir.join("b.txt"), format!("stashed {n}\n")).unwrap();
             run(&dir, &["stash", "-q"]);
@@ -1361,6 +1364,7 @@ mod tests {
         let stash = app.stash.as_mut().unwrap();
         assert_eq!((stash.list_state.selected(), stash.diff_scroll), (Some(2), 0));
         stash.diff_lines = (0..200).map(|n| n.to_string()).collect();
+        key(&mut app, KeyCode::Tab);
         key(&mut app, KeyCode::Tab);
         key(&mut app, KeyCode::PageDown);
         let stash = app.stash.as_ref().unwrap();

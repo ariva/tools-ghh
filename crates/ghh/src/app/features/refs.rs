@@ -8,6 +8,7 @@
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
+use crate::app::features::diff_files::DiffFiles;
 use crate::app::models::Mode;
 use crate::git::{self, MergeInfo, RefEntry, RefGroup, RefLogLine};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -60,6 +61,8 @@ pub enum RefsFocus {
     List,
     /// The last commits of the selected ref.
     Commits,
+    /// The files of the commit under the cursor.
+    Files,
     /// The changes of the commit under the cursor.
     Changes,
 }
@@ -78,8 +81,10 @@ pub struct RefsSide {
     pub changes: Vec<String>,
     /// Short hash of the commit `changes` belongs to.
     pub changes_for: Option<String>,
-    /// First line of `changes` shown.
+    /// First line shown of `changes`, or of the picked file's part of it.
     pub changes_scroll: usize,
+    /// The files of `changes` and the one picked in the Files column.
+    pub files: DiffFiles,
     /// The changes being read, with the commit they are for.
     pub(crate) changes_rx: Option<(String, Receiver<Vec<String>>)>,
 }
@@ -354,9 +359,24 @@ impl RefsState {
             .min(self.preview.len().saturating_sub(1));
     }
 
+    /// `side.changes` is the text of the commit under the cursor, not
+    /// the one of the commit before it while the new one is read.
+    pub fn changes_shown(&self) -> bool {
+        let wanted = self.preview.get(self.side.selected).map(|commit| &commit.short_hash);
+        wanted.is_some() && wanted == self.side.changes_for.as_ref()
+    }
+
+    /// Move the pick in the Files column by `delta` rows.
+    pub fn move_file_by(&mut self, delta: isize) {
+        // Not while "Reading…" stands for the patch.
+        if self.changes_shown() {
+            self.side.files.move_row(delta, &mut self.side.changes_scroll);
+        }
+    }
+
     /// Scroll the changes by `delta` lines, stopping at both ends.
     pub fn scroll_changes(&mut self, delta: isize) {
-        let max = self.side.changes.len().saturating_sub(1);
+        let max = self.side.files.shown(&self.side.changes).len().saturating_sub(1);
         self.side.changes_scroll = self.side.changes_scroll.saturating_add_signed(delta).min(max);
     }
 
@@ -375,6 +395,7 @@ impl RefsState {
         if let Some((hash, rx)) = self.side.changes_rx.take() {
             match rx.try_recv() {
                 Ok(lines) => {
+                    self.side.files.set(&lines);
                     self.side.changes = lines;
                     self.side.changes_for = Some(hash);
                     self.side.changes_scroll = 0;
@@ -399,6 +420,7 @@ impl RefsState {
         }
         let Some(hash) = wanted else {
             self.side.changes.clear();
+            self.side.files.clear();
             self.side.changes_for = None;
             return;
         };
@@ -587,6 +609,7 @@ impl App {
         if self.handle_view_key(key) {
             return false;
         }
+        let files_pct = self.splits.files_pct;
         let Some(refs) = self.refs.as_mut() else {
             return false;
         };
@@ -596,11 +619,13 @@ impl App {
             refs.side.focus = RefsFocus::List;
         }
         let page_of = |rect| crate::app::layout::pane_page_step(rect) as isize;
-        let changes_page = side.map_or(10, |(_, _, changes, _)| page_of(changes));
+        // The Files column and the patch inside the Changes pane.
+        let split = side.map(|(_, _, changes, _)| crate::app::layout::files_split(changes, files_pct));
         let page = match (refs.side.focus, regions) {
             (RefsFocus::List, Some((list, ..))) => page_of(list),
             (RefsFocus::Commits, Some((_, commits, ..))) => page_of(commits),
-            (RefsFocus::Changes, _) => changes_page,
+            (RefsFocus::Files, _) => split.map_or(10, |(files, _)| page_of(files)),
+            (RefsFocus::Changes, _) => split.map_or(10, |(_, patch)| page_of(patch)),
             _ => 10,
         };
         // One rule in every view: j/k, PgUp/PgDn, p/P, g/G and Home/End
@@ -608,6 +633,7 @@ impl App {
         let step = |refs: &mut RefsState, delta: isize| match refs.side.focus {
             RefsFocus::List => refs.select_by(delta),
             RefsFocus::Commits => refs.select_commit_by(delta),
+            RefsFocus::Files => refs.move_file_by(delta),
             RefsFocus::Changes => refs.scroll_changes(delta),
         };
         match key.code {
@@ -634,11 +660,16 @@ impl App {
                 refs.show_side(*shown);
             }
             KeyCode::Tab | KeyCode::BackTab if side.is_some() => {
-                let order = [RefsFocus::List, RefsFocus::Commits, RefsFocus::Changes];
+                let order = [
+                    RefsFocus::List,
+                    RefsFocus::Commits,
+                    RefsFocus::Files,
+                    RefsFocus::Changes,
+                ];
                 let at = order.iter().position(|f| *f == refs.side.focus).unwrap_or(0);
-                // Among three panes, two forward is one back (BackTab).
-                let to = if key.code == KeyCode::Tab { at + 1 } else { at + 2 };
-                refs.side.focus = order[to % 3];
+                // Among four panes, three forward is one back (BackTab).
+                let to = if key.code == KeyCode::Tab { at + 1 } else { at + 3 };
+                refs.side.focus = order[to % 4];
             }
             KeyCode::Down | KeyCode::Char('j') => step(refs, 1),
             KeyCode::Up | KeyCode::Char('k') => step(refs, -1),
@@ -886,6 +917,11 @@ mod tests {
         };
         let newest = read(refs);
         assert!(newest.contains("topic two") && newest.contains("+topic two"), "{newest}");
+        // The Files column lists the files of that commit; one file,
+        // so there is nothing to pick.
+        assert_eq!(refs.side.files.files.len(), 1, "{:?}", refs.side.files.files);
+        refs.move_file_by(1);
+        assert_eq!(refs.side.files.only(), None);
         refs.select_commit_by(1);
         let older = read(refs);
         assert!(older.contains("topic one") && older.contains("+topic one"), "{older}");
@@ -911,12 +947,14 @@ mod tests {
         assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::List);
         app.handle_refs(key(KeyCode::Char('v')));
         assert!(!app.refs.as_ref().unwrap().side.hidden);
-        // Tab walks list, commits, changes where the terminal has room
+        // Tab walks list, commits, files, changes where the terminal has room
         // for the panes; Esc goes back to the list, not out of the screen.
         if app.refs_regions().is_some_and(|(_, commits, ..)| commits.width > 0) {
             let focus = |app: &App| app.refs.as_ref().unwrap().side.focus;
             app.handle_refs(key(KeyCode::Tab));
             assert_eq!(focus(&app), RefsFocus::Commits);
+            app.handle_refs(key(KeyCode::Tab));
+            assert_eq!(focus(&app), RefsFocus::Files);
             app.handle_refs(key(KeyCode::Tab));
             assert_eq!(focus(&app), RefsFocus::Changes);
             app.handle_refs(key(KeyCode::Esc));
@@ -1259,7 +1297,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// Tab walks list, commits and changes where the terminal is wide
+    /// Tab walks list, commits, files and changes where the terminal is wide
     /// enough for them, and the moving keys go to the pane that has the
     /// focus; on a narrow terminal there is only the list.
     #[test]
@@ -1294,6 +1332,8 @@ mod tests {
 
         app.refs.as_mut().unwrap().side.changes = (0..50).map(|n| format!("line {n}")).collect();
         press(&mut app, KeyCode::Tab);
+        assert_eq!(state(&app).0, RefsFocus::Files);
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Down);
         assert_eq!(state(&app), (RefsFocus::Changes, row, 0, 2), "the changes scrolled");
@@ -1303,6 +1343,8 @@ mod tests {
         assert_eq!(state(&app).0, RefsFocus::List, "around");
         press(&mut app, KeyCode::BackTab);
         assert_eq!(state(&app).0, RefsFocus::Changes);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(state(&app).0, RefsFocus::Files);
         press(&mut app, KeyCode::BackTab);
         assert_eq!(state(&app).0, RefsFocus::Commits);
         // The filter is typed for the list.

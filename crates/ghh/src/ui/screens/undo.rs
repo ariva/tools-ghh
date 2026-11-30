@@ -4,6 +4,7 @@
 //! and forced pushes.
 
 use crate::app::App;
+use crate::app::features::diff_files::SideFocus;
 use crate::ui::helpers::truncate;
 use ratatui::{
     Frame,
@@ -34,6 +35,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
     super::details::render_view_status(frame, app, chunks[3]);
 
     let keep = app.undo.keep();
+    let files_pct = app.splits.files_pct;
     app.refresh_diff_look();
     let look = &mut app.diff_look;
     let Some(view) = app.undo_view.as_mut() else {
@@ -81,7 +83,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
             view.rows.len()
         ))
         .borders(Borders::ALL)
-        .border_style(border(!view.changes_focused));
+        .border_style(border(view.focus == SideFocus::List));
     if items.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(
@@ -103,22 +105,25 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
     // The text read is shown only while it belongs to the selected entry.
     if changes_rect.width > 0 {
         let reading = [String::from("Reading…")];
-        let shown = view.selected().map(|row| &row.entry.id) == view.changes_for.as_ref();
+        let shown = view.changes_shown();
         let (text, scroll) = match (shown, view.rows.is_empty()) {
             (true, _) => (view.changes.as_slice(), view.changes_scroll),
             (false, true) => (&[][..], 0),
             (false, false) => (&reading[..], 0),
         };
-        let meta = super::diff::diff_label(text, scroll, changes_rect, look);
-        super::diff::render_diff_pane(
+        super::files_column::render_side_changes(
             frame,
             changes_rect,
-            Block::default()
-                .title(format!(" Changes [{meta}] "))
-                .borders(Borders::ALL)
-                .border_style(border(view.changes_focused)),
-            text,
-            scroll,
+            files_pct,
+            super::files_column::SideChanges {
+                lines: text,
+                scroll,
+                // "Reading…" stands for the patch.
+                loading: !shown && !view.rows.is_empty(),
+                files_focused: view.focus == SideFocus::Files,
+                patch_focused: view.focus == SideFocus::Changes,
+            },
+            &mut view.files,
             look,
         );
     }
@@ -235,6 +240,7 @@ mod tests {
         };
         view.list_state.select(Some(1));
         view.changes = vec!["diff --git a/x b/x".into(), "+added line".into()];
+        view.files.set(&view.changes);
         view.changes_for = Some("1".into());
         app.undo_view = Some(view);
         app.nav.push(Mode::UndoList);
@@ -257,6 +263,14 @@ mod tests {
         // when the terminal is too narrow for both.
         let wide = draw(&mut app, 200);
         assert!(wide.contains(" Changes [") && wide.contains("+added line"), "{wide}");
+        // Its files in the column left of it.
+        assert!(wide.contains(" Files [1] ") && wide.contains(">M x +1 -0"), "{wide}");
+        // The text of another entry is on its way: not "0 files".
+        app.undo_view.as_mut().unwrap().changes_for = None;
+        let reading = draw(&mut app, 200);
+        assert!(reading.contains(" Files [...] ") && reading.contains("Loading..."), "{reading}");
+        assert!(reading.contains("Reading") && !reading.contains("+added line"));
+        app.undo_view.as_mut().unwrap().changes_for = Some("1".into());
         assert!(!draw(&mut app, 90).contains(" Changes ["));
         app.undo_view.as_mut().unwrap().hide_changes = true;
         let screen = draw(&mut app, 140);

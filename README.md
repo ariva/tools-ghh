@@ -250,6 +250,12 @@ the diff:
 - Click a file: the diff pane shows the changes of that file only, and its
   title names the file. Click `All files` to get everything back, at the file
   you were on.
+- While a diff is being read the column says `Loading...` and Commit
+  Info says `Changes: loading...`; `Files [0]` means the diff was read and
+  has no files.
+- The same column is left of the changes in the Stashes view, in the undo
+  list and under the commits in Branches / Tags, with the same keys, mouse
+  and width.
 - By keyboard: `Tab` to the column (border turns yellow), then `j`/`k`,
   `p`/`P`, `g`/`G` move the pick. The wheel over the column moves it one row
   at a time.
@@ -473,7 +479,8 @@ three lists — local branches, remote branches, tags (`2` `3` `4`, see
   branch that is not merged and so has no rows in the commit list; `+`
   marks commits that are not in the main branch. `Tab` moves the focus
   there: `j`/`k` select a commit, and the Changes pane under it shows that
-  commit's header, stat and diff (`Tab` again focuses it). `PgUp`/`PgDn`,
+  commit's files and its header, stat and diff (`Tab` again: the Files
+  column, where a file picked shows only its changes; once more: the diff). `PgUp`/`PgDn`,
   `p`/`P` and `g`/`G` drive the pane that has the focus. `v` hides and shows both panes; below 100 columns they are
   hidden and the list has the whole width.
 - `y` copies the name, `r` reads the lists again, `Esc` goes back.
@@ -505,8 +512,9 @@ Changing branches:
 - The undo list (`u` or `0`) undoes any recorded change, in any order. A
   Changes pane beside it shows the files the selected line is about — the
   changes a switch set aside, what differs between the two branches, or
-  the commit of a deleted or created branch or tag (`v` hides it, `Tab`
-  focuses it, then `PgUp` / `PgDn` scroll it; needs 100 columns).
+  the commit of a deleted or created branch or tag (`v` hides it; `Tab`
+  goes to its Files column, where a file picked shows only its changes,
+  and on to the changes, which `PgUp` / `PgDn` scroll; needs 100 columns).
 - From the commit list, `.` on a commit: "New branch here…", "New tag
   here…", "Branches / tags at this commit".
 - The lists follow branches and tags changed in another terminal; a branch
@@ -622,15 +630,16 @@ names, per repository, and offers it again.
 ## Browse stashes (`S`)
 
 Press `S` in the commit list. Same shape as the main screen: stash list on the left,
-the selected stash's full patch on the right (untracked files from `stash -u`
-included), details at the bottom (ref, hash, base commit, date, author, message,
+right of it the files of the selected stash and its full patch (untracked files
+from `stash -u` included; pick a file to see only its changes, as in the
+[Files column](#changed-files-beside-the-diff) of the commit list), details at the bottom (ref, hash, base commit, date, author, message,
 per-file stat).
 
 | Key | Action |
 |---|---|
-| `j`/`k`, `g`/`G` | select stash — or scroll the changes when that pane has focus |
-| `Tab` | switch focus: list / changes |
-| `PgUp`/`PgDn` | page the pane that has the focus: the list, or the changes after `Tab` |
+| `j`/`k`, `g`/`G` | select stash — or pick a file, or scroll the changes, when that pane has focus |
+| `Tab`, `Shift+Tab` | switch focus: list / files / changes |
+| `PgUp`/`PgDn` | page the pane that has the focus |
 | `a` | apply to the working tree, stash kept |
 | `p` | pop: apply, then remove (asks first; kept if it conflicts) |
 | `d` | drop without applying (DANGER confirm, default No) |

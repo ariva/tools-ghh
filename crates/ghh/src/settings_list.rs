@@ -282,11 +282,11 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "splits.files_pct",
         group: "Layout",
-        label: "Commit list: files column width, %",
+        label: "Files column width, %",
         kind: Kind::Number(15, 85),
         default: "30",
         at_once: true,
-        text: "Width of the files column in percent of the diff column; the patch gets the rest.",
+        text: "Width of the files column left of a patch, in percent of the pane both share; the patch gets the rest. One width for the commit list, stashes, the undo list and branches / tags.",
     },
     Setting {
         key: "splits.details_height",

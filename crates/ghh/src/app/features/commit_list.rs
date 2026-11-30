@@ -355,20 +355,11 @@ impl App {
     /// or the part of the one file picked. `None` while the diff loads.
     pub(crate) fn shown_diff_range(&self) -> Option<std::ops::Range<usize>> {
         let lines = self.commit_diff_cache.get(self.selected_diff_key()?)?;
-        let Some(only) = self.diff_file_only() else {
-            return Some(0..lines.len());
-        };
-        let files = self.selected_diff_files();
-        let start = files[only].diff_line.min(lines.len());
-        let mut end = files
-            .get(only + 1)
-            .map_or(lines.len(), |next| next.diff_line.min(lines.len()))
-            .max(start);
-        // Row 0: the heading of the next section is not part of this file.
-        while end > start && lines[end - 1].starts_with('\u{2500}') {
-            end -= 1;
-        }
-        Some(start..end)
+        Some(super::diff_files::file_range(
+            lines,
+            self.selected_diff_files(),
+            self.diff_file_only(),
+        ))
     }
 
     /// The lines of `shown_diff_range`. `None` while the diff loads.
@@ -379,25 +370,16 @@ impl App {
 
     /// With all files shown: the file the patch pane is scrolled into.
     pub(crate) fn scrolled_into_diff_file(&self) -> Option<usize> {
-        let files = self.selected_diff_files();
-        if files.is_empty() || self.diff_file_only().is_some() {
+        if self.diff_file_only().is_some() {
             return None;
         }
-        Some(
-            files
-                .iter()
-                .rposition(|file| file.diff_line <= self.commit_diff_scroll)
-                .unwrap_or(0),
-        )
+        super::diff_files::file_scrolled_into(self.selected_diff_files(), self.commit_diff_scroll)
     }
 
     /// Rows of the Files column: "All files" first when there is more than
     /// one file, then the files.
     pub(crate) fn files_rows(&self) -> usize {
-        match self.selected_diff_files().len() {
-            count @ 0..=1 => count,
-            count => count + 1,
-        }
+        super::diff_files::files_rows(self.selected_diff_files().len())
     }
 
     /// The row of the Files column that is picked.

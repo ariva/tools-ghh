@@ -4,6 +4,7 @@
 
 use super::details::{render_details, render_status};
 use super::diff::scroll_label;
+use super::files_column::file_status_color;
 use crate::app::{App, CommitListFocus, CommitListView, SquashState, VisibleRow};
 use crate::git;
 use crate::ui::helpers::{fit_path, truncate};
@@ -565,91 +566,23 @@ fn render_diff_panels(
         );
         // ── Files column ─────────────────────────────────────────────────
         if let Some(files_rect) = files_rect {
-            // Room for the path: borders, cursor column, then the row's
-            // own status and counts.
-            let inner = usize::from(files_rect.width.saturating_sub(3));
-            let all_files = (diff_files.len() > 1).then(|| ListItem::new("All files"));
-            let items: Vec<ListItem> = all_files
-                .into_iter()
-                .chain(diff_files.iter().enumerate().map(|(index, file)| {
-                    let counts = format!("+{} -{}", file.additions, file.deletions);
-                    // Row 0: s(taged) or u(nstaged) after the status, both
-                    // coloured by that state as in the staging view. An
-                    // untracked file is "?", as in `git status` and the
-                    // Details pane; its patch says "new file", but nothing
-                    // was added to git yet, so not "A".
-                    let (status, status_color, section) = if on_working_tree {
-                        match app.working_tree.section_of(file.diff_line) {
-                            "untracked" => ('?', crate::ui::helpers::MUTED, "  "),
-                            "unstaged" => (file.status, Color::Red, "u "),
-                            _ => (file.status, Color::Green, "s "),
-                        }
-                    } else {
-                        (file.status, file_status_color(file.status), "")
-                    };
-                    let room = inner.saturating_sub(counts.len() + section.len() + 3);
-                    // All files shown: the one the patch is scrolled into.
-                    let path_style = if scrolled_into == Some(index) && diff_files.len() > 1 {
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                    };
-                    let path = format!("{} ", fit_path(&file.path, room));
-                    // Search hits in the path, as in the other panes.
-                    let path_spans = match info_terms {
-                        Some(terms) => crate::ui::helpers::highlight_spans(
-                            &path,
-                            path_style,
-                            Style::default()
-                                .fg(Color::Yellow)
-                                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                            &crate::app::features::search::match_ranges(&path, &terms.for_file()),
-                        ),
-                        None => vec![Span::styled(path, path_style)],
-                    };
-                    let mut spans = vec![
-                        Span::styled(
-                            format!("{status} "),
-                            Style::default()
-                                .fg(status_color)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(section, Style::default().fg(status_color)),
-                    ];
-                    spans.extend(path_spans);
-                    spans.extend([
-                        Span::styled(
-                            format!("+{}", file.additions),
-                            Style::default().fg(Color::Green),
-                        ),
-                        Span::styled(
-                            format!(" -{}", file.deletions),
-                            Style::default().fg(Color::Red),
-                        ),
-                    ]);
-                    ListItem::new(Line::from(spans))
-                }))
-                .collect();
-            let focused = app.commit_list_focus == CommitListFocus::Files;
-            let list = List::new(items)
-                .block(
-                    Block::default()
-                        .title(format!(" Files [{}] ", diff_files.len()))
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(if focused {
-                            Color::Yellow
-                        } else {
-                            crate::ui::helpers::MUTED
-                        })),
-                )
-                .highlight_symbol(">")
-                .highlight_style(Style::default().add_modifier(Modifier::BOLD));
-            app.diff_files_state
-                .select((!diff_files.is_empty()).then_some(files_row));
-            frame.render_widget(Clear, files_rect);
-            frame.render_stateful_widget(list, files_rect, &mut app.diff_files_state);
+            let loading = diff_key
+                .as_ref()
+                .is_some_and(|key| !app.commit_diff_cache.contains_key(key));
+            super::files_column::render_files_column(
+                frame,
+                files_rect,
+                super::files_column::FilesColumn {
+                    files: diff_files,
+                    row: files_row,
+                    scrolled_into,
+                    focused: app.commit_list_focus == CommitListFocus::Files,
+                    loading,
+                    working_tree: on_working_tree.then_some(&app.working_tree),
+                    terms: info_terms,
+                },
+                &mut app.diff_files_state,
+            );
         }
     }
 }
@@ -781,13 +714,6 @@ fn render_commit_info_lines(
     };
     let empty_terms = crate::app::features::search::ExecutedTerms::default();
     let terms = search_terms.unwrap_or(&empty_terms);
-    let stats = stats.cloned().unwrap_or(crate::git::CommitStats {
-        files_added: 0,
-        files_modified: 0,
-        files_deleted: 0,
-        lines_inserted: 0,
-        lines_deleted: 0,
-    });
     let email = if commit.author_email.is_empty() {
         "loading..."
     } else {
@@ -800,7 +726,6 @@ fn render_commit_info_lines(
     } else {
         full_message.lines().collect()
     };
-    let file_count = stats.files_added + stats.files_modified + stats.files_deleted;
     let mut hash_line = vec![Span::styled("Hash: ", Style::default().fg(Color::Yellow))];
     hash_line.extend(marked(&commit.hash, &terms.for_hash()));
     let mut author_line = vec![Span::styled("Author: ", Style::default().fg(Color::Yellow))];
@@ -825,39 +750,53 @@ fn render_commit_info_lines(
             }
             Line::from(date_line)
         },
-        Line::from(vec![
-            Span::styled("Changes: ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!("+{}", stats.lines_inserted),
-                Style::default().fg(Color::Green),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("-{}", stats.lines_deleted),
-                Style::default().fg(Color::Red),
-            ),
-            Span::raw(format!(" ({file_count} files)")),
-        ]),
-        Line::from(vec![
-            Span::styled("Files: ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!("+{}", stats.files_added),
-                Style::default().fg(Color::Green),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("~{}", stats.files_modified),
-                Style::default().fg(Color::Cyan),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("-{}", stats.files_deleted),
-                Style::default().fg(Color::Red),
-            ),
-        ]),
+    ];
+    // Not read yet: said so, as in the Details pane. Zeros would read as
+    // a commit that changes nothing.
+    match stats {
+        Some(stats) => {
+            let file_count = stats.files_added + stats.files_modified + stats.files_deleted;
+            lines.extend([
+                Line::from(vec![
+                    Span::styled("Changes: ", Style::default().fg(Color::Yellow)),
+                    Span::styled(
+                        format!("+{}", stats.lines_inserted),
+                        Style::default().fg(Color::Green),
+                    ),
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("-{}", stats.lines_deleted),
+                        Style::default().fg(Color::Red),
+                    ),
+                    Span::raw(format!(" ({file_count} files)")),
+                ]),
+                Line::from(vec![
+                    Span::styled("Files: ", Style::default().fg(Color::Yellow)),
+                    Span::styled(
+                        format!("+{}", stats.files_added),
+                        Style::default().fg(Color::Green),
+                    ),
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("~{}", stats.files_modified),
+                        Style::default().fg(Color::Cyan),
+                    ),
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("-{}", stats.files_deleted),
+                        Style::default().fg(Color::Red),
+                    ),
+                ]),
+            ]);
+        }
+        None => lines.extend(["Changes: loading...", "Files: loading..."].map(|text| {
+            Line::from(Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED)))
+        })),
+    }
+    lines.extend([
         Line::from(""),
         Line::from(Span::styled("Message:", Style::default().fg(Color::Yellow))),
-    ];
+    ]);
     lines.extend(
         message_lines
             .into_iter()
@@ -903,16 +842,6 @@ fn ref_label_span(label: &git::RefLabel) -> Span<'static> {
         style
     };
     Span::styled(format!("[{}]", label.name), style)
-}
-
-/// A green, M yellow, D red, R magenta — same palette as the info pane.
-fn file_status_color(status: char) -> Color {
-    match status {
-        'A' => Color::Green,
-        'D' => Color::Red,
-        'R' => Color::Magenta,
-        _ => Color::Yellow,
-    }
 }
 
 /// Colour of a graph lane; lanes share eight colours, in turn.
@@ -1333,13 +1262,13 @@ mod pure_tests {
                 "body of 3",
             ]
         );
-        // Not read yet: zeros, the e-mail says so, the subject stands in
-        // for the message.
+        // Not read yet: the changes and the e-mail say so, the subject
+        // stands in for the message.
         c.author_email.clear();
         c.full_message = None;
         let lines = text(render_commit_info_lines(Some(&c), None, None));
         assert_eq!(lines[1], "Author: Author 3 <loading...>");
-        assert_eq!(lines[3], "Changes: +0 -0 (0 files)");
+        assert_eq!(lines[3..5], ["Changes: loading...", "Files: loading..."]);
         assert_eq!(lines[7..], ["subject-3"]);
         c.message.clear();
         let lines = text(render_commit_info_lines(Some(&c), None, None));
@@ -1716,7 +1645,8 @@ mod screen_tests {
         let rows = screen(&mut app, 140, 26);
         let text = rows.join("\n");
         assert!(text.contains("┌ Commit Info ["), "{}", rows[1]);
-        assert!(text.contains("┌ Files [0] "));
+        // The patch is not read yet: no pane says "0 files".
+        assert!(text.contains("┌ Files [...] ") && text.contains("│ Loading..."));
         assert!(text.contains("┌ Diff: hash2  ["));
         assert!(text.contains("Loading commit data..."), "the patch is not read yet");
         assert!(row_with(&rows, "Hash: hash2").contains("│Hash: hash2"));

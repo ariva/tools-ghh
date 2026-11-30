@@ -102,6 +102,7 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     frame.render_widget(title, chunks[0]);
 
     app.refresh_diff_look();
+    let files_pct = app.splits.files_pct;
     let look = &mut app.diff_look;
     let Some(state) = app.refs.as_mut() else {
         return;
@@ -109,7 +110,7 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     render_list(frame, state, list_rect);
     if preview_rect.width > 0 {
         render_preview(frame, state, preview_rect);
-        render_changes(frame, state, changes_rect, look);
+        render_changes(frame, state, changes_rect, files_pct, look);
     }
     render_details(frame, state, details_rect);
 
@@ -457,30 +458,38 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     );
 }
 
-/// Under the commits: header, stat and patch of the commit under the cursor.
-fn render_changes(frame: &mut Frame, state: &RefsState, rect: Rect, look: &mut DiffLook) {
-    let side = &state.side;
-    let wanted = state.preview.get(side.selected).map(|commit| &commit.short_hash);
+/// Under the commits: the files of the commit under the cursor and its
+/// header, stat and patch.
+fn render_changes(
+    frame: &mut Frame,
+    state: &mut RefsState,
+    rect: Rect,
+    files_pct: u16,
+    look: &mut DiffLook,
+) {
+    let wanted = state.preview.get(state.side.selected).is_some();
+    let shown = state.changes_shown();
+    let side = &mut state.side;
     let reading = [String::from("Reading…")];
     // The text read is shown only while it belongs to the commit under the
     // cursor; until then "Reading…", never the changes of another commit.
-    let (text, scroll) = match wanted {
-        Some(hash) if Some(hash) == side.changes_for.as_ref() => {
-            (side.changes.as_slice(), side.changes_scroll)
-        }
-        Some(_) => (&reading[..], 0),
-        None => (&[][..], 0),
+    let (text, scroll) = match (wanted, shown) {
+        (true, true) => (side.changes.as_slice(), side.changes_scroll),
+        (true, false) => (&reading[..], 0),
+        (false, _) => (&[][..], 0),
     };
-    let meta = super::diff::diff_label(text, scroll, rect, look);
-    super::diff::render_diff_pane(
+    super::files_column::render_side_changes(
         frame,
         rect,
-        Block::default()
-            .title(format!(" Changes [{meta}] "))
-            .borders(Borders::ALL)
-            .border_style(border(side.focus == RefsFocus::Changes)),
-        text,
-        scroll,
+        files_pct,
+        super::files_column::SideChanges {
+            lines: text,
+            scroll,
+            loading: wanted && !shown,
+            files_focused: side.focus == RefsFocus::Files,
+            patch_focused: side.focus == RefsFocus::Changes,
+        },
+        &mut side.files,
         look,
     );
 }
@@ -941,16 +950,34 @@ mod tests {
         let mut app = app_with_refs("side");
         let refs = app.refs.as_mut().unwrap();
         refs.select_by(1);
-        refs.side.changes = vec!["commit 7c1d2aa  Ned".into(), "+added line".into()];
+        refs.side.changes = [
+            "commit 7c1d2aa  Ned",
+            "diff --git a/src/x.rs b/src/x.rs",
+            "+added line",
+            "diff --git a/y.rs b/y.rs",
+            "-gone line",
+        ]
+        .map(String::from)
+        .to_vec();
+        refs.side.files.set(&refs.side.changes);
         refs.side.changes_for = Some("7c1d2aa".into());
         let wide = draw(&mut app, 160);
-        for part in ["+ 7c1d2aa", " Changes [", "+added line"] {
+        for part in ["+ 7c1d2aa", " Changes [", "+added line", " Files [2] ", "All files", "M y.rs +0 -1"] {
             assert!(wide.contains(part), "{part:?} missing in\n{wide}");
         }
-        // Another commit under the cursor than the one read: not its text.
+        // A file picked: only its part, and the title names it.
+        let refs = app.refs.as_mut().unwrap();
+        refs.side.focus = super::RefsFocus::Files;
+        refs.move_file_by(2);
+        let one = draw(&mut app, 160);
+        assert!(one.contains("Changes \u{b7} y.rs [") && one.contains("-gone line"), "{one}");
+        assert!(!one.contains("+added line"), "{one}");
+        // Another commit under the cursor than the one read: not its text,
+        // and not "0 files".
         app.refs.as_mut().unwrap().side.changes_for = Some("0000000".into());
         let reading = draw(&mut app, 160);
-        assert!(reading.contains("Reading") && !reading.contains("+added line"));
+        assert!(reading.contains("Reading") && !reading.contains("-gone line"));
+        assert!(reading.contains(" Files [...] ") && reading.contains("Loading..."), "{reading}");
         // Too narrow for both: the list keeps the width.
         let narrow = draw(&mut app, 99);
         assert!(!narrow.contains(" Changes ["), "{narrow}");

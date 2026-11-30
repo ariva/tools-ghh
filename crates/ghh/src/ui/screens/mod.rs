@@ -5,6 +5,7 @@ pub(crate) mod commit_list;
 mod debugger;
 pub mod details;
 mod diff;
+mod files_column;
 mod options;
 mod refs;
 mod staging;

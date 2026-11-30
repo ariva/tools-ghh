@@ -31,7 +31,8 @@ pub struct Splits {
     pub diff_info_pct: u16,
     /// Details footer height in rows.
     pub details_height: u16,
-    /// Files column width as % of the diff column (the patch gets the rest).
+    /// Files column width as % of the pane it shares with the patch (the
+    /// patch gets the rest). One value for every view with a Files column.
     pub files_pct: u16,
     /// The other views keep sizes of their own; the four above are the
     /// commit list's (and its squash and move modes').

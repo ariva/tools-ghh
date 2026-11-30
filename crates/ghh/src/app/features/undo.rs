@@ -8,6 +8,7 @@
 //! entry needs are kept from garbage collection by `refs/ghh/undo/<id>`.
 
 use crate::app::App;
+use crate::app::features::diff_files::{DiffFiles, SideFocus};
 use crate::app::features::ref_actions::RefOp;
 use crate::app::models::{ConfirmAction, Mode};
 use crate::git;
@@ -1188,6 +1189,7 @@ impl App {
             return false;
         }
         let regions = self.undo_regions();
+        let files_pct = self.splits.files_pct;
         let Some(view) = self.undo_view.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
@@ -1198,36 +1200,41 @@ impl App {
             .map(|(_, changes, _)| changes)
             .filter(|changes| changes.width > 0);
         if pane.is_none() {
-            view.changes_focused = false;
+            view.focus = SideFocus::List;
         }
-        let page = match (view.changes_focused, regions) {
-            (true, Some((_, changes, _))) => crate::app::layout::pane_page_step(changes),
-            (false, Some((list, ..))) => crate::app::layout::pane_page_step(list),
+        // The Files column and the patch inside the pane.
+        let side = pane.map(|pane| crate::app::layout::files_split(pane, files_pct));
+        let page = match (view.focus, regions, side) {
+            (SideFocus::List, Some((list, ..)), _) => crate::app::layout::pane_page_step(list),
+            (SideFocus::Files, _, Some((files, _))) => crate::app::layout::pane_page_step(files),
+            (SideFocus::Changes, _, Some((_, patch))) => crate::app::layout::pane_page_step(patch),
             _ => 10,
         } as isize;
         // j/k, PgUp/PgDn, p/P, g/G and Home/End drive the pane that has
         // the focus.
-        let step = |view: &mut UndoViewState, delta: isize| {
-            if view.changes_focused {
-                view.scroll_changes(delta);
-            } else {
-                view.select_by(delta);
+        let step = |view: &mut UndoViewState, delta: isize| match view.focus {
+            SideFocus::List => view.select_by(delta),
+            // Not while "Reading…" stands for the patch.
+            SideFocus::Files if view.changes_shown() => {
+                view.files.move_row(delta, &mut view.changes_scroll)
             }
+            SideFocus::Files => {}
+            SideFocus::Changes => view.scroll_changes(delta),
         };
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
-            KeyCode::Esc | KeyCode::Backspace if view.changes_focused => {
-                view.changes_focused = false
+            KeyCode::Esc | KeyCode::Backspace if view.focus != SideFocus::List => {
+                view.focus = SideFocus::List
             }
             KeyCode::Esc | KeyCode::Backspace => self.switch_view_to(1),
             KeyCode::Char('v') => {
                 view.hide_changes = !view.hide_changes;
-                view.changes_focused = false;
+                view.focus = SideFocus::List;
                 self.side_panes.undo = !view.hide_changes;
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                view.changes_focused = pane.is_some() && !view.changes_focused
+            KeyCode::Tab | KeyCode::BackTab if pane.is_some() => {
+                view.focus = view.focus.next(key.code == KeyCode::Tab)
             }
             KeyCode::Down | KeyCode::Char('j') => step(view, 1),
             KeyCode::Up | KeyCode::Char('k') => step(view, -1),
@@ -1320,10 +1327,12 @@ pub struct UndoViewState {
     pub changes: Vec<String>,
     /// Id of the entry `changes` belongs to.
     pub changes_for: Option<String>,
-    /// First line of `changes` shown.
+    /// First line shown of `changes`, or of the picked file's part of it.
     pub changes_scroll: usize,
-    /// The Changes pane has the focus (Tab): the movement keys scroll it.
-    pub changes_focused: bool,
+    /// The files of `changes` and the one picked in the Files column.
+    pub files: DiffFiles,
+    /// The pane the movement keys drive (Tab).
+    pub focus: SideFocus,
     /// `v` hides the pane; shown by default.
     pub hide_changes: bool,
     /// The changes being read, with the entry they are for.
@@ -1331,9 +1340,15 @@ pub struct UndoViewState {
 }
 
 impl UndoViewState {
+    /// `changes` is the text of the selected entry, not the one of the
+    /// entry before it while the new one is read.
+    pub fn changes_shown(&self) -> bool {
+        self.selected().map(|row| &row.entry.id) == self.changes_for.as_ref()
+    }
+
     /// Scroll the Changes pane by `delta` lines, stopping at both ends.
     pub fn scroll_changes(&mut self, delta: isize) {
-        let max = self.changes.len().saturating_sub(1);
+        let max = self.files.shown(&self.changes).len().saturating_sub(1);
         self.changes_scroll = self.changes_scroll.saturating_add_signed(delta).min(max);
     }
 
@@ -1344,6 +1359,7 @@ impl UndoViewState {
         if let Some((id, rx)) = self.changes_rx.take() {
             match rx.try_recv() {
                 Ok(lines) => {
+                    self.files.set(&lines);
                     self.changes = lines;
                     self.changes_for = Some(id);
                     self.changes_scroll = 0;
@@ -1358,6 +1374,7 @@ impl UndoViewState {
         }
         let Some(row) = self.selected() else {
             self.changes.clear();
+            self.files.clear();
             self.changes_for = None;
             return;
         };
@@ -1916,8 +1933,15 @@ mod tests {
         let deleted = read(&mut app);
         assert!(deleted.contains("topic two"), "{deleted}");
         assert!(deleted.contains("+topic two"), "{deleted}");
+        // The Files column has the files of that text.
+        let paths = |app: &App| -> Vec<String> {
+            let view = app.undo_view.as_ref().unwrap();
+            view.files.files.iter().map(|file| file.path.clone()).collect()
+        };
+        assert_eq!(paths(&app), ["t.txt"]);
         press(&mut app, KeyCode::Char('j'));
         assert!(read(&mut app).starts_with("No file changes: only the name"));
+        assert!(paths(&app).is_empty(), "a rename changes no file");
         press(&mut app, KeyCode::Char('j'));
         let between = read(&mut app);
         assert!(between.contains("t.txt") && between.contains("+topic two"), "{between}");
@@ -3269,7 +3293,7 @@ mod tests {
         press(&mut app, KeyCode::Char('u'));
         let view = |app: &App| {
             let view = app.undo_view.as_ref().unwrap();
-            (view.list_state.selected().unwrap(), view.changes_focused, view.changes_scroll)
+            (view.list_state.selected().unwrap(), view.focus == SideFocus::Changes, view.changes_scroll)
         };
         let titles: Vec<String> = (app.undo_view.as_ref().unwrap().rows.iter())
             .map(|row| row.entry.action.title())
@@ -3299,6 +3323,11 @@ mod tests {
         // The Changes pane takes the same keys while it has the focus.
         app.undo_view.as_mut().unwrap().changes = (0..50).map(|n| format!("line {n}")).collect();
         press(&mut app, KeyCode::Tab);
+        assert_eq!(app.undo_view.as_ref().unwrap().focus, SideFocus::Files);
+        // A rename has no files: the column has nothing to move in.
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(view(&app), (1, false, 0));
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Down);
         assert_eq!(view(&app), (1, true, 2), "the list stays where it was");
@@ -3309,9 +3338,13 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode(), Mode::UndoList), "Esc: back to the list first");
         assert_eq!(view(&app), (1, false, 0));
-        press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Tab);
-        assert!(!view(&app).1, "Tab again: the list");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Tab);
+        }
+        assert_eq!(app.undo_view.as_ref().unwrap().focus, SideFocus::List, "around");
+        press(&mut app, KeyCode::BackTab);
+        assert!(view(&app).1, "Shift+Tab: the other way");
+        press(&mut app, KeyCode::Esc);
 
         // v hides the pane: nothing to focus; remembered for the next time.
         press(&mut app, KeyCode::Tab);
@@ -3319,7 +3352,7 @@ mod tests {
         assert!(app.undo_view.as_ref().unwrap().hide_changes && !view(&app).1);
         assert!(!app.side_panes.undo);
         press(&mut app, KeyCode::Tab);
-        assert!(!view(&app).1, "no pane, no focus");
+        assert_eq!(app.undo_view.as_ref().unwrap().focus, SideFocus::List, "no pane, no focus");
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode(), Mode::Normal));
         press(&mut app, KeyCode::Char('0'));

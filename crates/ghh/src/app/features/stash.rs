@@ -2,6 +2,7 @@
 //! patch on the right, details at the bottom; apply / pop / drop actions.
 
 use crate::app::App;
+use crate::app::features::diff_files::{DiffFiles, SideFocus};
 use crate::app::models::{ConfirmAction, Mode};
 use crate::git::{self, StashEntry};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -16,13 +17,14 @@ pub struct StashState {
     pub list_state: ListState,
     /// The patch of the selected stash, or one line with the error.
     pub diff_lines: Vec<String>,
-    /// First patch line shown.
+    /// First line shown of the patch, or of the picked file's part of it.
     pub diff_scroll: usize,
+    /// The files of the patch and the one picked in the Files column.
+    pub files: DiffFiles,
     /// `git stash show --stat` lines, summary line first.
     pub stat_lines: Vec<String>,
-    /// The patch pane has the focus (Tab): the movement keys scroll it
-    /// instead of moving the selection.
-    pub diff_focused: bool,
+    /// The pane the movement keys drive (Tab).
+    pub focus: SideFocus,
 }
 
 impl StashState {
@@ -33,8 +35,9 @@ impl StashState {
             list_state: ListState::default(),
             diff_lines: Vec::new(),
             diff_scroll: 0,
+            files: DiffFiles::default(),
             stat_lines: Vec::new(),
-            diff_focused: false,
+            focus: SideFocus::List,
         };
         state.reload(repo_path)?;
         Ok(state)
@@ -57,6 +60,7 @@ impl StashState {
     pub fn select(&mut self, repo_path: &Path, index: usize) {
         self.diff_scroll = 0;
         self.diff_lines.clear();
+        self.files.clear();
         self.stat_lines.clear();
         if self.entries.is_empty() {
             self.list_state.select(None);
@@ -69,6 +73,7 @@ impl StashState {
             Ok(patch) => patch.lines().map(String::from).collect(),
             Err(e) => vec![format!("Error loading stash: {e}")],
         };
+        self.files.set(&self.diff_lines);
         if let Ok(stat) = git::stash_stat(repo_path, &hash) {
             self.stat_lines = stat.lines().map(|l| l.trim().to_string()).collect();
             // Summary ("N files changed, …") is last in git's output; show it first.
@@ -76,9 +81,14 @@ impl StashState {
         }
     }
 
+    /// The patch lines the Changes pane shows: all, or the picked file's.
+    pub fn shown_lines(&self) -> &[String] {
+        self.files.shown(&self.diff_lines)
+    }
+
     /// Scroll the patch by `delta` lines, stopping at its first and last line.
     pub fn scroll_diff(&mut self, delta: isize) {
-        let max = self.diff_lines.len().saturating_sub(1);
+        let max = self.shown_lines().len().saturating_sub(1);
         self.diff_scroll = self.diff_scroll.saturating_add_signed(delta).min(max);
     }
 }
@@ -108,10 +118,16 @@ impl App {
         }
         let repo_path = self.repo_path.clone();
         let regions = self.stash_regions();
-        let page = regions.map_or(10, |(_, diff, _)| crate::app::layout::pane_page_step(diff))
-            as isize;
-        let list_page = regions.map_or(10, |(list, ..)| crate::app::layout::pane_page_step(list))
-            as isize;
+        // A page of the pane that has the focus.
+        let page_of = |pane: Option<ratatui::layout::Rect>| {
+            pane.map_or(10, crate::app::layout::pane_page_step) as isize
+        };
+        let side = self.files_patch_regions();
+        let pages = [
+            page_of(regions.map(|(list, ..)| list)),
+            page_of(side.map(|(files, _)| files)),
+            page_of(side.map(|(_, patch)| patch)),
+        ];
         let Some(stash) = self.stash.as_mut() else {
             self.nav.reset(Mode::Normal);
             return false;
@@ -119,13 +135,12 @@ impl App {
         // `select` clamps, so MIN / MAX below mean the first / last row.
         let row = stash.list_state.selected().unwrap_or(0);
         // j/k, g/G and PgUp/PgDn drive whichever pane has focus.
-        let step = |stash: &mut StashState, delta: isize| {
-            if stash.diff_focused {
-                stash.scroll_diff(delta);
-            } else {
-                stash.select(&repo_path, row.saturating_add_signed(delta));
-            }
+        let step = |stash: &mut StashState, delta: isize| match stash.focus {
+            SideFocus::List => stash.select(&repo_path, row.saturating_add_signed(delta)),
+            SideFocus::Files => stash.files.move_row(delta, &mut stash.diff_scroll),
+            SideFocus::Changes => stash.scroll_diff(delta),
         };
+        let page = pages[stash.focus as usize];
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
@@ -135,14 +150,16 @@ impl App {
                 self.status_message = None;
                 self.refresh_working_tree();
             }
-            KeyCode::Tab | KeyCode::BackTab => stash.diff_focused = !stash.diff_focused,
+            KeyCode::Tab | KeyCode::BackTab => {
+                stash.focus = stash.focus.next(key.code == KeyCode::Tab)
+            }
             KeyCode::Down | KeyCode::Char('j') => step(stash, 1),
             KeyCode::Up | KeyCode::Char('k') => step(stash, -1),
             KeyCode::Char('g') | KeyCode::Home => step(stash, isize::MIN),
             KeyCode::Char('G') | KeyCode::End => step(stash, isize::MAX),
             // The focused pane, as in every view. (p is pop here.)
-            KeyCode::PageDown => step(stash, if stash.diff_focused { page } else { list_page }),
-            KeyCode::PageUp => step(stash, -if stash.diff_focused { page } else { list_page }),
+            KeyCode::PageDown => step(stash, page),
+            KeyCode::PageUp => step(stash, -page),
             KeyCode::Char('r') => {
                 let result = stash.reload(&repo_path);
                 self.status_message = Some(match result {
@@ -363,23 +380,30 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// Tab hands j/k, g/G and PgUp/PgDn to the patch; the list does not
-    /// move then. The scroll stops at the last line.
+    /// Tab goes from the list to the Files column and on to the patch,
+    /// which then takes j/k, g/G and PgUp/PgDn; the list does not move
+    /// then. The scroll stops at the last line.
     #[test]
     fn tab_gives_the_moving_keys_to_the_changes() {
         crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
         let (mut app, dir) = app("stash-tab", 3);
         let scroll = |app: &App| app.stash.as_ref().unwrap().diff_scroll;
-        let focused = |app: &App| app.stash.as_ref().unwrap().diff_focused;
+        let focus = |app: &App| app.stash.as_ref().unwrap().focus;
+        let focused = |app: &App| focus(app) == SideFocus::Changes;
 
         // The list has the keys first: a page there moves the selection.
-        assert!(!focused(&app));
+        assert_eq!(focus(&app), SideFocus::List);
         press(&mut app, KeyCode::PageDown);
         assert_eq!((row(&app), scroll(&app)), (Some(2), 0));
         press(&mut app, KeyCode::PageUp);
         assert_eq!(row(&app), Some(0));
 
         app.stash.as_mut().unwrap().diff_lines = (0..200).map(|n| format!("line {n}")).collect();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(focus(&app), SideFocus::Files);
+        // One file in this stash: nothing to pick, nothing moves.
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!((row(&app), scroll(&app)), (Some(0), 0));
         press(&mut app, KeyCode::Tab);
         assert!(focused(&app));
         press(&mut app, KeyCode::Char('j'));
@@ -406,7 +430,69 @@ mod tests {
         assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::StashPop { .. }, _)));
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::BackTab);
-        assert!(!focused(&app));
+        assert_eq!(focus(&app), SideFocus::Files);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(focus(&app), SideFocus::List);
+        cleanup(&dir);
+    }
+
+    /// The Files column lists the files of the selected stash, untracked
+    /// ones too. A file picked there narrows the Changes pane to it; "All
+    /// files" and another stash show everything again.
+    #[test]
+    fn a_file_picked_in_the_files_column_narrows_the_changes() {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let dir = repo("stash-files");
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "one\ntwo\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-u", "-m", "two files"]);
+        std::fs::write(dir.join("a.txt"), "again\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-m", "one file"]);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        press(&mut app, KeyCode::Char('6'));
+        fn stash(app: &App) -> &StashState {
+            app.stash.as_ref().unwrap()
+        }
+        let paths = |app: &App| -> Vec<String> {
+            stash(app).files.files.iter().map(|file| file.path.clone()).collect()
+        };
+        assert_eq!(paths(&app), ["a.txt"], "the newest stash");
+        assert_eq!(stash(&app).files.rows(), 1, "one file: no All files row");
+
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(paths(&app), ["a.txt", "new.txt"]);
+        let all = stash(&app).diff_lines.len();
+        assert_eq!(stash(&app).shown_lines().len(), all);
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(stash(&app).files.only(), Some(1), "the last file");
+        let shown = stash(&app).shown_lines().join("\n");
+        assert!(shown.contains("+two") && !shown.contains("changed"), "{shown}");
+        assert_eq!(row(&app), Some(1), "the stash stays selected");
+        // The patch pane scrolls inside the file only.
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(stash(&app).diff_scroll, stash(&app).shown_lines().len() - 1);
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!((stash(&app).files.only(), stash(&app).diff_scroll), (Some(0), 0));
+        // All files: everything again, at the file left.
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(stash(&app).files.only(), None);
+        assert_eq!(stash(&app).shown_lines().len(), all);
+
+        // Another stash: its own files, nothing picked.
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!((row(&app), stash(&app).files.only()), (Some(0), None));
+        assert_eq!(paths(&app), ["a.txt"]);
+        // Apply, pop and drop are about the stash, whatever file is shown.
+        press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::StashDrop { .. }, false)));
         cleanup(&dir);
     }
 

@@ -2,6 +2,7 @@
 //! and its details.
 
 use crate::app::App;
+use crate::app::features::diff_files::SideFocus;
 use crate::ui::helpers::truncate;
 use ratatui::{
     Frame,
@@ -16,8 +17,9 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     // Geometry comes from app::layout so mouse hit-testing always agrees.
     let chunks = crate::app::layout::main_chunks(area, app.splits.details_height);
-    let (list_rect, diff_rect, details_rect) =
+    let (list_rect, changes_rect, details_rect) =
         crate::app::layout::stash_regions_in(area, app.splits);
+    let files_pct = app.splits.files_pct;
 
     let title = Paragraph::new(crate::ui::helpers::view_title(
         &app.title_layout(chunks[0].width),
@@ -61,23 +63,25 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
             Block::default()
                 .title(format!(" Stashes ({}) ", stash.entries.len()))
                 .borders(Borders::ALL)
-                .border_style(border(!stash.diff_focused)),
+                .border_style(border(stash.focus == SideFocus::List)),
         )
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD))
         .highlight_symbol("> ");
     frame.render_stateful_widget(list, list_rect, &mut stash.list_state);
 
-    // ── Changes pane ──
-    let meta = super::diff::diff_label(&stash.diff_lines, stash.diff_scroll, diff_rect, look);
-    super::diff::render_diff_pane(
+    // ── Files column and Changes pane ──
+    super::files_column::render_side_changes(
         frame,
-        diff_rect,
-        Block::default()
-            .title(format!(" Changes [{meta}] "))
-            .borders(Borders::ALL)
-            .border_style(border(stash.diff_focused)),
-        &stash.diff_lines,
-        stash.diff_scroll,
+        changes_rect,
+        files_pct,
+        super::files_column::SideChanges {
+            lines: &stash.diff_lines,
+            scroll: stash.diff_scroll,
+            loading: false,
+            files_focused: stash.focus == SideFocus::Files,
+            patch_focused: stash.focus == SideFocus::Changes,
+        },
+        &mut stash.files,
         look,
     );
 
@@ -125,6 +129,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use crate::app::features::diff_files::{DiffFiles, SideFocus};
     use crate::app::features::stash::StashState;
     use crate::app::models::{ConfirmAction, Mode};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -150,19 +155,32 @@ mod tests {
         };
         let mut list_state = ratatui::widgets::ListState::default();
         list_state.select(Some(0));
+        let patch: Vec<String> = [
+            "diff --git a/a.rs b/a.rs",
+            "+added line",
+            "-removed line",
+            "diff --git a/src/b.rs b/src/b.rs",
+            "new file mode 100644",
+            "+second file",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut files = DiffFiles::default();
+        files.set(&patch);
         app.stash = Some(StashState {
             entries: vec![
                 entry(0, "On main: fix auth"),
                 entry(1, "WIP on main: older"),
             ],
             list_state,
-            diff_lines: vec!["+added line".into(), "-removed line".into()],
+            diff_lines: patch.clone(),
             diff_scroll: 0,
+            files,
             stat_lines: vec![
                 "1 file changed, 1 insertion(+)".into(),
                 "a.rs | 2 +-".into(),
             ],
-            diff_focused: false,
+            focus: SideFocus::List,
         });
         app.nav.push(Mode::Stash);
 
@@ -185,6 +203,11 @@ mod tests {
             "stash@{1}",
             "WIP on main: older",
             "+added line",
+            "Files [2]",
+            "All files",
+            "M a.rs +1 -1",
+            "A src/b.rs +1 -0",
+            "+second file",
             "Stash Details",
             "base: 9f8e7d6",
             "Message: On main: fix auth",
@@ -194,8 +217,18 @@ mod tests {
         }
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        // Tab: the Files column. A file picked there is the only one in
+        // the Changes pane, and its title names it.
         app.handle_key(key(KeyCode::Tab));
-        assert!(app.stash.as_ref().unwrap().diff_focused);
+        assert_eq!(app.stash.as_ref().unwrap().focus, SideFocus::Files);
+        app.handle_key(key(KeyCode::Down));
+        let one = screen(&mut app);
+        assert!(one.contains("Changes \u{b7} a.rs ["), "the file is named");
+        assert!(one.contains("+added line") && !one.contains("+second file"));
+        app.handle_key(key(KeyCode::Up)); // All files
+        assert!(screen(&mut app).contains("+second file"));
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.stash.as_ref().unwrap().focus, SideFocus::Changes);
         app.handle_key(key(KeyCode::Down)); // scrolls the diff, selection stays
         assert_eq!(app.stash.as_ref().unwrap().diff_scroll, 1);
         assert_eq!(app.stash.as_ref().unwrap().list_state.selected(), Some(0));
@@ -234,8 +267,9 @@ mod tests {
             list_state: ratatui::widgets::ListState::default(),
             diff_lines: Vec::new(),
             diff_scroll: 0,
+            files: DiffFiles::default(),
             stat_lines: Vec::new(),
-            diff_focused: false,
+            focus: SideFocus::List,
         });
         app.nav.push(Mode::Stash);
         app.status_message = Some("No stashes.".into());
@@ -246,6 +280,7 @@ mod tests {
         for needle in [
             "6 Stashes",
             "Stashes (0)",
+            "Files [0]",
             "Changes [",
             "Stash Details",
             "No stashes — create one with `git stash`",

@@ -121,9 +121,13 @@ The cursor stays on its ref when the order changes.
   list, but it has them here. `+` marks a commit that is not in the main
   branch. `Tab` moves the focus there, then `j`/`k`, `p`/`P`, `g`/`G`
   move the cursor: one commit is always selected, the newest at first.
-- Under it, the Changes pane: header, stat and diff of the selected
-  commit, read in the background. `Tab` once more focuses it and the same
-  keys, `PgUp`/`PgDn` among them, scroll it; the mouse wheel over it too. A click on a commit selects it.
+- Under it, the Changes pane: the Files column with the files of the
+  selected commit and, right of it, its header, stat and diff, read in
+  the background. `Tab` once more goes to the Files column: the same keys
+  pick a file, and only its changes are shown (`All files`: everything
+  again); a click on a file does the same. `Tab` again focuses the diff
+  and the same keys, `PgUp`/`PgDn` among them, scroll it; the mouse wheel
+  over it too. A click on a commit selects it.
 - `v` is remembered for each of the three lists on its own — hide the
   panes for local branches and remote branches and tags still show them —
   through every view switch and after a restart (`side_panes` in the
@@ -161,7 +165,7 @@ The cursor stays on its ref when the order changes.
 | `1`, `5`, `6` | commit list / staging / stashes: the numbered views work from every one of them |
 | `j`/`k`, `↑`/`↓`, `PgDn`/`PgUp`, `p`/`P`, `g`/`G` | the pane that has the focus: move in the list, select a commit, scroll the changes |
 | mouse drag on a border | resize: list / right panes, commits / changes, details; saved on quit (`splits.refs`) |
-| `Tab` | focus: list / commits / changes of the selected commit |
+| `Tab` | focus: list / commits / files / changes of the selected commit |
 | `v` | hide / show the commits and the changes |
 | `/` | filter; `Enter` keeps it, `Esc` clears it |
 | `o` | sort |
@@ -640,8 +644,8 @@ can be undone on its own, in any order:
 | `d` | forget the line without undoing anything (asks, default No) |
 | `r` | check every line against the repository again |
 | `v` | hide / show the Changes pane |
-| `Tab` | focus: list / changes; `j`/`k`, `PgUp`/`PgDn`, `p`/`P`, `g`/`G` drive the focused one |
-| mouse | wheel over the changes scrolls them; drag a border to resize, saved on quit (`splits.undo`) |
+| `Tab` | focus: list / files / changes; `j`/`k`, `PgUp`/`PgDn`, `p`/`P`, `g`/`G` drive the focused one. On the files: pick one to see only its changes |
+| mouse | wheel over the changes scrolls them; a click on a file shows only its changes; drag a border to resize, saved on quit (`splits.undo`) |
 | `Esc` | changes: back to the list; list: back to the commit list |
 
 Beside the list, the Changes pane shows the files the selected line is

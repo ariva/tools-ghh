@@ -58,15 +58,22 @@ fn diff_column_parts(area: Rect, splits: Splits) -> (Rect, Rect, Rect) {
             Constraint::Percentage(100 - splits.diff_info_pct),
         ])
         .split(diff);
-    let files_pct = splits.files_pct.min(100);
-    let lower = Layout::default()
+    let (files, patch) = files_split(sections[1], splits.files_pct);
+    (sections[0], files, patch)
+}
+
+/// A Changes pane cut into the Files column (left, `files_pct` percent of
+/// it) and the patch. An empty pane gives two empty parts.
+pub(crate) fn files_split(pane: Rect, files_pct: u16) -> (Rect, Rect) {
+    let files_pct = files_pct.min(100);
+    let parts = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Percentage(files_pct),
             Constraint::Percentage(100 - files_pct),
         ])
-        .split(sections[1]);
-    (sections[0], lower[0], lower[1])
+        .split(pane);
+    (parts[0], parts[1])
 }
 
 /// Info pane (top) and patch pane (bottom) of the diff column.
@@ -460,6 +467,31 @@ impl App {
         Some(stash_regions_in(Self::screen_area()?, self.splits))
     }
 
+    /// The pane of the view on screen that holds a Files column and a
+    /// patch side by side: the diff column's lower part in the commit
+    /// list, the Changes pane of the Stashes, Undo and Refs views. `None`
+    /// in the other views and while that pane is hidden.
+    pub(crate) fn files_patch_pane(&self) -> Option<Rect> {
+        use crate::app::models::Mode;
+        let pane = match self.mode() {
+            Mode::Normal | Mode::Squash | Mode::Move => {
+                let files = self.commit_files_region()?;
+                let (_, patch) = self.commit_diff_regions()?;
+                Rect::new(files.x, files.y, files.width + patch.width, files.height)
+            }
+            Mode::Stash => self.stash_regions()?.1,
+            Mode::UndoList => self.undo_regions()?.1,
+            Mode::Refs => self.refs_regions()?.2,
+            _ => return None,
+        };
+        (pane.width > 0).then_some(pane)
+    }
+
+    /// Files column and patch of `files_patch_pane`.
+    pub(crate) fn files_patch_regions(&self) -> Option<(Rect, Rect)> {
+        Some(files_split(self.files_patch_pane()?, self.splits.files_pct))
+    }
+
     pub(crate) fn staging_regions(&self) -> Option<(Rect, Rect, Rect)> {
         Some(staging_regions_in(Self::screen_area()?, self.splits))
     }
@@ -811,6 +843,27 @@ mod tests {
         let (list, diff) = commit_list_regions_in(AREA, true, custom);
         assert_eq!(list.width, 30); // 25 % of 120
         assert_eq!(list.width + diff.width, 120);
+    }
+
+    /// The Files column and the patch tile a Changes pane; a hidden pane
+    /// (width 0) gives no column.
+    #[test]
+    fn files_split_tiles_a_changes_pane() {
+        for (_, pane, _) in [stash_regions_in(AREA, SPLITS), undo_regions_in(AREA, SPLITS, true)] {
+            let (files, patch) = files_split(pane, 30);
+            assert_eq!((files.x, patch.right()), (pane.x, pane.right()));
+            assert_eq!(files.right(), patch.x);
+            assert_eq!((files.y, files.height), (pane.y, pane.height));
+            assert_eq!((patch.y, patch.height), (pane.y, pane.height));
+            assert!(files.width > 0 && files.width < patch.width);
+            assert!(files_split(pane, 60).0.width > files.width);
+        }
+        let (.., changes, _) = refs_regions_in(AREA, SPLITS, true);
+        let (files, patch) = files_split(changes, 30);
+        assert_eq!(files.width + patch.width, changes.width);
+        let (_, hidden, _) = undo_regions_in(AREA, SPLITS, false);
+        let (files, patch) = files_split(hidden, 30);
+        assert_eq!((files.width, patch.width), (0, 0));
     }
 
     /// Info pane on top, files and patch side by side under it; no diff

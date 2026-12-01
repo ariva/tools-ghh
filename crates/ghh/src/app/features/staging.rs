@@ -2,11 +2,13 @@
 //! the message editor and its Save creates the commit (`Mode::Staging` + `Mode::EditCommitMessage`).
 //! `m` puts what is staged into the last commit instead, without a
 //! message; `c` always makes a new commit; which of the two Enter does
-//! is the `commit_mode` setting.
+//! is the `commit_mode` setting. `W` stashes what a plain `git stash`
+//! takes, or only what is staged.
 
 use crate::app::App;
 use crate::app::editor::MultilineEditor;
 use crate::app::editor::{EditorKeyOutcome, handle_editor_key};
+use crate::app::features::ref_actions::{ChoiceAction, RefChoice, option};
 use crate::app::models::{ConfirmAction, Mode};
 use crate::events::EventTime;
 use crate::events::{ActionKind, AppEvent};
@@ -23,6 +25,16 @@ pub enum StagingFocus {
 
 /// Shown when Enter asks for a commit and no file is staged.
 const NOTHING_STAGED: &str = "Nothing staged: Space stages the file, a stages all.";
+
+/// Shown when `W` asks for a stash and nothing is uncommitted.
+const NOTHING_TO_STASH: &str = "Nothing to stash: no uncommitted changes.";
+
+/// Shown when `W` finds only untracked files: a stash does not take those.
+const ONLY_NEW_FILES: &str = "Nothing to stash: only new files, and none is staged.";
+
+/// Shown when only the staged changes were to be stashed and none are
+/// staged any more.
+const NOTHING_STAGED_TO_STASH: &str = "Nothing stashed: no staged changes.";
 
 /// The staging screen: the files with uncommitted changes and the diff
 /// of the selected one.
@@ -283,6 +295,28 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
     out
 }
 
+/// Why git refused a stash, in plain words, for the refusals that are
+/// known; empty for any other, which git's own message has to explain.
+fn stash_refusal_reason(said: &str) -> &'static [&'static str] {
+    // A git before 2.35: "error: unknown option `staged'", then the usage.
+    if said.contains("unknown option") && said.contains("staged") {
+        &["This git cannot stash only staged changes (needs 2.35)."]
+    } else if said.contains("patch does not apply") || said.contains("Cannot remove worktree changes") {
+        &[
+            "A file has staged and unstaged changes in the same lines:",
+            "git cannot take them apart.",
+        ]
+    } else {
+        &[]
+    }
+}
+
+/// The name of a stash made with `W` when none is typed.
+fn default_stash_name(repo_path: &std::path::Path) -> String {
+    let branch = git::current_branch(repo_path).unwrap_or_else(|| "detached HEAD".into());
+    format!("ghh: stash of {branch}")
+}
+
 // ── App impl: staging mode ────────────────────────────────────────────────────
 
 impl App {
@@ -355,7 +389,7 @@ impl App {
         // These keys change or re-read the status themselves: a background
         // reading started before them must not land after them and put the
         // old list back under the cursor.
-        if matches!(key.code, KeyCode::Char(' ' | 'a' | 'A' | 'r')) {
+        if matches!(key.code, KeyCode::Char(' ' | 'a' | 'A' | 'r' | 'W')) {
             self.repo_watch.discard_pending();
         }
         // m: into the last commit. c: a new commit. Enter: the one the
@@ -380,6 +414,10 @@ impl App {
                     Some(_) => self.enter_commit_message_editor(),
                     None => {}
                 }
+                return false;
+            }
+            KeyCode::Char('W') if plain => {
+                self.request_stash();
                 return false;
             }
             _ => {}
@@ -482,6 +520,131 @@ impl App {
             self.refresh_staging();
         }
         false
+    }
+
+    /// `W`: ask what to stash (what a plain `git stash` takes, or only
+    /// what is staged) and for the name of the stash. The popup is the question
+    /// too: its Cancel leaves everything as it is.
+    fn request_stash(&mut self) {
+        let repo = self.repo_path.clone();
+        let pull_open = self.pull_state.is_some();
+        let Some(staging) = self.staging.as_mut() else {
+            return;
+        };
+        // A stash made now would take the half-done merge or rebase out
+        // of the working tree: the operation is finished first.
+        if let Some(operation) = git::operation_in_progress(&repo) {
+            staging.status_msg = Some(format!(
+                "A {operation} is in progress: no stash from here. {}",
+                match pull_open {
+                    true => "F continues or aborts the pull.",
+                    false => "Finish or abort it first.",
+                }
+            ));
+            return;
+        }
+        if staging.files.is_empty() {
+            staging.status_msg = Some(NOTHING_TO_STASH.into());
+            return;
+        }
+        // As `git stash` does it: a new file goes along only when staged.
+        if (staging.files.iter()).all(|file| file.stage_state == git::StageState::Untracked) {
+            staging.status_msg = Some(ONLY_NEW_FILES.into());
+            return;
+        }
+        let fit = |text: String| crate::ui::helpers::truncate(&text, 52);
+        // Only what is staged can be stashed alone, so only then is it asked.
+        let has_staged = staging.has_staged();
+        let mut lines = vec![
+            "All changes: staged and not staged.".to_string(),
+            "New files only when staged; the others stay.".into(),
+            "S shows the stashes; p there puts it back.".into(),
+            String::new(),
+            fit(format!("Without a name: {}", default_stash_name(&repo))),
+        ];
+        let mut options = vec![
+            option("Stash all changes", ChoiceAction::Stash { staged_only: false }),
+            option("Cancel", ChoiceAction::Cancel),
+        ];
+        if has_staged {
+            lines.insert(2, "Staged only: the rest stays where it is.".into());
+            options.insert(
+                1,
+                option("Stash staged changes only", ChoiceAction::Stash { staged_only: true }),
+            );
+        }
+        self.open_choice(RefChoice {
+            title: "Stash changes".into(),
+            lines,
+            // Not "Message": that label has the history of commit messages.
+            input: Some(("Name".into(), String::new())),
+            cursor: 0,
+            error: None,
+            options,
+            selected: 0,
+        });
+    }
+
+    /// The stash popup was accepted: stash under `name` (empty:
+    /// `default_stash_name`) the changes of tracked files and what is
+    /// staged, or only what is staged. Untracked files stay. Staging
+    /// stays open and says what happened.
+    pub(crate) fn execute_stash(&mut self, name: &str, staged_only: bool) {
+        let repo = self.repo_path.clone();
+        let name = match name.is_empty() {
+            true => default_stash_name(&repo),
+            false => name.to_string(),
+        };
+        let (stashed, what) = match staged_only {
+            true => (git::stash_staged(&repo, &name), "Stashed staged changes"),
+            false => (git::stash_changes(&repo, &name), "Stashed"),
+        };
+        let said = match stashed {
+            Ok(Some(_)) => format!("{what}: {name}. S shows the stashes."),
+            Ok(None) if staged_only => NOTHING_STAGED_TO_STASH.into(),
+            Ok(None) => NOTHING_TO_STASH.into(),
+            Err(e) => {
+                self.show_stash_error(staged_only, &e.to_string());
+                "Error: not stashed, nothing changed.".into()
+            }
+        };
+        match self.staging.as_mut() {
+            Some(staging) => staging.status_msg = Some(said),
+            None => self.status_message = Some(said),
+        }
+        // A reading started before the stash would put the old list back.
+        self.repo_watch.discard_pending();
+        self.refresh_staging();
+    }
+
+    /// git refused the stash: a popup with the reason in plain words,
+    /// when it is a known one, and what git said. Its only answer closes it.
+    fn show_stash_error(&mut self, staged_only: bool, said: &str) {
+        // The popup is 70 columns wide. An option git does not know
+        // brings its whole usage text: the first lines say why.
+        let mut lines: Vec<String> = stash_refusal_reason(said).iter().map(|line| line.to_string()).collect();
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(["git refused:".to_string(), String::new()]);
+        lines.extend(
+            (said.lines().filter(|line| !line.trim().is_empty()))
+                .take(6)
+                .map(|line| crate::ui::helpers::truncate(&format!("  {line}"), 64)),
+        );
+        lines.extend([String::new(), "Nothing was changed.".into()]);
+        self.open_choice(RefChoice {
+            title: match staged_only {
+                true => "Staged changes not stashed".into(),
+                false => "Changes not stashed".into(),
+            },
+            lines,
+            input: None,
+            cursor: 0,
+            error: None,
+            options: vec![option("OK", ChoiceAction::Cancel)],
+            selected: 0,
+        });
     }
 
     /// While the history is still being read no commit is made: a commit
@@ -1926,6 +2089,183 @@ mod tests {
             "{:?}",
             entry.action
         );
+        cleanup(&dir);
+    }
+
+    /// What the stash list says of each stash, newest first.
+    fn stashes(dir: &Path) -> Vec<String> {
+        let entries = git::list_stashes(dir).unwrap();
+        entries.into_iter().map(|entry| entry.message).collect()
+    }
+
+    /// `W` asks for a name and stashes the staged and unstaged changes, as
+    /// `git stash` does: a new file stays unless it is staged. Staging
+    /// stays open and says so. Cancel and Esc stash nothing.
+    #[test]
+    fn capital_w_stashes_everything_under_the_typed_name() {
+        let dir = dirty("staging-stash");
+        run(&dir, &["add", "a.txt"]);
+        let mut app = open(&dir);
+
+        key(&mut app, KeyCode::Char('W'));
+        assert!(matches!(app.mode(), Mode::RefChoice), "{:?}", app.mode());
+        let popup = app.ref_choice.clone().unwrap();
+        assert_eq!(popup.title, "Stash changes");
+        assert!(popup.lines.iter().any(|line| line == "Without a name: ghh: stash of main"));
+        // A name is not a commit message: no history proposes one.
+        assert!(crate::app::features::input_history::kind_of(&popup).is_none());
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Staging));
+        key(&mut app, KeyCode::Char('W'));
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Staging), "Cancel");
+        assert!(stashes(&dir).is_empty() && dir.join("n.txt").exists());
+
+        // From the diff pane too. Letters are the name, W among them.
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Char('W'));
+        type_text(&mut app, "Work on the parser");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), "Stashed: Work on the parser. S shows the stashes.");
+        assert_eq!(stashes(&dir).len(), 1);
+        assert!(stashes(&dir)[0].ends_with("Work on the parser"), "{:?}", stashes(&dir));
+        assert!(dir.join("n.txt").exists(), "a new file that is not staged stays");
+        assert!(dir.join("b.txt").exists(), "the deleted file is back");
+        assert!(!git::has_staged_changes(&dir));
+        app.finish_staging_reading();
+        assert_eq!(states(&app), [("n.txt".to_string(), git::StageState::Untracked)]);
+
+        // Only the new file left: said under the panes, nothing asked.
+        key(&mut app, KeyCode::Char('W'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), ONLY_NEW_FILES);
+        assert_eq!(stashes(&dir).len(), 1);
+
+        // Staged, the new file goes into the stash. (Tab: back to the
+        // file list, where Space stages.)
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Char(' '));
+        app.finish_staging_reading();
+        key(&mut app, KeyCode::Char('W'));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(stashes(&dir).len(), 2, "{}", said(&app));
+        assert!(!dir.join("n.txt").exists(), "the staged new file is in the stash");
+        app.finish_staging_reading();
+        assert!(states(&app).is_empty());
+
+        // Nothing left.
+        key(&mut app, KeyCode::Char('W'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), NOTHING_TO_STASH);
+        assert_eq!(stashes(&dir).len(), 2);
+        cleanup(&dir);
+    }
+
+    /// No name typed: the stash is named after the branch. While a merge
+    /// is open nothing is stashed.
+    #[test]
+    fn a_stash_without_a_name_is_named_after_the_branch_and_waits_for_a_merge() {
+        let dir = dirty("staging-stash-plain");
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('W'));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(said(&app), "Stashed: ghh: stash of main. S shows the stashes.");
+        assert!(stashes(&dir)[0].ends_with("ghh: stash of main"), "{:?}", stashes(&dir));
+
+        // A merge that stops on a conflict.
+        commit(&dir, "a.txt", "main side");
+        run(&dir, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+        commit(&dir, "a.txt", "other side");
+        let merged = std::process::Command::new("git")
+            .args(["merge", "-q", "main"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!merged.status.success(), "the merge has a conflict");
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('W'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), "A merge is in progress: no stash from here. Finish or abort it first.");
+        assert_eq!(stashes(&dir).len(), 1);
+        cleanup(&dir);
+    }
+
+    /// The second answer of the stash popup takes only what is staged:
+    /// the rest of the working tree stays. With nothing staged the answer
+    /// is not offered.
+    #[test]
+    fn only_the_staged_changes_are_stashed_when_asked() {
+        use git::StageState::{Unstaged, Untracked};
+        let dir = dirty("staging-stash-staged");
+        let labels = |app: &App| -> Vec<String> {
+            let popup = app.ref_choice.as_ref().unwrap();
+            popup.options.iter().map(|option| option.label.clone()).collect()
+        };
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('W'));
+        assert_eq!(labels(&app), ["Stash all changes", "Cancel"]);
+        key(&mut app, KeyCode::Esc);
+
+        run(&dir, &["add", "a.txt"]);
+        key(&mut app, KeyCode::Char('r'));
+        app.finish_staging_reading();
+        key(&mut app, KeyCode::Char('W'));
+        assert_eq!(labels(&app), ["Stash all changes", "Stash staged changes only", "Cancel"]);
+        assert_eq!(app.ref_choice.as_ref().unwrap().selected, 0, "all is the default");
+        type_text(&mut app, "half");
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(said(&app), "Stashed staged changes: half. S shows the stashes.");
+        assert!(stashes(&dir)[0].ends_with("half"), "{:?}", stashes(&dir));
+        assert!(!git::has_staged_changes(&dir));
+        assert_ne!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n", "a.txt is in the stash");
+        assert!(dir.join("n.txt").exists() && !dir.join("b.txt").exists(), "the rest is untouched");
+        app.finish_staging_reading();
+        assert_eq!(
+            states(&app),
+            [("b.txt".to_string(), Unstaged), ("n.txt".to_string(), Untracked)]
+        );
+        cleanup(&dir);
+    }
+
+    /// A file with staged and unstaged changes in the same lines: git
+    /// cannot stash the staged ones alone. A popup shows what git said,
+    /// and nothing is changed: no stash is left, the changes stay staged.
+    #[test]
+    fn a_staged_stash_git_refuses_is_explained_and_leaves_no_stash() {
+        let dir = repo("staging-stash-refused");
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "not staged, same line\n").unwrap();
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('W'));
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Enter);
+
+        let popup = app.ref_choice.clone().expect("the error popup");
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        assert_eq!(popup.title, "Staged changes not stashed");
+        let text = popup.lines.join("\n");
+        assert!(text.starts_with("A file has staged and unstaged changes in the same lines:"), "{text}");
+        assert!(text.contains("\n\ngit refused:\n") && text.ends_with("Nothing was changed."), "{text}");
+        // A git too old for `--staged` cannot be run here: its words are.
+        assert_eq!(
+            stash_refusal_reason("error: unknown option `staged'\nusage: git stash list"),
+            ["This git cannot stash only staged changes (needs 2.35)."]
+        );
+        assert!(stash_refusal_reason("fatal: unable to write new index file").is_empty());
+        assert!(text.contains("patch does not apply"), "git's own words: {text}");
+        assert!(popup.input.is_none() && popup.options.len() == 1 && popup.options[0].label == "OK");
+        assert!(stashes(&dir).is_empty(), "the stash git made on the way is gone");
+        assert!(git::has_staged_changes(&dir));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "not staged, same line\n");
+
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), "Error: not stashed, nothing changed.");
         cleanup(&dir);
     }
 }

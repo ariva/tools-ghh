@@ -45,7 +45,7 @@ pub use refs::{
     checkout_history, commit_summary, commits_only_on, create_branch, create_tag, current_branch,
     delete_branch, delete_tag, drop_keep_alive, keep_alive, list_refs, main_branch, merge_info,
     operation_in_progress, ref_hash, ref_log, rename_branch, restore_tag, set_upstream,
-    snapshot_changes, stash_all, stash_pop_hash, switch_branch, switch_detached,
+    snapshot_changes, stash_all, stash_changes, stash_pop_hash, stash_staged, switch_branch, switch_detached,
     switch_new_tracking, tag_name_problem, tag_object, upstream_of,
 };
 pub use remote::{

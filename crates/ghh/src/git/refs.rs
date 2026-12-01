@@ -733,6 +733,42 @@ pub fn stash_all(repo_path: &Path, message: &str) -> Result<Option<String>> {
     Ok(after.filter(|hash| Some(hash) != before.as_ref()))
 }
 
+/// Stash what a plain `git stash` takes: the staged and unstaged changes
+/// of tracked files, a new file only when it is staged. Untracked files
+/// stay. The hash of the stash made, `None` when there was nothing to stash.
+pub fn stash_changes(repo_path: &Path, message: &str) -> Result<Option<String>> {
+    let before = ref_hash(repo_path, "refs/stash");
+    git(repo_path, &["stash", "push", "-m", message])?;
+    let after = ref_hash(repo_path, "refs/stash");
+    Ok(after.filter(|hash| Some(hash) != before.as_ref()))
+}
+
+/// Stash only what is staged (`git stash push --staged`, git 2.35 and
+/// later); the rest of the working tree stays. The hash of the stash
+/// made, `None` when nothing was staged. An error means nothing changed.
+pub fn stash_staged(repo_path: &Path, message: &str) -> Result<Option<String>> {
+    let before = ref_hash(repo_path, "refs/stash");
+    let pushed = git(repo_path, &["stash", "push", "--staged", "-m", message]);
+    let made = ref_hash(repo_path, "refs/stash").filter(|hash| Some(hash) != before.as_ref());
+    let Err(refused) = pushed else {
+        return Ok(made);
+    };
+    // git saves the stash first and takes the changes out of the working
+    // tree after. When that second step fails (staged and unstaged
+    // changes in the same lines of a file) the stash is there and so are
+    // the changes: the stash goes again, its content is still staged.
+    let Some(hash) = made else {
+        return Err(refused);
+    };
+    let left = super::list_stashes(repo_path)?.into_iter().find(|entry| entry.hash == hash);
+    match left.map(|entry| super::stash_drop(repo_path, &entry)) {
+        Some(Err(kept)) => Err(Error::Cli(format!(
+            "{refused}\nThe stash git made on the way is still in the list: {kept}"
+        ))),
+        _ => Err(refused),
+    }
+}
+
 /// Apply the stash with this hash and drop it; the stash stays when it
 /// does not apply cleanly.
 pub fn stash_pop_hash(repo_path: &Path, hash: &str) -> Result<()> {

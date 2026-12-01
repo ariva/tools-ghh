@@ -190,6 +190,11 @@ pub enum ChoiceAction {
     RenameTag {
         old: String,
     },
+    /// Staging: stash everything uncommitted, or only what is staged;
+    /// the input is the name of the stash, empty = the one ghh gives it.
+    Stash {
+        staged_only: bool,
+    },
 }
 
 /// One answer of the choice popup.
@@ -1231,6 +1236,10 @@ impl App {
                     },
                 );
                 self.after_ref_change(format!("Renamed tag {old} to {text}. U: undo"));
+            }
+            ChoiceAction::Stash { staged_only } => {
+                self.close_choice();
+                self.execute_stash(&text, staged_only);
             }
         }
     }

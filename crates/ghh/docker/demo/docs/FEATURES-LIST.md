@@ -16,9 +16,10 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Search by text, hash, author, date, file, branch or tag](../../../../../docs/FEATURES.md#search-by-text-hash-author-date-file-branch-or-tag) | `/`, `Enter`, `n` `N` | yes |
 | [Show only the matches](../../../../../docs/FEATURES.md#show-only-the-matches) | `z`, `Z` | yes |
 | [Uncommitted changes on top of the list](../../../../../docs/FEATURES.md#uncommitted-changes-on-top-of-the-list) | row 0, `v` |  |
-| [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `5`, `Space`, `a` `A`, `Enter` | yes |
+| [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `5`, `Space`, `a` `A`, `Enter`, `W` | yes |
 | [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
+| [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `6`, `a` `p` `d` | yes |
 | [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `B`, `T`), `o` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |

@@ -172,9 +172,12 @@ fn stats_spans(stats: &crate::git::CommitStats) -> Vec<Span<'static>> {
     ]
 }
 
+/// The key that stashes, last in the row under the panes.
+const STASH_KEY: &str = "W: stash";
+
 /// Under the panes, full width: what is staged (what the commit would
-/// hold), what is not, and the keys that commit: a new commit, or into
-/// the last one.
+/// hold), what is not, the keys that commit (a new commit, or into the
+/// last one) and the key that stashes.
 fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
     let Some(staging) = app.staging.as_ref().filter(|s| !s.files.is_empty()) else {
         return;
@@ -219,11 +222,33 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
         // The two keys are set apart like the counters are; 7 columns
         // wide, 3 when the dividers gave up their margins.
         let mut between = 7;
+        // The stash key after them takes its share of the row.
+        let stash = |between: usize| between + STASH_KEY.len();
         // Not even the short form: the dividers give up their margins.
-        if room < "Enter: commit".len() + between + "m: fixup".len() {
+        if room < "Enter: commit".len() + between + "m: fixup".len() + stash(between) {
             between = 3;
             for span in spans.iter_mut().filter(|span| span.content.contains('\u{2502}')) {
                 span.content = " \u{2502} ".into();
+            }
+            room = usize::from(rect.width).saturating_sub(width_of(&spans));
+        }
+        // Still not: the counters give up their gaps and the row its margin.
+        if room < "Enter: commit".len() + between + "m: fixup".len() + stash(between) {
+            for span in spans.iter_mut().filter(|span| span.content.ends_with(")   ")) {
+                span.content = format!("{} ", span.content.trim_end()).into();
+            }
+            if let Some(first) = spans.first_mut() {
+                first.content = first.content.trim_start().to_string().into();
+            }
+            room = usize::from(rect.width).saturating_sub(width_of(&spans));
+        }
+        // Still not: the word "lines" goes, and the space before it.
+        if room < "Enter: commit".len() + between + "m: fixup".len() + stash(between) {
+            while let Some(word) = spans.iter().position(|span| span.content == "lines") {
+                spans.remove(word);
+                if let Some(count) = word.checked_sub(1).and_then(|before| spans.get_mut(before)) {
+                    count.content = count.content.trim_end().to_string().into();
+                }
             }
             room = usize::from(rect.width).saturating_sub(width_of(&spans));
         }
@@ -240,15 +265,18 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
             ],
         };
         let (enter, other) = (forms.into_iter())
-            .find(|(enter, other)| enter.len() + between + other.len() <= room)
+            .find(|(enter, other)| enter.len() + between + other.len() + stash(between) <= room)
             .unwrap_or(forms[2]);
+        let narrow = || Span::styled(" \u{2502} ", Style::default().fg(crate::ui::helpers::MUTED));
+        let between = || if between == 3 { narrow() } else { divider() };
         spans.push(Span::styled(enter, bold(Color::Green)));
-        spans.push(match between {
-            3 => Span::styled(" \u{2502} ", Style::default().fg(crate::ui::helpers::MUTED)),
-            _ => divider(),
-        });
+        spans.push(between());
         spans.push(Span::styled(other, bold(Color::Yellow)));
+        spans.push(between());
+    } else {
+        spans.push(divider());
     }
+    spans.push(Span::styled(STASH_KEY, bold(Color::Cyan)));
     frame.render_widget(Paragraph::new(Line::from(spans)), rect);
 }
 
@@ -359,9 +387,10 @@ mod tests {
             "src/lib.rs",
             "notes.txt",
             "+added line",
-            "Staged: +0 ~1 -0 (1 file)   +12 -3 lines",
-            "Not staged: +1 ~0 -0 (1 file)   +7 -0 lines",
-            "Enter: commit \u{2502} m: fixup",
+            // 120 columns hold the three keys only with the gaps given up.
+            "Staged: +0 ~1 -0 (1 file) +12 -3 lines",
+            "Not staged: +1 ~0 -0 (1 file) +7 -0 lines",
+            "Enter: commit \u{2502} m: fixup \u{2502} W: stash",
             "2 files",
         ] {
             assert!(all.contains(needle), "{needle:?} missing:\n{all}");
@@ -381,6 +410,7 @@ mod tests {
             "says so instead of numbers"
         );
         assert!(all.contains("Not staged: +1 ~0 -0 (1 file)"));
+        assert!(all.contains("lines   \u{2502}   W: stash"), "the stash key stays");
 
         // A background reading under way: the status line says so, and
         // counters that were never read are not shown as numbers. A
@@ -460,5 +490,59 @@ mod tests {
             wide.contains("[M] crates/ghh/src/app/features/some/deeper/place/staging.rs unstaged"),
             "{wide}"
         );
+    }
+
+    /// A row too narrow for counters and keys in full: the counters lose
+    /// their gaps, then the word "lines". The three keys are never cut.
+    #[test]
+    fn the_keys_under_the_panes_are_whole_on_a_narrow_screen() {
+        use crate::git::{CommitStats, FileStatus, StageState};
+        let dir = std::env::temp_dir().join(format!("ghh-staging-narrow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::app::App::new(dir.clone(), true);
+        app.nav.push(crate::app::models::Mode::Staging);
+        let file = |path: &str, stage_state| FileStatus {
+            path: path.into(),
+            stage_state,
+            status_char: 'M',
+        };
+        let mut staging = crate::app::features::staging::StagingState::from_files(
+            &dir,
+            vec![
+                file("shop/cart.py", StageState::Staged),
+                file("shop/routes.py", StageState::Unstaged),
+                file("notes.txt", StageState::Untracked),
+            ],
+        );
+        staging.staged_stats = CommitStats {
+            files_modified: 1,
+            lines_inserted: 3,
+            ..CommitStats::default()
+        };
+        staging.unstaged_stats = CommitStats {
+            files_added: 1,
+            files_modified: 1,
+            lines_inserted: 2,
+            lines_deleted: 1,
+            ..CommitStats::default()
+        };
+        staging.stats_known = true;
+        staging.refreshing = false;
+        app.staging = Some(staging);
+        let row = |app: &mut crate::app::App, width: u16| -> String {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            terminal.draw(|frame| super::render_staging(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let line = |y: u16| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+            (0..20).map(line).find(|line| line.contains("Staged:")).unwrap()
+        };
+        // 116 columns: the width of the pictures in docs/assets/features.
+        let narrow = row(&mut app, 116);
+        assert!(narrow.contains("Enter: commit \u{2502} m: fixup \u{2502} W: stash"), "{narrow}");
+        assert!(narrow.contains("(1 file) +3 -0 \u{2502}") && !narrow.contains("lines"), "{narrow}");
+        // Room for everything: nothing is shortened.
+        let wide = row(&mut app, 160);
+        assert!(wide.contains("(2 files)   +2 -1 lines") && wide.contains("W: stash"), "{wide}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

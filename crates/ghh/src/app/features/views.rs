@@ -135,6 +135,7 @@ impl App {
                 "c: new commit",
                 "a: stage all",
                 "A: unstage all",
+                "W: stash",
                 "Tab: file list / diff",
                 "-: previous branch",
                 "r: reload",

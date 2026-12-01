@@ -100,9 +100,9 @@ When files are changed, the first row of the commit list is "Uncommitted changes
 
 ### Stage files and commit
 
-Keys: `s` or `5`, `Space`, `a` `A`, `Enter`
+Keys: `s` or `5`, `Space`, `a` `A`, `Enter`, `W`
 
-The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits.
+The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits; `W` stashes the changes instead.
 
 <p><img src="assets/features/staging.png" alt="Staging: files in groups, the diff of one, counters" width="860"></p>
 
@@ -127,6 +127,16 @@ Commit, edit and squash messages are written in one editor. Type as usual; `Esc`
 <p><img src="assets/features/message-editor.png" alt="The message editor while typing" width="860"></p>
 
 <p><img src="assets/features/message-editor-help.png" alt="The keys of the message editor" width="860"></p>
+
+### Stash your changes without leaving ghh
+
+Keys: `W` in staging
+
+`W` in staging puts the staged and not staged changes into a stash, as `git stash` does: a new file goes along only when it is staged. A popup asks for a name and whether to take only what is staged. `S` shows the stash; `p` there puts it back.
+
+<p><img src="assets/features/stash-popup.png" alt="W in staging: a name for the stash, all changes or only the staged ones" width="860"></p>
+
+<p><img src="assets/features/stash-done.png" alt="The changes are stashed; the new file that was not staged stays" width="860"></p>
 
 ### Look into stashes, apply or drop them
 

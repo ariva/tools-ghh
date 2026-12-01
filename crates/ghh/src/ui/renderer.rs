@@ -221,9 +221,13 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
             | Mode::Confirm(ConfirmAction::DiscardStagingMessageEditor, _)
             | Mode::EditCommitMessage
     )
-        // A question asked from staging (the fixup) stays over staging.
+        // A question asked from staging (the fixup, the name of a stash)
+        // stays over staging.
         || (app.staging.is_some()
-            && matches!(&app.mode(), Mode::Confirm(ConfirmAction::RefOp { .. }, _)));
+            && matches!(
+                &app.mode(),
+                Mode::Confirm(ConfirmAction::RefOp { .. }, _) | Mode::RefChoice
+            ));
     let under_squash_confirm =
         matches!(&app.mode(), Mode::Confirm(ConfirmAction::Squash { .. }, _));
     let squash_msg_active = matches!(app.mode(), Mode::SquashMessage)

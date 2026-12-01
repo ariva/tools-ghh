@@ -65,9 +65,19 @@ Rust 1.100.0 or newer is needed (with `cargo`): [how to install Rust](https://ww
 
 It builds the binary from the source and installs it to `~/.cargo/bin/ghh` (or `$CARGO_HOME/bin` if set).
 
+### Latest:
+
 ```sh
 cargo install --git https://github.com/ariva/tools-ghh tool-ghh --locked   # from GitHub, no checkout
 ```
+
+### Last release:
+
+```sh
+cargo install --git https://github.com/ariva/tools-ghh --tag release-v0.4.1 tool-ghh --locked   # specific version (tags: release-v<version>)
+```
+
+### In a checkout, for development:
 
 Inside codebase checkouts, use `just install` (requires `just` to be installed).
 ```sh

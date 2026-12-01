@@ -101,7 +101,11 @@ pub fn render_files_column(
                         Style::default()
                             .fg(Color::Yellow)
                             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                        &crate::app::features::search::match_ranges(&path, &terms.for_file()),
+                        &crate::app::features::search::file_hit_ranges(
+                            &path,
+                            &file.path,
+                            &terms.for_file(),
+                        ),
                     ),
                     None => vec![Span::styled(path, path_style)],
                 };

@@ -133,7 +133,16 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Bool,
         default: "yes",
         at_once: false,
-        text: "On start, put back the view, the selected commit, collapsed merges, the merge view, the search, sort and filter of the branches lists and an uncommitted commit message. Kept per repository in .git/ghh/session.json. ghh --fresh skips it for one start.",
+        text: "On start, put back the view, the selected commit, collapsed merges, the merge view, what was typed in the search, sort and filter of the branches lists and an uncommitted commit message. Kept per repository in .git/ghh/session.json. ghh --fresh skips it for one start.",
+    },
+    Setting {
+        key: "restore_search",
+        group: "Behaviour",
+        label: "Run the last search on start",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: false,
+        text: "With 'Start where you left': run the search you left again on start, with its filter and n/N position. A file search takes seconds to minutes on a large repository. Off: what was typed is back in the search popup (/), the search is not run.",
     },
     Setting {
         key: "session_conflict",

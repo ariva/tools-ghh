@@ -336,6 +336,10 @@ pub struct RepoSettings {
     /// search, …). Default true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_session: Option<bool>,
+    /// Run the saved search again on start (with `restore_session`).
+    /// Default false: its inputs come back, the search is not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_search: Option<bool>,
     /// Ask before quitting. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_quit: Option<bool>,
@@ -420,6 +424,7 @@ impl RepoSettings {
         take!(undo_journal);
         take!(pull_mode);
         take!(restore_session);
+        take!(restore_search);
         take!(confirm_quit);
         take!(session_conflict);
         take!(undo_keep);
@@ -720,6 +725,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.restore_session, &defaults.restore_session, true) {
         entry.restore_session = None;
+    }
+    if same(&entry.restore_search, &defaults.restore_search, false) {
+        entry.restore_search = None;
     }
     if same(&entry.confirm_quit, &defaults.confirm_quit, false) {
         entry.confirm_quit = None;
@@ -1173,6 +1181,12 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // repository in .git/ghh/session.json. true | false. Default: true.
       // `ghh --fresh` starts without it once.
       restore_session: true,
+
+      // With restore_session: run the search you left again on start.
+      // A file search takes seconds to minutes on a large repository.
+      // false: what was typed is back in the search popup (/), not
+      // run. true | false. Default: false.
+      restore_search: false,
 
       // Ask "Quit ghh?" before quitting with q. true | false.
       // Default: false. Ctrl+C always quits at once.

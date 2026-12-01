@@ -512,6 +512,27 @@ impl ExecutedTerms {
 
 /// Char ranges of `text` matching any term (case-insensitive substring;
 /// wildcard terms are skipped). Overlaps merged, sorted.
+/// Ranges to mark in `shown`, a file path as a Files column draws it
+/// (`full` is the whole path): nothing unless the file search for
+/// `patterns` finds the file. The typed text is marked; the whole path
+/// when it is not there as typed (a wildcard, a shortened path).
+pub fn file_hit_ranges(shown: &str, full: &str, patterns: &[&str]) -> Vec<(usize, usize)> {
+    // ponytail: the patterns are compiled for every row of every frame;
+    // keep the compiled pathspec with the search if a profile shows it.
+    let owned: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
+    if crate::git::first_matching_path(&owned, [full]).is_none() {
+        return Vec::new();
+    }
+    let typed: Vec<&str> = (patterns.iter())
+        .map(|pattern| pattern.strip_prefix('/').unwrap_or(pattern))
+        .collect();
+    let ranges = match_ranges(shown, &typed);
+    match ranges.is_empty() {
+        true => vec![(0, shown.trim_end().chars().count())],
+        false => ranges,
+    }
+}
+
 pub fn match_ranges(text: &str, terms: &[&str]) -> Vec<(usize, usize)> {
     let lower: Vec<char> = text.to_lowercase().chars().collect();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -972,6 +993,21 @@ mod tests {
         // Fuzzy mode would also take the scattered a..b..c.
         let loose = fuzzy_rank_scored(hashes.iter().copied(), "abc", 8, false);
         assert_eq!(loose.len(), 2);
+    }
+
+    /// The Files column marks only the files the search finds: the top
+    /// README for `/readme.md`, not every path with that text in it.
+    #[test]
+    fn only_files_the_search_finds_are_marked_in_the_files_column() {
+        use super::file_hit_ranges;
+        let docker = "crates/ghh/docker/README.md";
+        assert_eq!(file_hit_ranges("README.md ", "README.md", &["/readme.md"]), [(0, 9)]);
+        assert!(file_hit_ranges(docker, docker, &["/readme.md"]).is_empty());
+        assert_eq!(file_hit_ranges(docker, docker, &["docker/readme.md"]), [(11, 27)]);
+        assert!(file_hit_ranges("README.md", "README.md", &["docker/readme.md"]).is_empty());
+        // A path drawn shortened, a wildcard: the whole of it.
+        assert_eq!(file_hit_ranges(".../x/README.md ", "a/b/x/README.md", &["b/x/readme.md"]), [(0, 15)]);
+        assert_eq!(file_hit_ranges("src/main.rs ", "src/main.rs", &["*.rs"]), [(0, 11)]);
     }
 
     #[test]
@@ -1451,7 +1487,12 @@ impl App {
     /// (field, query, list length).
     pub(crate) fn search_suggestions(&mut self) -> Vec<(String, Vec<usize>)> {
         let field = self.search.field;
-        let query = self.search.active_prefix().trim().to_string();
+        let mut query = self.search.active_prefix().trim().to_string();
+        // A leading `/` pins a file pattern to the top; the paths to
+        // choose from do not start with one.
+        if field == SearchField::File && query.starts_with('/') {
+            query.remove(0);
+        }
         // Scanning every commit for one typed letter is wasted work: the
         // commit-derived fields wait for a few chars.
         let min_query = match field {
@@ -1709,6 +1750,15 @@ impl App {
             cut = Some(cut.map_or(comma + 1, |c| c.max(comma + 1)));
         }
         let kept = cut.map(|c| &value[..c]).unwrap_or("");
+        // A whole path from the top: with its `/` git looks at that path
+        // only, which is the fast search.
+        let rooted;
+        let candidate = if self.search.field == SearchField::File {
+            rooted = format!("/{candidate}");
+            rooted.as_str()
+        } else {
+            candidate
+        };
         let completed = if kept.is_empty() {
             candidate.to_string()
         } else if kept.ends_with(',') {

@@ -18,9 +18,20 @@ fn main() {
         println!("cargo:rerun-if-changed={git_dir}/HEAD");
         println!("cargo:rerun-if-changed={git_dir}/index");
     }
+    // What is compiled in: an edit that is not staged touches neither
+    // HEAD nor the index, and the hash below has to say "-dirty" then.
+    for source in ["src", "Cargo.toml", "../../Cargo.lock", "../../docs/FAQ.md"] {
+        println!("cargo:rerun-if-changed={source}");
+    }
 
-    let build_hash = command_output("git", &["rev-parse", "--short", "HEAD"])
+    let mut build_hash = command_output("git", &["rev-parse", "--short", "HEAD"])
         .unwrap_or_else(|| "unknown".to_owned());
+    // Tracked files changed or staged, anywhere in the repository: this
+    // build is not the commit the hash names. `command_output` gives
+    // `None` for a clean tree (no output) and without git.
+    if command_output("git", &["status", "--porcelain", "--untracked-files=no"]).is_some() {
+        build_hash.push_str("-dirty");
+    }
     let build_date = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|epoch| {

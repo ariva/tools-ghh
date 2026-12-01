@@ -650,7 +650,10 @@ impl App {
             tracing::info!("session: the list is left where the user moved to");
             return;
         }
-        let lost = self.restore_views(&session);
+        // A reload keeps the searches of this run; a start runs the saved
+        // ones again only when asked to (`restore_search`).
+        let searches = from_reload || self.settings.resolved.restore_search == Some(true);
+        let lost = self.restore_views(&session, searches);
         self.schedule_selected_stats_load();
         // The cursor may be far from the top now: the rows around it.
         self.preload_details();
@@ -678,7 +681,7 @@ impl App {
     /// the selected commit and the scroll. Used by a start, a reload and
     /// a rewrite. Returns what the user has to know, to end a status
     /// line with: empty, or sentences with a space before them.
-    pub(crate) fn restore_views(&mut self, session: &Session) -> String {
+    pub(crate) fn restore_views(&mut self, session: &Session, searches: bool) -> String {
         // What the session names and the repository no longer has.
         let mut missing: Vec<&str> = Vec::new();
         // Views and collapses of the list that was there before go first.
@@ -704,7 +707,7 @@ impl App {
         for (level, merge) in session.merge_views.iter().enumerate() {
             let depth = self.drill_stack.len();
             if let Some(outer) = session.outer_searches.get(level) {
-                search_waits |= self.restore_view_search(outer);
+                search_waits |= self.restore_view_search(outer, searches);
             }
             if let Some(idx) = self.commit_position(merge) {
                 self.select_commit_idx(idx);
@@ -736,7 +739,7 @@ impl App {
             }
         }
         // The search of the view the user was in.
-        search_waits |= self.restore_view_search(&session.search);
+        search_waits |= self.restore_view_search(&session.search, searches);
 
         if let Some(hash) = &session.selected_commit {
             match self.commit_position(hash) {
@@ -850,21 +853,22 @@ impl App {
     }
 
     /// Put the search of the view shown now back: its inputs, and, when
-    /// it had matches, the search run again with its filter and `n`/`N`
-    /// position. What the view took over from the list outside on
+    /// it had matches and `run` is set, the search run again with its
+    /// filter and `n`/`N` position. What the view took over from the list outside on
     /// entering is not its search and goes first. A search with a file
     /// pattern over the whole list of a large repository asks git for
     /// every branch (seconds and more): it is started beside the UI and
     /// its result comes later (`maybe_finish_file_search`). Returns true
     /// when such a search could not be started: its inputs are back,
     /// running it is the user's call.
-    fn restore_view_search(&mut self, memo: &SearchMemo) -> bool {
+    fn restore_view_search(&mut self, memo: &SearchMemo, run: bool) -> bool {
         self.apply_search_inputs(memo);
         self.search.clear_matches();
         if std::mem::take(&mut self.search.filter_active) {
             self.rebuild_visible();
         }
-        if !memo.executed {
+        // Not `run`: the inputs are all that comes back.
+        if !memo.executed || !run {
             return false;
         }
         let file = memo.values.get(SearchField::File.index());
@@ -927,6 +931,9 @@ mod tests {
     /// A start of ghh: the app, its history loaded.
     fn started(dir: &Path) -> App {
         let mut app = App::new(dir.to_path_buf(), false);
+        // The tests here are about the whole restore, saved searches run
+        // again: the setting that is off by default.
+        app.settings.resolved.restore_search = Some(true);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
         let commits = git::load_commits(dir, app.commit_sort).unwrap();
@@ -1274,6 +1281,33 @@ mod tests {
     }
 
     /// Everything the session holds comes back on the next start.
+    /// Without the setting `restore_search` a start does not run the
+    /// saved search: what was typed is back, nothing is searched, the
+    /// list is whole and the selected commit is still put back.
+    #[test]
+    fn a_start_does_not_run_the_saved_search_unless_asked_to() {
+        let (mut app, dir) = fixture("session-no-search");
+        app.open_search();
+        app.search.values[SearchField::Quick.index()] = "topic".into();
+        app.execute_search();
+        assert!(app.search.matches.len() >= 3, "{:?}", app.status_message);
+        app.toggle_search_filter();
+        select(&mut app, "topic one");
+        let selected = hash_of(&app, "topic one");
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.settings.resolved.restore_search = None;
+        next.restore_session();
+        next.maybe_restore_session_late();
+        assert!(next.session_pending.is_none());
+        assert_eq!(next.search.values[SearchField::Quick.index()], "topic");
+        assert!(next.search.matches.is_empty() && !next.search.filter_active);
+        assert_eq!(next.selected_hash().as_deref(), Some(selected.as_str()));
+        assert_eq!(next.visible.len(), app.commits.len(), "no filter on the list");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     #[test]
     fn session_puts_the_user_back_where_they_were() {
         let (mut app, dir) = fixture("session-round");

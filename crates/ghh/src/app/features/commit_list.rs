@@ -114,6 +114,7 @@ impl App {
             }
         }
         self.selected_stats_due_at = None;
+        self.pick_searched_file();
     }
 
     /// The cursor is on another row, or what its row shows has changed.
@@ -127,11 +128,40 @@ impl App {
             false => SELECTED_STATS_DEBOUNCE,
         };
         self.selected_stats_due_at = Some(Instant::now() + wait);
+        self.pick_searched_file();
+    }
+
+    /// While a file search is active: narrow the patch of the selected
+    /// commit to the first file the search matches, as a pick in the Files
+    /// column does. Once for a row and a search, so "All files" stays picked.
+    pub(crate) fn pick_searched_file(&mut self) {
+        let patterns = &self.search.active_file_patterns;
+        if patterns.is_empty() {
+            return;
+        }
+        let Some(key) = self.selected_commit().map(|commit| commit.hash.clone()) else {
+            return;
+        };
+        if (self.searched_file_picked.as_ref())
+                .is_some_and(|(picked, by)| *picked == key && by == patterns)
+        {
+            return;
+        }
+        let Some(files) = self.commit_diff_file_cache.get(&key) else {
+            return;
+        };
+        let found = git::first_matching_path(patterns, files.iter().map(|f| f.path.as_str()));
+        self.searched_file_picked = Some((key, patterns.clone()));
+        if let Some(index) = found {
+            self.select_files_row(index + 1);
+        }
     }
 
     /// Called on every pass of the event loop: the cursor has rested long
     /// enough. Does nothing before that.
     pub fn maybe_load_selected_stats(&mut self) {
+        // Also a search that ends on the row the cursor is on gets its pick.
+        self.pick_searched_file();
         if self
             .selected_stats_due_at
             .map(|due_at| Instant::now() >= due_at)
@@ -1734,6 +1764,53 @@ mod repo_tests {
             app.status_message.as_deref(),
             Some("On the mainline — committed directly (no PR merge).")
         );
+        cleanup(&dir);
+    }
+
+    /// A file search picks the file it found in the Files column of the
+    /// commit the cursor is on, once: "All files" picked by hand stays
+    /// until the cursor has been on another commit.
+    #[test]
+    fn a_file_search_picks_the_found_file_in_the_files_column() {
+        let dir = merged_repo("list-file-pick");
+        let mut app = open(&dir);
+        let patch: Vec<String> = [
+            "diff --git a/a.rs b/a.rs",
+            "+one",
+            "diff --git a/src/b.rs b/src/b.rs",
+            "+two",
+            "diff --git a/c.rs b/c.rs",
+            "+three",
+        ]
+        .map(String::from)
+        .into();
+        for subject in ["topic one", "topic two"] {
+            let hash = select(&mut app, subject);
+            app.commit_diff_file_cache
+                .insert(hash.clone(), crate::app::models::parse_diff_files(&patch));
+            app.commit_diff_cache.insert(hash, patch.clone());
+        }
+        app.pick_searched_file();
+        assert_eq!(app.diff_file_only(), None, "no file search active");
+
+        // The search ends on the row the cursor is on, its diff is read:
+        // the next pass of the event loop makes the pick.
+        app.search.active_file_patterns = vec!["B.rs".into()];
+        app.maybe_load_selected_stats();
+        assert_eq!(app.diff_file_only(), Some(1));
+        assert_eq!(app.shown_diff_lines().unwrap(), &patch[2..4]);
+
+        app.select_files_row(0);
+        app.pick_searched_file();
+        assert_eq!(app.diff_file_only(), None, "all files, picked by hand, stay");
+
+        select(&mut app, "topic one");
+        app.schedule_selected_stats_load();
+        assert_eq!(app.diff_file_only(), Some(1), "picked again on another commit");
+
+        app.search.active_file_patterns = vec!["nothing.rs".into()];
+        app.pick_searched_file();
+        assert_eq!(app.diff_file_only(), Some(1), "no match: the pick is left alone");
         cleanup(&dir);
     }
 

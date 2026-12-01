@@ -25,7 +25,7 @@ pub use commit_reader::set_history_reader_libgit2;
 pub use history::{
     CommitSort, ProgressiveLoadTimings, commit_graph_usable, count_head_commits,
     ensure_commit_graph, load_newest_commits,
-    file_status_in_commit, get_commit_author_email, get_commit_details, get_commit_diff,
+    file_status_in_commit, first_matching_path, get_commit_author_email, get_commit_details, get_commit_diff,
     get_commit_full_message,
     get_commit_patch, get_commit_stats, head_commit_hash, list_repo_files, load_commits,
     load_commits_progressive, load_ref_labels, matching_commit_hashes_for_file, FileSearch, modify_commit,

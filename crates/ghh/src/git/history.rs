@@ -574,6 +574,65 @@ fn load_commits_limit_via_libgit2(
 
 // ── one commit: details, file search ─────────────────────────────────────────
 
+/// How a file pattern typed in the search is read. Case never counts.
+/// With a leading `/` it is a path from the top of the repository.
+/// Without one it is found anywhere in the tree, whole names only:
+/// `docker/README.md` is also `crates/x/docker/README.md`. A file or a
+/// folder can be meant. A pattern that starts with `:` is a pathspec of
+/// git's own and goes through as typed.
+///
+/// `(path, anywhere)`; `None` for a pathspec of git's own.
+fn read_file_pattern(pattern: &str) -> Option<(&str, bool)> {
+    if pattern.starts_with(':') {
+        return None;
+    }
+    match pattern.strip_prefix('/') {
+        Some(path) => Some((path, false)),
+        None => Some((pattern, true)),
+    }
+}
+
+/// The pathspecs `git log` takes for the file patterns of a search.
+fn cli_pathspecs(patterns: &[&str]) -> Vec<String> {
+    let mut specs = Vec::new();
+    for pattern in patterns {
+        match read_file_pattern(pattern) {
+            None => specs.push((*pattern).to_string()),
+            Some((path, false)) => specs.push(format!(":(icase,top){path}")),
+            // Every folder is looked into: git cannot skip any, which
+            // costs minutes on a huge repository. A glob does not take
+            // what is inside a folder it matches: the second pathspec does.
+            Some((name, true)) => {
+                specs.push(format!(":(icase,top,glob)**/{name}"));
+                specs.push(format!(":(icase,top,glob)**/{name}/**"));
+            }
+        }
+    }
+    specs
+}
+
+/// The same patterns for libgit2, which knows no pathspec magic: its `*`
+/// goes over `/`, and case is left out by a flag of the caller.
+fn lib_pathspecs(patterns: &[String]) -> Vec<String> {
+    let mut specs = Vec::new();
+    for pattern in patterns {
+        match read_file_pattern(pattern) {
+            None | Some((_, false)) => {
+                specs.push(pattern.strip_prefix('/').unwrap_or(pattern).to_string());
+            }
+            Some((name, true)) => {
+                specs.extend([
+                    name.to_string(),
+                    format!("{name}/*"),
+                    format!("*/{name}"),
+                    format!("*/{name}/*"),
+                ]);
+            }
+        }
+    }
+    specs
+}
+
 /// What happened to the file(s) matching `patterns` in `hash`, vs its first
 /// parent: A(dded) M(odified) D(eleted) R(enamed). None when the commit
 /// touched no matching file. Rename detection on; first matching delta wins.
@@ -593,7 +652,8 @@ pub fn file_status_in_commit(
         Err(_) => None, // root commit: diff against the empty tree
     };
     let mut options = git2::DiffOptions::new();
-    for pattern in patterns {
+    options.ignore_case(true);
+    for pattern in lib_pathspecs(patterns) {
         options.pathspec(pattern);
     }
     let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))?;
@@ -607,6 +667,18 @@ pub fn file_status_in_commit(
         _ => 'M',
     });
     Ok(status)
+}
+
+/// Index of the first of `paths` a file search for `patterns` matches,
+/// by the rules `file_status_in_commit` finds the commit with.
+pub fn first_matching_path<'a>(
+    patterns: &[String],
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Option<usize> {
+    let spec = git2::Pathspec::new(lib_pathspecs(patterns)).ok()?;
+    paths
+        .into_iter()
+        .position(|path| spec.matches_path(Path::new(path), git2::PathspecFlags::IGNORE_CASE))
 }
 
 /// Author e-mail of a commit; empty when it has none. The list does not
@@ -633,6 +705,7 @@ pub fn get_commit_full_message(repo_path: &Path, hash: &str) -> Result<String> {
 
 /// Hashes of the commits that touched a file matching `patterns` — the
 /// file search of the commit list.
+/// How a pattern is read: `read_file_pattern`.
 /// Multiple pathspecs are a union: a commit matches if it touched any of them.
 ///
 /// `diff_filter` keeps only one kind of change (`A`, `M`, `D`, `R`).
@@ -678,7 +751,7 @@ fn file_search_command(
             command.arg("-M");
         }
     }
-    command.args(["--format=%H", "--"]).args(patterns);
+    command.args(["--format=%H", "--"]).args(cli_pathspecs(patterns));
     command
 }
 
@@ -1866,6 +1939,81 @@ mod tests {
         assert_eq!(status(&modified), Some('M'));
         assert_eq!(status(&renamed), Some('R'));
         assert_eq!(status(&deleted), Some('D'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A name without a folder is found anywhere in the tree and case
+    /// does not count; git's search, the letter of the row and the pick
+    /// in the Files column read a pattern the same way.
+    #[test]
+    fn a_file_pattern_finds_the_same_for_git_the_letter_and_the_files_column() {
+        let dir = std::env::temp_dir().join(format!("ghh-file-patterns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run(&["init", "-q"]);
+        // One commit per file: a pattern is told by the commits it finds.
+        let paths = [
+            "README.md",
+            "docs/DEVELOPMENT.md",
+            "docs/README.md",
+            "crates/app/docs/notes.txt",
+            "crates/app/src/main.rs",
+            "mydocs/x.txt",
+        ];
+        let mut hash_of = std::collections::HashMap::new();
+        for path in paths {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, path).unwrap();
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", path]);
+            hash_of.insert(path, run(&["rev-parse", "HEAD"]));
+        }
+        let cases: [(&str, &[&str]); 13] = [
+            ("Development.md", &["docs/DEVELOPMENT.md"]),
+            ("readme.md", &["README.md", "docs/README.md"]),
+            ("/readme.md", &["README.md"]),
+            ("docs", &["docs/DEVELOPMENT.md", "docs/README.md", "crates/app/docs/notes.txt"]),
+            ("/docs", &["docs/DEVELOPMENT.md", "docs/README.md"]),
+            ("DOCS/readme.md", &["docs/README.md"]),
+            ("docs/notes.txt", &["crates/app/docs/notes.txt"]),
+            ("app/docs", &["crates/app/docs/notes.txt"]),
+            ("/app/docs", &[]),
+            ("/crates/app", &["crates/app/docs/notes.txt", "crates/app/src/main.rs"]),
+            ("*.RS", &["crates/app/src/main.rs"]),
+            ("note?.txt", &["crates/app/docs/notes.txt"]),
+            ("nothing", &[]),
+        ];
+        for (pattern, expected) in cases {
+            let found =
+                super::matching_commit_hashes_for_file(&dir, &[pattern], true, None, None).unwrap();
+            let patterns = vec![pattern.to_string()];
+            for path in paths {
+                let wanted = expected.contains(&path);
+                assert_eq!(found.contains(&hash_of[path]), wanted, "git: {pattern} on {path}");
+                assert_eq!(
+                    super::file_status_in_commit(&dir, &hash_of[path], &patterns).unwrap(),
+                    wanted.then_some('A'),
+                    "letter: {pattern} on {path}"
+                );
+                assert_eq!(
+                    super::first_matching_path(&patterns, [path]).is_some(),
+                    wanted,
+                    "files column: {pattern} on {path}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

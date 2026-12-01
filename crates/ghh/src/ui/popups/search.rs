@@ -31,7 +31,7 @@ pub(crate) fn hint_for(field: SearchField) -> &'static str {
         SearchField::Author => {
             "Ctrl+U: clear field. Author name substring. ' OR ' joins alternatives."
         }
-        SearchField::File => "Ctrl+U: clear field. Fuzzy terms. Comma or ' OR ' = any pattern.",
+        SearchField::File => "Ctrl+U: clear field. /a/b: from the top. Comma or ' OR ' = any pattern.",
         SearchField::Branch => "Ctrl+U: clear field. Branch ref name. ' OR ' joins alternatives.",
         SearchField::Tag => "Ctrl+U: clear field. Tag ref name. ' OR ' joins alternatives.",
     }

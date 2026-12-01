@@ -221,6 +221,10 @@ pub struct App {
     pub search: SearchState,
     /// hash → A/M/D/R for the active file search (see search.active_file_patterns).
     pub(crate) file_status_cache: HashMap<String, Option<char>>,
+    /// Diff key and file patterns the searched file was last picked for in
+    /// the Files column: the pick is made once for a row, so the user can
+    /// go back to all files.
+    pub(crate) searched_file_picked: Option<(String, Vec<String>)>,
     /// The repository's files, for the suggestions of the search popup's
     /// File field; read when the popup is first opened.
     pub search_file_candidates: Vec<String>,
@@ -457,6 +461,7 @@ impl App {
             clipboard: Clipboard::new().ok(),
             search: SearchState::default(),
             file_status_cache: HashMap::new(),
+            searched_file_picked: None,
             search_file_candidates: Vec::new(),
             status_message: None,
             selected_stats_due_at: None,
@@ -862,7 +867,7 @@ impl App {
                         hash.clone_from(&commit.hash);
                     }
                 }
-                self.restore_views(&views)
+                self.restore_views(&views, true)
             }
             None => String::new(),
         };

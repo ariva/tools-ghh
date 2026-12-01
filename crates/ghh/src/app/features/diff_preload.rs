@@ -434,6 +434,7 @@ impl App {
                 self.preload.skipped.insert(loaded.hash);
             }
         }
+        self.pick_searched_file();
     }
 
     /// Keep the patch cache within `KEEP_COMMITS` and `KEEP_LINES`: the

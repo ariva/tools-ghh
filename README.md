@@ -250,6 +250,11 @@ the diff:
 - Click a file: the diff pane shows the changes of that file only, and its
   title names the file. Click `All files` to get everything back, at the file
   you were on.
+- After a File search (`/`) the file it found is picked for you on every
+  commit the cursor comes to, also with `n` / `N`: the diff pane shows that
+  file at once. `All files` is one row up; it stays until the cursor moves
+  to another commit. A file searched by the name it had before a rename is
+  not picked.
 - While a diff is being read the column says `Loading...` and Commit
   Info says `Changes: loading...`; `Files [0]` means the diff was read and
   has no files.
@@ -745,7 +750,7 @@ you back there on the next start:
 |---|---|
 | view | the numbered view you quit in |
 | commit list | the selected commit and the scroll position, the order (`o`), collapsed merges, the merge view you were inside |
-| search | every input field, the file action and the full-history box; the last search is run again, with its `n`/`N` position and the `z` filter. Inside merge views: the search of every view on the way in, each its own |
+| search | every input field, the file action and the full-history box: `/` then `Enter` runs it again. With `restore_search: true` the last search is run again on start, with its `n`/`N` position and the `z` filter; inside merge views the search of every view on the way in, each its own. Off by default: a file search takes seconds to minutes on a large repository |
 | branches and tags | sort (`o`), filter, the selected branch / tag of each list |
 | stashes, undo | the selected line (when you quit in that view) |
 | staging | a commit message you typed and did not commit |
@@ -765,7 +770,7 @@ you back there on the next start:
   back to the default for that one thing; the status line says
   `Session restored. No longer there: the selected commit.` How long the
   history took to load follows on the same line.
-- A search with a file pattern over the whole repository of 20,000
+- With `restore_search: true`: a search with a file pattern over the whole repository of 20,000
   commits and more comes back a little later than the rest: git reads
   every branch for it while ghh is already usable
   ([File search on a large repository](#file-search-on-a-large-repository)).
@@ -919,6 +924,26 @@ while the File field has text — the file action (the one in use is
 selected; `←` / `→` change it), the "Full history" checkbox (`Space` or
 `Enter` ticks it), then the buttons `[ Search ]` `[ Cancel ]` `[ Reset ]`
 `[ Help ]` (`←` / `→` between them). `Shift+Tab` and `↑` go back.
+
+What the File field takes:
+
+| Typed | Finds commits that changed |
+|---|---|
+| `/README.md` | the file at the top of the repository only |
+| `/docs/DEVELOPMENT.md`, `/crates/ghh/src` | that path, from the top |
+| `README.md`, `readme.md` | a file of that name in any folder |
+| `docker/README.md` | that end of a path in any folder: `crates/ghh/docker/README.md` |
+| `docs` | everything in a folder of that name, wherever it is |
+| `*.md`, `note?.txt` | `*` any text, `?` one character |
+
+Case never counts. A leading `/` is the fast search: git reads that
+path only. Without it git looks into every folder: about twice the time
+on a large repository (3.8 s against 8.5 s on 250,000 commits found),
+and ten minutes instead of 14 seconds on the Linux kernel. A path taken
+from the suggestions with `Tab` is written with its `/`.
+On each commit found the file is picked in the
+[Files column](#changed-files-beside-the-diff), where only the files
+the search finds are underlined.
 
 Discoverability: the popup's hint line opens with "Alt+Backspace/Ctrl+U: clear
 field", and the Search help section lists it too.

@@ -2427,7 +2427,7 @@ mod tests {
         app.apply_completion("src/git/history.rs");
         assert_eq!(
             app.search.value(SearchField::File),
-            "src/a.rs, src/git/history.rs"
+            "src/a.rs, /src/git/history.rs"
         );
     }
 
@@ -3326,7 +3326,7 @@ mod tests {
         app.apply_completion("src/git/history.rs");
         assert_eq!(
             app.search.value(SearchField::File),
-            "a.rs OR b.rs, src/git/history.rs"
+            "a.rs OR b.rs, /src/git/history.rs"
         );
     }
 

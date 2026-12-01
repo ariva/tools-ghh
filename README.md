@@ -877,21 +877,37 @@ branch. That takes time, and the time grows with the repository:
 ghh does not wait for it. From 20,000 commits on, `Enter` in the search
 popup closes the popup and git works beside ghh: the list, the diffs
 and every other view stay usable, and the status line says
-`Searching files… (6 s), Esc stops it`. When git is done the matches
-are marked and the first one is selected, as after any search; no match
-is said in the status line. The search before is cleared when the new
-one starts, with its `z` filter, and the list goes to its first row.
+`Searching files… (6 s), Esc stops it`. The search before is cleared
+when the new one starts, with its `z` filter, and the list goes to its
+first row.
 
-- `Esc` in the commit list stops the search; so does `Z`, and a new
-  search takes its place.
-- A result that arrives while a popup or another view is open waits:
-  the status line says `File search done: the commit list shows it`,
-  and it is shown when you are back in the list. Nothing moves under a
-  question.
+The matches are shown as git finds them, newest commits first: on the
+Linux kernel the first one is selected within half a second, also for a
+search that takes ten minutes to its end. The count grows meanwhile
+(`Search 1/284…`), matches found later are marked where they belong in
+the list, and the cursor is not moved again. No match is said in the
+status line, when git is done.
+
+- While git still reads: `n` / `N` walk the matches known so far and do
+  not wrap around at the last or first of them; `z` (only matches)
+  waits for the end.
+- `Esc` in the commit list stops the search and keeps what was found:
+  `Search 2/2532 (stopped)`. `Z` clears it, and a new search takes its
+  place.
+- Matches that arrive while a popup or another view is open wait:
+  they are shown when you are back in the list (the status line says
+  `File search done: the commit list shows it` when git has ended by
+  then). Nothing moves under a question.
 - A merge view entered meanwhile: the result is the one of the list
-  outside, and is there on the way back.
+  outside; it is taken in whole when git is done, and is there on the
+  way back. So is a search run again at start (`restore_search`).
 - From 200,000 commits on the popup says it before you press `Enter`:
   `File search over 1,509,132 commits takes time. Esc stops it.`
+- A merge is a match when it changed the file against its first
+  parent, the diff ghh shows for it: the merge that brought a change of
+  the file in. A merge of a branch that merely forked before the change
+  is none (git names those too with its full history; on the Linux
+  kernel 8,234 of 9,220 commits for `fs/ntfs/inode.c`).
 - Faster: turn "Full history" off (merges that changed the file are
   then left out), name a file instead of a glob, or search inside a
   merge view.

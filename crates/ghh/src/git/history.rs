@@ -723,7 +723,7 @@ pub fn matching_commit_hashes_for_file(
     if !output.status.success() {
         return Err(Error::command("git file search", &output.stderr));
     }
-    Ok(parse_hash_lines(&output.stdout))
+    Ok(parse_hash_lines(&output.stdout, full_history))
 }
 
 /// The `git log` of a file search, ready to run.
@@ -751,7 +751,18 @@ fn file_search_command(
             command.arg("-M");
         }
     }
-    command.args(["--format=%H", "--"]).args(cli_pathspecs(patterns));
+    // Under each hash the files of the search the commit changed, a merge
+    // against its first parent: the diff ghh shows. --full-history also
+    // names every merge that differs from a side parent only (a branch
+    // forked before the change); those have no file line and are left
+    // out by `FoundCommits`.
+    // Only with --full-history: asking for the diff of merges makes git
+    // give up its quick walk (linux: 11 s instead of 0.7 s), and without
+    // it git names no merge of that kind anyway.
+    if full_history {
+        command.args(["--diff-merges=first-parent", "--name-only"]);
+    }
+    command.args(["--format=@%H", "--"]).args(cli_pathspecs(patterns));
     command
 }
 
@@ -762,8 +773,21 @@ fn file_search_command(
 pub struct FileSearch {
     /// Shared with the reading thread, so that `stop` can reach it.
     child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
-    rx: std::sync::mpsc::Receiver<Result<HashSet<String>>>,
+    rx: std::sync::mpsc::Receiver<FileSearchStep>,
 }
+
+/// What the reading thread of a [`FileSearch`] sends.
+enum FileSearchStep {
+    /// Hashes git has printed since the last step, newest commit first.
+    Found(Vec<String>),
+    /// git is done; its error when it failed. Nothing follows.
+    Ended(Result<()>),
+}
+
+/// Hashes are handed on when this many have come, or after `BATCH_WAIT`:
+/// the first match of a search that takes minutes is there at once.
+const BATCH_HASHES: usize = 500;
+const BATCH_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl FileSearch {
     /// Start git; the arguments are those of
@@ -774,13 +798,29 @@ impl FileSearch {
         full_history: bool,
         diff_filter: Option<char>,
     ) -> Result<Self> {
-        use std::io::Read;
         use std::process::Stdio;
-        let mut child = file_search_command(repo_path, patterns, full_history, diff_filter, None)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        let mut command = file_search_command(repo_path, patterns, full_history, diff_filter, None);
+        command.stdin(Stdio::null());
+        Self::read(command, full_history)
+    }
+
+    /// A search that finds nothing and does not end until it is dropped:
+    /// a git that waits for input it never gets. For tests that say
+    /// themselves what git has found so far.
+    #[cfg(test)]
+    pub fn waiting(repo_path: &Path) -> Result<Self> {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(repo_path).args(["cat-file", "--batch"]);
+        command.stdin(std::process::Stdio::piped());
+        Self::read(command, false)
+    }
+
+    /// Run `command` and read the commits it finds, beside the caller.
+    /// `needs_file`: see `FoundCommits`.
+    fn read(mut command: Command, needs_file: bool) -> Result<Self> {
+        use std::io::{BufRead, Read};
+        use std::process::Stdio;
+        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let child = std::sync::Arc::new(std::sync::Mutex::new(child));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -788,31 +828,59 @@ impl FileSearch {
         std::thread::spawn(move || {
             // The hashes first, to their end: git writes its few words of
             // error only when it gives up, and then closes both.
-            let (mut hashes, mut said) = (Vec::new(), Vec::new());
-            let read = stdout.map_or(Ok(0), |mut out| out.read_to_end(&mut hashes));
+            let mut read = Ok(());
+            let mut found = FoundCommits { needs_file, waits: None };
+            let mut batch: Vec<String> = Vec::new();
+            let mut sent: Option<std::time::Instant> = None;
+            for line in stdout.into_iter().flat_map(|out| std::io::BufReader::new(out).lines()) {
+                match line.map(|line| found.line(&line)) {
+                    Ok(Some(hash)) => batch.push(hash),
+                    Ok(None) => continue,
+                    Err(err) => {
+                        read = Err(err);
+                        break;
+                    }
+                }
+                if batch.len() >= BATCH_HASHES || sent.is_none_or(|at| at.elapsed() >= BATCH_WAIT) {
+                    sent = Some(std::time::Instant::now());
+                    // Nobody listens any more: the search was dropped.
+                    if tx.send(FileSearchStep::Found(std::mem::take(&mut batch))).is_err() {
+                        return;
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                let _ = tx.send(FileSearchStep::Found(batch));
+            }
+            let mut said = Vec::new();
             if let Some(mut err) = stderr {
                 let _ = err.read_to_end(&mut said);
             }
             let status = waited.lock().map(|mut child| child.wait());
             let result = match (read, status) {
-                (Ok(_), Ok(Ok(status))) if status.success() => Ok(parse_hash_lines(&hashes)),
+                (Ok(()), Ok(Ok(status))) if status.success() => Ok(()),
                 (Err(err), _) | (_, Ok(Err(err))) => Err(err.into()),
                 _ => Err(Error::command("git file search", &said)),
             };
-            let _ = tx.send(result);
+            let _ = tx.send(FileSearchStep::Ended(result));
         });
         Ok(Self { child, rx })
     }
 
-    /// The hashes when git is done, its error when it failed; `None`
-    /// while it still runs. Asked again after an answer, it says that the
-    /// search ended.
-    pub fn try_result(&self) -> Option<Result<HashSet<String>>> {
-        match self.rx.try_recv() {
-            Ok(result) => Some(result),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Some(Err(Error::command("git file search", b"ended without a result")))
+    /// What has come since the last call: the hashes git has printed,
+    /// and, once git is done, how it ended (`None` while it still runs).
+    /// Asked again after the end, it says that the search ended.
+    pub fn take(&self) -> (Vec<String>, Option<Result<()>>) {
+        let mut found = Vec::new();
+        loop {
+            match self.rx.try_recv() {
+                Ok(FileSearchStep::Found(hashes)) => found.extend(hashes),
+                Ok(FileSearchStep::Ended(result)) => return (found, Some(result)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return (found, None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let gone = Error::command("git file search", b"ended without a result");
+                    return (found, Some(Err(gone)));
+                }
             }
         }
     }
@@ -832,12 +900,40 @@ impl Drop for FileSearch {
     }
 }
 
-/// The full 40-hex hashes among the output lines; anything else is skipped.
-fn parse_hash_lines(stdout: &[u8]) -> HashSet<String> {
+/// Reads what `file_search_command` prints: `@<hash>`, then the files
+/// the commit changed. A commit is found when a file follows its hash.
+struct FoundCommits {
+    /// A commit counts only with a file line under its hash (the search
+    /// was run with --full-history). Without: every hash counts.
+    needs_file: bool,
+    /// The hash read last, while no file has followed it.
+    waits: Option<String>,
+}
+
+impl FoundCommits {
+    /// The next line of git's output; the hash of a commit that is now
+    /// known to have changed a file of the search.
+    fn line(&mut self, line: &str) -> Option<String> {
+        match line.strip_prefix('@') {
+            Some(hash) if hash.len() == 40 && hash.chars().all(|ch| ch.is_ascii_hexdigit()) => {
+                self.waits = Some(hash.to_string());
+                match self.needs_file {
+                    true => None,
+                    false => self.waits.take(),
+                }
+            }
+            _ if line.is_empty() => None,
+            _ => self.waits.take(),
+        }
+    }
+}
+
+/// The commits found in the whole output of `file_search_command`.
+fn parse_hash_lines(stdout: &[u8], needs_file: bool) -> HashSet<String> {
+    let mut found = FoundCommits { needs_file, waits: None };
     String::from_utf8_lossy(stdout)
         .lines()
-        .filter(|line| line.len() == 40 && line.chars().all(|ch| ch.is_ascii_hexdigit()))
-        .map(ToOwned::to_owned)
+        .filter_map(|line| found.line(line))
         .collect()
 }
 
@@ -1693,10 +1789,28 @@ mod tests {
             &[("CHANGELOG.md", "v2"), ("other.txt", "y")],
             "merge side",
         );
-        repo.reference("refs/heads/main", merge, true, "test")
+        // A branch forked before all that, merged after it: the merge has
+        // another CHANGELOG.md than that branch, and the one of the main
+        // line. It did not change the file.
+        let late = make_commit(
+            &[base],
+            &[("CHANGELOG.md", "v1"), ("other.txt", "x"), ("late.txt", "l")],
+            "late",
+        );
+        let unrelated = make_commit(
+            &[merge, late],
+            &[("CHANGELOG.md", "v2"), ("other.txt", "y"), ("late.txt", "l")],
+            "merge late",
+        );
+        repo.reference("refs/heads/main", unrelated, true, "test")
             .unwrap();
         let hashes =
             super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], true, None, None).unwrap();
+        assert!(
+            !hashes.contains(&unrelated.to_string()),
+            "a merge that only differs from its side parent did not change the file"
+        );
+        assert!(!hashes.contains(&late.to_string()));
         assert!(hashes.contains(&base.to_string()));
         assert!(hashes.contains(&side.to_string()));
         assert!(
@@ -1705,10 +1819,15 @@ mod tests {
         );
         assert!(!hashes.contains(&main.to_string()), "main didn't touch it");
         // The search that runs beside the caller finds the same commits.
-        let wait = |search: super::FileSearch| loop {
-            match search.try_result() {
-                Some(result) => break result,
-                None => std::thread::sleep(std::time::Duration::from_millis(2)),
+        let wait = |search: super::FileSearch| {
+            let mut all = std::collections::HashSet::new();
+            loop {
+                let (found, ended) = search.take();
+                all.extend(found);
+                match ended {
+                    Some(result) => break result.map(|()| all),
+                    None => std::thread::sleep(std::time::Duration::from_millis(2)),
+                }
             }
         };
         let beside = wait(super::FileSearch::start(&dir, &["CHANGELOG.md"], true, None).unwrap());

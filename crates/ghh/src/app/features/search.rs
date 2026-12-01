@@ -122,6 +122,9 @@ pub struct SearchState {
     /// File patterns of the EXECUTED search (empty = no file pattern):
     /// drives the A/M/D/R letters on matched rows.
     pub active_file_patterns: Vec<String>,
+    /// The matches are what a file search had found when it was stopped
+    /// or failed: more commits may match.
+    pub partial: bool,
     /// (field, query, commit count) → ranked suggestions. Rendering runs per
     /// frame; the commit-derived fields scan the whole list, so results are
     /// cached until the query (or the list) changes.
@@ -567,6 +570,7 @@ impl Default for SearchState {
             values: Default::default(),
             field: SearchField::Quick,
             cursor: 0,
+            partial: false,
             matches: Vec::new(),
             match_pos: 0,
             filter_active: false,
@@ -624,6 +628,7 @@ impl SearchState {
     /// letters). The inputs and `filter_active` are left alone: a caller
     /// that had the filter on turns it off and rebuilds the rows.
     pub fn clear_matches(&mut self) {
+        self.partial = false;
         self.matches.clear();
         self.match_pos = 0;
         self.active_file_patterns.clear();
@@ -1417,9 +1422,15 @@ pub struct FileSearchJob {
     search: git::FileSearch,
     /// When git was started: the status line counts from here.
     pub started: std::time::Instant,
-    /// What git answered, and after how long. Kept here while the result
-    /// cannot be shown yet (another view or a popup is open).
-    answer: Option<(git::Result<HashSet<String>>, std::time::Duration)>,
+    /// Every hash git has printed so far.
+    hashes: HashSet<String>,
+    /// Those of them the list has not been told about yet: kept while
+    /// nothing can be shown (another view or a popup is open).
+    fresh: Vec<String>,
+    /// git is done: how it ended, and after how long.
+    ended: Option<(git::Result<()>, std::time::Duration)>,
+    /// The list shows this search: its first hashes were taken in.
+    shown: bool,
     query: SearchQuery,
     /// The inputs the search was started with. The result is theirs: it
     /// is dropped when the list has other inputs by then.
@@ -1434,9 +1445,29 @@ pub struct FileSearchJob {
 }
 
 impl FileSearchJob {
-    /// git has answered; the result waits for the commit list.
+    /// git has ended; what it found last waits for the commit list.
     pub fn is_done(&self) -> bool {
-        self.answer.is_some()
+        self.ended.is_some()
+    }
+
+    /// For tests: git is taken out of the search, which then never ends
+    /// by itself; what git "finds" is said with `found`.
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, repo_path: &std::path::Path) {
+        self.search = git::FileSearch::waiting(repo_path).unwrap();
+        self.hashes.clear();
+        self.fresh.clear();
+        self.ended = None;
+    }
+
+    /// For tests: git has printed these hashes.
+    #[cfg(test)]
+    pub(crate) fn found(&mut self, hashes: &[String]) {
+        for hash in hashes {
+            if self.hashes.insert(hash.clone()) {
+                self.fresh.push(hash.clone());
+            }
+        }
     }
 }
 
@@ -1941,7 +1972,10 @@ impl App {
         self.file_search_job = Some(FileSearchJob {
             search,
             started: std::time::Instant::now(),
-            answer: None,
+            hashes: HashSet::new(),
+            fresh: Vec::new(),
+            ended: None,
+            shown: false,
             query,
             values: self.search.values.clone(),
             file_action: self.search.file_action,
@@ -1971,39 +2005,135 @@ impl App {
     /// `Esc` in the commit list, `Z`: stop the file search git is working
     /// on. False when there is none.
     pub(crate) fn stop_file_search(&mut self) -> bool {
-        let stopped = self.file_search_job.take().is_some();
-        if stopped {
-            self.status_message = Some("File search stopped.".into());
-        }
-        stopped
+        let Some(job) = self.file_search_job.take() else {
+            return false;
+        };
+        // What was found until now stays in the list, said to be a part.
+        let found = self.search.matches.len();
+        self.search.partial = job.shown && found > 0;
+        self.status_message = Some(match self.search.partial {
+            true => format!(
+                "File search stopped: {} matches so far.",
+                crate::app::state::grouped(found)
+            ),
+            false => "File search stopped.".into(),
+        });
+        true
     }
 
-    /// Once per main loop turn: take the result of the file search in,
-    /// when git has answered. It is shown only in the commit list with
-    /// nothing over it: a result that moves the selection or filters the
-    /// rows must not arrive under a confirm or in the middle of a squash.
-    /// While the history loads there is no list to match against.
+    /// Once per main loop turn: take in what the file search has found.
+    /// git prints the hashes while it walks, newest commit first: the
+    /// list goes to the first match as soon as there is one, the matches
+    /// that follow are added where they belong and the cursor is left
+    /// alone. Shown only in the commit list with nothing over it: a
+    /// result that moves the selection must not arrive under a confirm
+    /// or in the middle of a squash. While the history loads there is no
+    /// list to match against.
     pub(crate) fn maybe_finish_file_search(&mut self) {
         let Some(mut job) = self.file_search_job.take() else {
             return;
         };
-        if job.answer.is_none() {
-            job.answer = (job.search.try_result()).map(|result| (result, job.started.elapsed()));
+        if job.ended.is_none() {
+            let (found, ended) = job.search.take();
+            for hash in found {
+                if job.hashes.insert(hash.clone()) {
+                    job.fresh.push(hash);
+                }
+            }
+            job.ended = ended.map(|result| (result, job.started.elapsed()));
         }
-        if job.answer.is_none() || self.history_loading || !matches!(self.mode(), Mode::Normal) {
+        let done = job.is_done();
+        if self.history_loading
+            || !matches!(self.mode(), Mode::Normal)
+            || (!done && job.fresh.is_empty())
+        {
             self.file_search_job = Some(job);
             return;
         }
-        let Some((result, took)) = job.answer.take() else {
+        // The list outside a merge view, and a search the session restore
+        // started (it has a filter and a position to put back), get the
+        // whole result at once.
+        if !self.drill_stack.is_empty() || job.restore.is_some() {
+            match done {
+                true => self.finish_whole_file_search(job),
+                false => self.file_search_job = Some(job),
+            }
+            return;
+        }
+        if self.search.values != job.values
+            || self.search.file_action != job.file_action
+            || self.search.file_full_history != job.file_full_history
+        {
+            return; // other inputs by now: git is stopped with the job
+        }
+        if !std::mem::replace(&mut job.shown, true) {
+            self.search.clear_matches();
+            self.search.scope = None;
+            self.search.executed_terms = Some(job.query.executed_terms());
+            self.search.active_file_patterns = job.query.file_patterns.clone();
+            // The A/M/D/R letters were computed for the previous file patterns.
+            self.file_status_cache.clear();
+        }
+        // The other fields of the search, for the commits git names.
+        let fresh = std::mem::take(&mut job.fresh);
+        let added: Vec<usize> = (fresh.iter())
+            .filter_map(|hash| self.commit_position(hash))
+            .filter(|&idx| {
+                job.query.matches(
+                    &self.commits[idx],
+                    Some(&job.hashes),
+                    job.branch_hashes.as_ref(),
+                    job.tag_hashes.as_ref(),
+                )
+            })
+            .collect();
+        if !added.is_empty() {
+            let first = self.search.matches.is_empty();
+            // The match `n`/`N` stand on keeps its number's commit.
+            let on = self.search.matches.get(self.search.match_pos).copied();
+            self.search.matches.extend(added);
+            self.search.matches.sort_unstable();
+            self.search.matches.dedup();
+            if first {
+                self.search.match_pos = 0;
+                self.select_commit_idx(self.search.matches[0]);
+                self.commit_diff_scroll = 0;
+                self.commit_diff_info_scroll = 0;
+                self.schedule_selected_stats_load();
+            } else if let Some(on) = on {
+                self.search.match_pos = self.search.matches.binary_search(&on).unwrap_or(0);
+            }
+        }
+        let Some((result, took)) = job.ended.take() else {
+            self.file_search_job = Some(job);
             return;
         };
-        let file_hashes = match result {
-            Ok(hashes) => hashes,
-            Err(err) => {
-                self.status_message = Some(format!("File search error: {err}"));
-                return;
+        let found = self.search.matches.len();
+        let timing = self.search_timing(took, Some(took));
+        self.status_message = Some(match (result, found) {
+            (Err(err), 0) => format!("File search error: {err}"),
+            (Err(err), _) => {
+                self.search.partial = true;
+                format!("File search error: {err} {found} matches were found before it.")
             }
+            // No popup to say it in: it was left when git started.
+            (Ok(()), 0) => format!("No matches in {timing}. /: change the search."),
+            (Ok(()), _) => format!("Search: {found} matches in {timing}"),
+        });
+    }
+
+    /// The whole result of a file search, taken in when git is done: for
+    /// the list outside a merge view and for a search of the session
+    /// restore.
+    fn finish_whole_file_search(&mut self, mut job: FileSearchJob) {
+        let Some((result, took)) = job.ended.take() else {
+            return;
         };
+        if let Err(err) = result {
+            self.status_message = Some(format!("File search error: {err}"));
+            return;
+        }
+        let file_hashes = std::mem::take(&mut job.hashes);
         let started = std::time::Instant::now();
         let query = &job.query;
         let matches = parallel_filter_indices(&self.commits, |commit: &git::CommitInfo| {
@@ -2244,6 +2374,13 @@ impl App {
 
     /// Toggle showing only search matches in the commit list (key: z).
     pub(crate) fn toggle_search_filter(&mut self) {
+        // A list that grows and reorders under the cursor is worse than
+        // a wait: the filter is for a search that is done.
+        if self.file_search_runs() {
+            self.status_message =
+                Some("z: when the file search is done. Esc stops it and keeps what it found.".into());
+            return;
+        }
         if !self.search.filter_active && self.search.matches.is_empty() {
             self.status_message = Some("No search matches to filter. /: search first.".into());
             return;
@@ -2279,7 +2416,23 @@ impl App {
 
     /// n / N: select the next (previous) match of this view. A match hidden
     /// by a collapse keeps the selection where it is.
+    /// git still reads for a file search of this list.
+    pub(crate) fn file_search_runs(&self) -> bool {
+        self.file_search_job.as_ref().is_some_and(|job| !job.is_done())
+    }
+
     pub(crate) fn move_search_match(&mut self, forward: bool) {
+        // No wrap around while more matches may come: the last one known
+        // is not the last one, and the first may get one in front of it.
+        let last = self.search.matches.len().saturating_sub(1);
+        let at_end = if forward { self.search.match_pos == last } else { self.search.match_pos == 0 };
+        if self.file_search_runs() && !self.search.matches.is_empty() && at_end {
+            self.status_message = Some(match forward {
+                true => "Last match so far: git still reads. Esc stops it.".into(),
+                false => "First match so far: git still reads. Esc stops it.".into(),
+            });
+            return;
+        }
         let Some(commit_idx) = self.search.next_match(forward) else {
             self.status_message = Some("Search: no matches.".into());
             return;

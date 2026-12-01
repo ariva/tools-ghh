@@ -363,9 +363,15 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
     if commit_list && !app.search.matches.is_empty() {
         spans.push(Span::styled(
             format!(
-                "Search {}/{}",
+                "Search {}/{}{}",
                 app.search.match_pos + 1,
-                app.search.matches.len()
+                app.search.matches.len(),
+                // More may come, or might have.
+                match (app.file_search_runs(), app.search.partial) {
+                    (true, _) => "\u{2026}",
+                    (false, true) => " (stopped)",
+                    (false, false) => "",
+                }
             ),
             Style::default()
                 .fg(Color::Cyan)

@@ -1026,6 +1026,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// git prints the hashes of a file search while it walks: the list
+    /// goes to the first match as soon as one is there, later matches
+    /// are added where they belong and leave the cursor and the `n`/`N`
+    /// place alone. Until git is done `z` waits and `n`/`N` do not wrap.
+    /// `Esc` keeps what was found, said to be a part.
+    #[test]
+    fn a_file_search_shows_its_matches_as_git_finds_them() {
+        let dir = repo("file-search-as-found");
+        for n in 1..=3 {
+            std::fs::write(dir.join("found.txt"), format!("{n}\n")).unwrap();
+            run(&dir, &["add", "found.txt"]);
+            run(&dir, &["commit", "-q", "-m", &format!("found {n}")]);
+        }
+        let mut app = started(&dir);
+        app.open_search();
+        app.search.values[SearchField::File.index()] = "found.txt".into();
+        app.execute_search();
+        let all = app.search.matches.clone();
+        assert!(all.len() >= 3, "{all:?}");
+        let hash = |app: &App, idx: usize| app.commits[idx].hash.clone();
+        let (older, newer) = all.split_at(1);
+        let older: Vec<String> = older.iter().map(|&idx| hash(&app, idx)).collect();
+        let newer: Vec<String> = newer.iter().map(|&idx| hash(&app, idx)).collect();
+
+        app.clear_search_results();
+        app.file_search_background_from = 0;
+        app.open_search();
+        app.execute_search();
+        app.file_search_job.as_mut().unwrap().hold(&dir);
+        app.maybe_finish_file_search();
+        assert!(app.search.matches.is_empty() && app.file_search_runs());
+
+        // The matches lower in the list come first here.
+        app.file_search_job.as_mut().unwrap().found(&newer);
+        app.maybe_finish_file_search();
+        assert_eq!(app.search.matches, all[1..]);
+        assert_eq!(app.selected_commit_index(), Some(all[1]), "the first match known");
+        assert_eq!(app.search.active_file_patterns, ["found.txt"]);
+        press(&mut app, 'z');
+        assert!(!app.search.filter_active);
+        assert!(app.status_message.as_deref().unwrap().starts_with("z: when the file search is done"));
+        press(&mut app, 'N');
+        assert_eq!(app.selected_commit_index(), Some(all[1]), "no wrap to a last match not known");
+        press(&mut app, 'n');
+        assert_eq!((app.search.match_pos, app.selected_commit_index()), (1, Some(all[2])));
+
+        // One more, above them: the cursor and its match stay.
+        app.file_search_job.as_mut().unwrap().found(&older);
+        app.maybe_finish_file_search();
+        assert_eq!(app.search.matches, all);
+        assert_eq!((app.search.match_pos, app.selected_commit_index()), (2, Some(all[2])));
+        assert!(app.file_search_runs());
+
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.file_search_job.is_none() && app.search.partial);
+        assert_eq!(app.search.matches, all, "what was found stays");
+        assert!(app.status_message.as_deref().unwrap().starts_with("File search stopped: "));
+        app.clear_search_results();
+        assert!(!app.search.partial);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     fn press(app: &mut App, c: char) {
         app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }

@@ -279,8 +279,11 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
         }
         Some(OptionRow::Group { name, count, .. }) => {
             let text = match *name {
-                "Behaviour" => "What ghh does: pull, quit, the session, the undo list, the check for changes made outside.",
-                "Force-push" => "When ghh asks whether to force a push that git refused. Each of these only decides whether the question is asked: nothing is forced without it.",
+                "Session" => "What ghh puts back when it starts, what it does when another ghh saved the session of this repository, and whether it asks before it quits.",
+                "Remote" => "Pull, the tags of the remote, the main branch, and when ghh asks whether to force a push that git refused. The force-push settings only decide whether the question is asked: nothing is forced without it.",
+                "Commit and input" => "What Enter does in staging, and what ghh remembers and offers again in the fields you type into.",
+                "Undo" => "How many changes the undo list keeps, and where.",
+                "Loading" => "What ghh reads ahead, and how often it looks for changes made outside.",
                 "Looks" => "What the commit list and the first line show.",
                 "Layout" => "Sizes of the panes of every view and whether the panes beside a list are shown. Set by dragging a border and by v in each view; here they can be read, set by number, and put back: d on this line resets them all.",
                 "Diagnostics" => "The debug screen (D) and the log file.",
@@ -348,13 +351,15 @@ mod tests {
         for part in [
             "7 Options",
             "0 Undo",
-            "Behaviour",
+            "Session",
+            "Start where you left",
+            "Remote",
             "Pull: both sides have new commits",
             "About this setting",
-            "pull_mode",
-            "ask | rebase | merge",
+            "restore_session",
+            "yes | no",
             "the built-in default",
-            "at once",
+            "at the next start of ghh",
         ] {
             assert!(screen.contains(part), "{part:?} missing in\n{screen}");
         }

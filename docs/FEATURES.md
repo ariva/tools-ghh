@@ -154,7 +154,7 @@ The stashes view lists every stash with what it holds. `a` applies one and keeps
 
 Keys: `2` `3` `4` (or `B`, `T`), `o`
 
-Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line.
+Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.
 
 <p><img src="assets/features/branches-local.png" alt="Local branches with upstream state and the Merged column" width="860"></p>
 

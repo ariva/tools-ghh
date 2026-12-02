@@ -51,7 +51,7 @@ pub use refs::{
 pub use remote::{
     fetch_remote, force_push, push_commit,
     default_remote, delete_on_remote, fetch_prune, last_fetch, push_branch, push_object, push_tag,
-    remote_object, split_remote_branch,
+    RemoteTagHashes, remote_object, remote_tags, split_remote_branch,
 };
 pub use reorder::{
     RebaseOutcome, movable_chain, move_commit, rebase_abort, rebase_continue, rebase_in_progress,

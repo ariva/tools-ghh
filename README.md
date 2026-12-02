@@ -376,13 +376,13 @@ looks at the remote and asks.
   remote is still where the force-push left it — also a DANGER question.
 - Only this kind of refusal is offered a force. A refusal by the server
   (a protected branch), no network, no permission: the error, as before.
-- Three settings, group Force-push in the Options view (`O`):
+- Three settings, group Remote in the Options view (`O`):
 
 | Setting | Default | |
 |---|---|---|
 | Offer a force-push when a push is refused (`force_push.offer`) | yes | no: the refusal is an error, nothing is asked |
-| Allow it on the main branch (`force_push.main`) | no | the main branch is not force-pushed from ghh unless this says yes; the refusal names the setting |
-| Allow it for tags (`force_push.tags`) | no | a tag that is on the remote at another commit is not moved unless this says yes |
+| Force-push: allow on the main branch (`force_push.main`) | no | the main branch is not force-pushed from ghh unless this says yes; the refusal names the setting |
+| Force-push: allow for tags (`force_push.tags`) | no | a tag that is on the remote at another commit is not moved unless this says yes |
 
 ## Uncommitted changes (row 0)
 
@@ -503,6 +503,9 @@ three lists — local branches, remote branches, tags (`2` `3` `4`, see
   (`↑1 ↓0`: one to push), and whether it is merged into the main branch
   (`yes`, or `no +2`: two commits only there). `*` is the checked-out
   branch, `-` the one before it.
+- Tags: `In main` says whether the tagged commit is in the main branch,
+  `Remote` whether the remote has the tag (`yes`, `no`, `differs`). The
+  remote is asked once, in the background, when the tags are shown.
 - `/` filters while you type (every word, in name, author or last commit
   subject); `o` sorts by update, name, or recently checked out.
 - The right pane shows the last commits of the selected ref, also of a
@@ -686,20 +689,24 @@ added from another terminal can't make them hit the wrong one.
 
 ## Options (`O`)
 
-`O` or `7` lists every setting of ghh, in groups, each with its value:
+`O` or `7` lists every setting of ghh, in groups (Session, Remote,
+Commit and input, Undo, Loading, Looks, Layout, Diagnostics), each with
+its value:
 
 ```text
-┌ Options: 18 settings listed ───────────────────┐┌ About this setting ───────────────┐
-│▾ Behaviour                                     ││Pull: both sides have new commits  │
-│> Pull: both sides have new commits      ask    ││pull_mode                          │
+┌ Options: 32 settings listed ───────────────────┐┌ About this setting ───────────────┐
+│▾ Session                                       ││Pull: both sides have new commits  │
+│  Start where you left                   yes    ││pull_mode                          │
 │  Ask before quitting                    no     ││                                   │
-│  Start where you left                   yes    ││Pull (F) when your branch and …    │
-│▾ Looks                                         ││                                   │
-│  Commit list view                       graph  ││Value    ask                       │
-│  Show Options view in menu              yes    ││Takes    ask | rebase | merge      │
-│▸ Layout  22 more: Enter opens                  ││Default  ask                       │
-│▾ Diagnostics                                   ││From     the built-in default      │
-│  …                                             ││Applies  at once                   │
+│▾ Remote                                        ││Pull (F) when your branch and …    │
+│> Pull: both sides have new commits      ask    ││                                   │
+│  Tags: ask the remote which it has      yes    ││Value    ask                       │
+│▾ Commit and input                              ││Takes    ask | rebase | merge      │
+│▾ Undo                                          ││Default  ask                       │
+│▾ Loading                                       ││From     the built-in default      │
+│▾ Looks                                         ││Applies  at once                   │
+│▸ Layout  22 more: Enter opens                  ││                                   │
+│▾ Diagnostics                                   ││                                   │
 └────────────────────────────────────────────────┘│                                   │
 ┌ Actions ───────────────────────────────────────┐│                                   │
 │                                                ││                                   │

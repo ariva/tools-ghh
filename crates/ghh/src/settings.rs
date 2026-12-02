@@ -340,6 +340,11 @@ pub struct RepoSettings {
     /// Default false: its inputs come back, the search is not run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_search: Option<bool>,
+    /// Ask the remote which tags it has when the Tags list is shown
+    /// (`git ls-remote --tags`, in the background). Default true; false:
+    /// only `r` in the Tags list asks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags_remote_check: Option<bool>,
     /// Ask before quitting. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_quit: Option<bool>,
@@ -425,6 +430,7 @@ impl RepoSettings {
         take!(pull_mode);
         take!(restore_session);
         take!(restore_search);
+        take!(tags_remote_check);
         take!(confirm_quit);
         take!(session_conflict);
         take!(undo_keep);
@@ -728,6 +734,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.restore_search, &defaults.restore_search, false) {
         entry.restore_search = None;
+    }
+    if same(&entry.tags_remote_check, &defaults.tags_remote_check, true) {
+        entry.tags_remote_check = None;
     }
     if same(&entry.confirm_quit, &defaults.confirm_quit, false) {
         entry.confirm_quit = None;
@@ -1187,6 +1196,14 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // false: what was typed is back in the search popup (/), not
       // run. true | false. Default: false.
       restore_search: false,
+
+      // Tags list (T, 4): ask the remote which tags it has, for the
+      // Remote column (one "git ls-remote --tags" in the background
+      // each time the list is opened). false: nothing is asked and the
+      // column is hidden until r asks by hand — for work without a
+      // network, or an ssh key that wants a touch for every
+      // connection. true | false. Default: true.
+      tags_remote_check: true,
 
       // Ask "Quit ghh?" before quitting with q. true | false.
       // Default: false. Ctrl+C always quits at once.

@@ -65,7 +65,8 @@ On main. Previous: release/0.4.
 | Upstream (local) | `=` in step with the branch it tracks, `↑2 ↓1` two to push and one to pull, `gone` the remote branch was deleted, `-` tracks nothing |
 | Local (remote) | the local branch that tracks this remote branch, `-` when there is none |
 | Kind (tags) | `annot` annotated (own message and tagger), `light` lightweight |
-| Merged | is everything on this branch or tag already in the main branch? `main`: this is the main branch. `yes`: every commit of it is in the main branch — deleting it loses nothing. `no +7`: not merged, 7 of its commits are not in the main branch (the commits pane marks them `+`). `no`: not merged, and this git cannot count (older than 2.41). `…`: still being counted. The count is always shown whole (`no +1234`); from 100 000 on in thousands (`no +123k`) |
+| Remote (tags) | is the tag on the remote? `yes`: the remote has it, on the same commit. `no`: only here (`w` pushes it). `differs`: the remote has a tag of that name on another commit. `…`: the remote was asked and has not answered. `?`: it did not answer (Details says what git said; `r` asks again). `-`: the repository has no remote |
+| Merged (branches), In main (tags) | is everything on this branch already in the main branch — for a tag: is the tagged commit in the main branch? `main`: this is the main branch. `yes`: every commit of it is in the main branch — deleting it loses nothing. `no +7`: not merged, 7 of its commits are not in the main branch (the commits pane marks them `+`). `no`: not merged, and this git cannot count (older than 2.41). `…`: still being counted. The count is always shown whole (`no +1234`); from 100 000 on in thousands (`no +123k`) |
 | Last commit | subject of the last commit, when the pane is wide enough |
 
 - A narrow pane drops columns from the right: the last commit first, then
@@ -77,6 +78,15 @@ On main. Previous: release/0.4.
   (`origin/HEAD`), else `main`, else `master`. The setting `main_branch`
   names another one, see [SETTINGS.md](SETTINGS.md).
 - With git older than 2.41 Merged says `yes` or `no` without the count.
+- Remote is the only column that needs the network: one
+  `git ls-remote --tags` to the remote a push goes to (the only remote,
+  else `origin`), in the background, the first time the tags are shown.
+  The answer is kept while the screen is open; `r`, a fetch (`f`), a push
+  and a delete on the remote ask again. Nothing can prompt behind the
+  screen: a remote that wants a password it cannot get is a `?`.
+  With the setting `tags_remote_check: false` nothing is asked and the
+  column is not shown, until `r` in the tags list asks by hand (see
+  [SETTINGS.md](SETTINGS.md)).
 
 ### Filter
 
@@ -149,6 +159,19 @@ The cursor stays on its ref when the order changes.
   in the list (`yes` green, `main` cyan); for a ref that is not merged
   the whole line is yellow. A tag with `no +N` usually sits on a
   release or hotfix branch that was never merged back.
+- A tag is not merged, it points at one commit, so its line is about
+  that commit, and a second line says what the Remote cell means:
+
+  ```text
+  In main: yes — the tagged commit is part of main.
+  On remote: no — origin does not have v0.4.1; w pushes it.
+  ```
+
+  `In main: no — the tagged commit is not in main: +27 commits up to it
+  are missing there (marked + in the commits pane).` · `On remote: yes —
+  origin has v0.4.1 on the same commit.` · `On remote: differs — origin
+  has a tag v0.4.1 on another commit, a1b2c3d.` · `On remote: ? — origin
+  did not answer (r asks again): …`
 
 ### Keys
 

@@ -4,17 +4,16 @@
 //! started so that nothing can prompt behind the screen.
 
 use super::{Error, Result};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
-/// A `git` command for the network: no terminal prompt from git, no
-/// input, and no controlling terminal — ssh or a credential helper that
-/// wants to ask on the terminal fails instead of typing into the TUI.
-/// Returns what git said on stderr (its progress and summary). A push
-/// the remote rejected is `Error::PushRejected`, so that the caller can
-/// offer to force it; every other failure is `Error::Cli`.
-fn net_git(repo_path: &Path, args: &[&str]) -> Result<String> {
+/// A `git` command for the network, not yet started: no terminal prompt
+/// from git, no input, and no controlling terminal — ssh or a credential
+/// helper that wants to ask on the terminal fails instead of typing into
+/// the TUI.
+fn net_command(repo_path: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -34,7 +33,15 @@ fn net_git(repo_path: &Path, args: &[&str]) -> Result<String> {
             });
         }
     }
-    let output = command.output()?;
+    command
+}
+
+/// Run a network `git` command (see `net_command`).
+/// Returns what git said on stderr (its progress and summary). A push
+/// the remote rejected is `Error::PushRejected`, so that the caller can
+/// offer to force it; every other failure is `Error::Cli`.
+fn net_git(repo_path: &Path, args: &[&str]) -> Result<String> {
+    let output = net_command(repo_path, args).output()?;
     // git reports what it did on stderr, also when it worked.
     let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
@@ -222,6 +229,38 @@ pub fn remote_object(repo_path: &Path, remote: &str, full_ref: &str) -> Result<O
         .map(String::from))
 }
 
+/// The tags of a remote: tag name → the hashes it stands for there, the
+/// object the tag names and, for an annotated tag, the commit it leads
+/// to. A local tag is the same as the one on the remote when its commit
+/// is one of them.
+pub type RemoteTagHashes = HashMap<String, Vec<String>>;
+
+/// Every tag `remote` has (asks the remote, one `git ls-remote --tags`).
+/// `Err`: the remote could not be asked, which says nothing about a tag.
+pub fn remote_tags(repo_path: &Path, remote: &str) -> Result<RemoteTagHashes> {
+    let output = net_command(repo_path, &["ls-remote", "--tags", remote]).output()?;
+    if !output.status.success() {
+        return Err(Error::Cli(last_lines(
+            &String::from_utf8_lossy(&output.stderr),
+            3,
+        )));
+    }
+    let mut tags = RemoteTagHashes::new();
+    // `<hash>\trefs/tags/v1`, and for an annotated tag a second line
+    // `<hash of its commit>\trefs/tags/v1^{}`.
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some((hash, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(name) = name.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let name = name.strip_suffix("^{}").unwrap_or(name);
+        tags.entry(name.to_string()).or_default().push(hash.to_string());
+    }
+    Ok(tags)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +342,14 @@ mod tests {
         assert_eq!(
             remote_object(&dir, "origin", "refs/tags/none").unwrap(),
             None
+        );
+        // All tags of the remote in one question: v2 (annotated) with
+        // its tag object and its commit, v1 was never pushed.
+        let there = remote_tags(&dir, "origin").unwrap();
+        assert_eq!(there.keys().collect::<Vec<_>>(), ["v2"]);
+        assert_eq!(
+            there["v2"],
+            [tag_object(&dir, "v2").unwrap(), ref_hash(&dir, "refs/tags/v2").unwrap()]
         );
 
         // Delete on the remote, then put it back from here.
@@ -440,6 +487,7 @@ mod tests {
         assert!(matches!(said(push_object(&dir, "origin", &tip, "refs/heads/x")), Error::Cli(_)));
         assert!(matches!(said(force_push(&dir, "origin", &tip, "refs/heads/topic", &tip)), Error::Cli(_)));
         assert!(remote_object(&dir, "origin", "refs/heads/topic").is_err(), "not \"it is not there\"");
+        assert!(remote_tags(&dir, "origin").is_err(), "not \"it has no tags\"");
         assert!(ref_hash(&dir, "refs/remotes/origin/topic").is_some(), "what was known stays");
         cleanup(&dir);
     }

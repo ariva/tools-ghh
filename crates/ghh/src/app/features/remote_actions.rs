@@ -166,7 +166,14 @@ impl App {
         let Some(job) = self.net_job.take() else {
             return;
         };
-        match job.rx.try_recv() {
+        let result = job.rx.try_recv();
+        // Whatever went to or came from the remote: its tags may differ now.
+        if !matches!(result, Err(TryRecvError::Empty))
+            && let Some(refs) = self.refs.as_mut()
+        {
+            refs.ask_remote_tags_again();
+        }
+        match result {
             // Still running: looked at again on the next turn.
             Err(TryRecvError::Empty) => self.net_job = Some(job),
             Err(TryRecvError::Disconnected) => {
@@ -557,9 +564,9 @@ impl App {
         let off = if !force.offer {
             Some("Offering a force-push is off (Options).")
         } else if is_tag && !force.tags {
-            Some("Force-pushing tags is off (Options: Allow it for tags).")
+            Some("Force-pushing tags is off (Options: Force-push: allow for tags).")
         } else if is_main && !force.main {
-            Some("Force-pushing the main branch is off (Options: Allow it on the main branch).")
+            Some("Force-pushing the main branch is off (Options: Force-push: allow on the main branch).")
         } else {
             None
         };
@@ -882,7 +889,7 @@ mod tests {
         app.execute_push(main.clone());
         finish(&mut app);
         assert!(matches!(app.mode(), Mode::Refs));
-        assert!(status(&app).contains("Allow it on the main branch"), "{}", status(&app));
+        assert!(status(&app).contains("Force-push: allow on the main branch"), "{}", status(&app));
         assert_eq!(on_origin("refs/heads/main").as_deref(), Some(theirs.as_str()));
 
         let allow = |main: bool, tags: bool| crate::settings::ForcePush { offer: true, main, tags };
@@ -903,7 +910,7 @@ mod tests {
         let there = on_origin("refs/tags/v1").unwrap();
         app.execute_push(tag.clone());
         finish(&mut app);
-        assert!(status(&app).contains("Allow it for tags"), "{}", status(&app));
+        assert!(status(&app).contains("Force-push: allow for tags"), "{}", status(&app));
         assert_eq!(on_origin("refs/tags/v1").as_deref(), Some(there.as_str()));
 
         app.settings.resolved.force_push = Some(allow(false, true));
@@ -1202,6 +1209,75 @@ mod tests {
         run(dir, &["commit", "-q", "--amend", "-m", "topic one, reworded"]);
         let theirs = git::ref_hash(dir, "refs/remotes/origin/topic").unwrap();
         (theirs, git::ref_hash(dir, "refs/heads/topic").unwrap())
+    }
+
+    /// The remote is asked about its tags when the Tags list is shown,
+    /// not before; a reload keeps the answer, `r` and a push ask again.
+    #[test]
+    fn tags_are_checked_against_the_remote_beside_the_ui() {
+        use crate::app::features::refs::{OnRemote, RemoteTags};
+        let (mut app, dir) = app("net-remote-tags");
+        // Poll until the remote has answered.
+        let answered = |app: &mut App| {
+            for _ in 0..500 {
+                app.maybe_poll_refs();
+                if !matches!(
+                    app.refs.as_ref().unwrap().remote_tags,
+                    RemoteTags::NotAsked | RemoteTags::Asking { .. }
+                ) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the remote did not answer");
+        };
+        let on_remote = |app: &App, name: &str| {
+            let refs = app.refs.as_ref().unwrap();
+            let entry = refs.entries.iter().find(|entry| entry.name == name).unwrap();
+            refs.on_remote(entry)
+        };
+        app.maybe_poll_refs();
+        assert_eq!(app.refs.as_ref().unwrap().remote_tags, RemoteTags::NotAsked, "branches: no question");
+        select(&mut app, RefGroup::Tag, "v2");
+        answered(&mut app);
+        assert_eq!(on_remote(&app, "v1"), OnRemote::No);
+        assert_eq!(on_remote(&app, "v2"), OnRemote::No);
+
+        // Pushed from outside: a reload does not ask, `r` does.
+        run(&dir, &["push", "-q", "origin", "refs/tags/v2"]);
+        app.reload_refs();
+        answered(&mut app);
+        assert_eq!(on_remote(&app, "v2"), OnRemote::No, "the answer is kept over a reload");
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(on_remote(&app, "v2"), OnRemote::Asking);
+        answered(&mut app);
+        assert_eq!(on_remote(&app, "v2"), OnRemote::Yes, "annotated: by its commit");
+        assert_eq!(on_remote(&app, "v1"), OnRemote::No);
+
+        // The tag moved here: the remote has another commit under the name.
+        run(&dir, &["tag", "-f", "v2", "v1"]);
+        app.reload_refs();
+        assert!(matches!(on_remote(&app, "v2"), OnRemote::Differs(_)));
+
+        // A remote that cannot be reached says nothing about any tag.
+        run(&dir, &["remote", "set-url", "origin", "/nonexistent/ghh-test.git"]);
+        press(&mut app, KeyCode::Char('r'));
+        answered(&mut app);
+        assert_eq!(on_remote(&app, "v1"), OnRemote::Unknown);
+        run(&dir, &["remote", "remove", "origin"]);
+        press(&mut app, KeyCode::Char('r'));
+        answered(&mut app);
+        assert_eq!(on_remote(&app, "v1"), OnRemote::NoRemote);
+
+        // `tags_remote_check: false`: nothing is asked by itself, not
+        // after a network command either; `r` on the tags asks.
+        app.settings.resolved.tags_remote_check = Some(false);
+        app.refs.as_mut().unwrap().ask_remote_tags_again();
+        app.maybe_poll_refs();
+        assert_eq!(app.refs.as_ref().unwrap().remote_tags, RemoteTags::NotAsked);
+        press(&mut app, KeyCode::Char('r'));
+        assert_ne!(app.refs.as_ref().unwrap().remote_tags, RemoteTags::NotAsked, "asked by hand");
+        cleanup(&dir);
     }
 
     /// `w` where there is nothing to push or nowhere to push to: said on

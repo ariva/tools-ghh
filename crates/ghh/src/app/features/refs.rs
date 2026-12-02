@@ -121,10 +121,63 @@ pub struct RefsState {
     pub side: RefsSide,
     /// When the remotes were last fetched here, if ever.
     pub last_fetch: Option<std::time::SystemTime>,
+    /// What the remote says about its tags; asked beside the UI.
+    pub remote_tags: RemoteTags,
     /// "merged" being counted; `None` when all of it is in.
     merge_rx: Option<Receiver<HashMap<String, MergeInfo>>>,
+    /// The answer of the remote about its tags, while it is awaited.
+    remote_tags_rx: Option<Receiver<git::Result<git::RemoteTagHashes>>>,
     /// The preview being read, with the ref it is for.
     preview_rx: Option<(String, Receiver<Vec<RefLogLine>>)>,
+}
+
+/// What is known about the tags of the remote (`git ls-remote --tags`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteTags {
+    /// Not asked: the "Remote" column is not shown. Asked when the Tags
+    /// list is on screen, unless the setting `tags_remote_check` is off;
+    /// then only `r` asks.
+    NotAsked,
+    /// The repository has no remote to ask.
+    NoRemote,
+    /// `remote` was asked and has not answered yet.
+    Asking { remote: String },
+    /// What `remote` answered.
+    Known {
+        remote: String,
+        tags: git::RemoteTagHashes,
+    },
+    /// `remote` could not be asked; `error` is what git said.
+    Failed { remote: String, error: String },
+}
+
+impl RemoteTags {
+    /// The remote in question, when there is one.
+    pub fn remote(&self) -> Option<&str> {
+        match self {
+            Self::Asking { remote } | Self::Known { remote, .. } | Self::Failed { remote, .. } => {
+                Some(remote)
+            }
+            Self::NotAsked | Self::NoRemote => None,
+        }
+    }
+}
+
+/// One tag against the remote: the cell of the "Remote" column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnRemote {
+    /// The remote has the tag, on the same commit.
+    Yes,
+    /// The remote has no tag of that name.
+    No,
+    /// The remote has a tag of that name on another commit: this hash.
+    Differs(String),
+    /// Not known yet.
+    Asking,
+    /// The remote did not answer.
+    Unknown,
+    /// There is no remote.
+    NoRemote,
 }
 
 impl RefsState {
@@ -152,7 +205,9 @@ impl RefsState {
             preview_scroll: 0,
             side: RefsSide::default(),
             last_fetch: git::last_fetch(repo_path),
+            remote_tags: RemoteTags::NotAsked,
             merge_rx: None,
+            remote_tags_rx: None,
             preview_rx: None,
         };
         state.spawn_merge_info(repo_path);
@@ -181,7 +236,9 @@ impl RefsState {
             preview_scroll: 0,
             side: RefsSide::default(),
             last_fetch: None,
+            remote_tags: RemoteTags::NotAsked,
             merge_rx: None,
+            remote_tags_rx: None,
             preview_rx: None,
         }
     }
@@ -207,6 +264,48 @@ impl RefsState {
             }
         });
         self.merge_rx = Some(rx);
+    }
+
+    /// Ask the remote which tags it has: one `git ls-remote --tags` on a
+    /// thread of its own, since a remote takes a second and may not
+    /// answer at all. The answer is taken in `poll`.
+    fn spawn_remote_tags(&mut self, repo_path: &Path) {
+        let Some(remote) = git::default_remote(repo_path) else {
+            self.remote_tags = RemoteTags::NoRemote;
+            return;
+        };
+        let repo_path = repo_path.to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        let asked = remote.clone();
+        thread::spawn(move || {
+            // The screen may be closed by now: nobody to tell.
+            let _ = tx.send(git::remote_tags(&repo_path, &asked));
+        });
+        self.remote_tags = RemoteTags::Asking { remote };
+        self.remote_tags_rx = Some(rx);
+    }
+
+    /// What the remote said about its tags is out of date: after `r`, a
+    /// fetch, a push, a delete there. It is asked again the next time the
+    /// Tags list is on screen (`poll`).
+    pub(crate) fn ask_remote_tags_again(&mut self) {
+        self.remote_tags = RemoteTags::NotAsked;
+        self.remote_tags_rx = None;
+    }
+
+    /// Whether the tag `entry` is on the remote, as far as it is known.
+    pub fn on_remote(&self, entry: &RefEntry) -> OnRemote {
+        match &self.remote_tags {
+            RemoteTags::NotAsked | RemoteTags::Asking { .. } => OnRemote::Asking,
+            RemoteTags::NoRemote => OnRemote::NoRemote,
+            RemoteTags::Failed { .. } => OnRemote::Unknown,
+            RemoteTags::Known { tags, .. } => match tags.get(&entry.name) {
+                None => OnRemote::No,
+                Some(hashes) if hashes.contains(&entry.hash) => OnRemote::Yes,
+                // The commit when the remote names one, else the object.
+                Some(hashes) => OnRemote::Differs(hashes.last().cloned().unwrap_or_default()),
+            },
+        }
     }
 
     /// True while "merged" is still being counted for some refs.
@@ -440,7 +539,7 @@ impl RefsState {
     /// the selected ref when it is not the one shown. One preview is read
     /// at a time, so holding `j` reads the row the cursor stops on, not
     /// every row it passes.
-    pub fn poll(&mut self, repo_path: &Path) {
+    pub fn poll(&mut self, repo_path: &Path, ask_remote: bool) {
         // "merged": everything that has arrived. The thread sends twice,
         // branches then tags, and hangs up when it is done.
         if let Some(rx) = self.merge_rx.take() {
@@ -452,6 +551,36 @@ impl RefsState {
                         break;
                     }
                     Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        // Tags on the remote: asked when the Tags list is first shown, so
+        // that a look at the branches costs no question to the remote.
+        if ask_remote
+            && self.group == RefGroup::Tag
+            && matches!(self.remote_tags, RemoteTags::NotAsked)
+        {
+            self.spawn_remote_tags(repo_path);
+        }
+        if let (Some(rx), RemoteTags::Asking { remote }) =
+            (self.remote_tags_rx.take(), &self.remote_tags)
+        {
+            let remote = remote.clone();
+            match rx.try_recv() {
+                Ok(Ok(tags)) => self.remote_tags = RemoteTags::Known { remote, tags },
+                Ok(Err(e)) => {
+                    tracing::debug!("tags of {remote} not read: {e}");
+                    self.remote_tags = RemoteTags::Failed {
+                        remote,
+                        error: e.to_string(),
+                    };
+                }
+                Err(TryRecvError::Empty) => self.remote_tags_rx = Some(rx),
+                Err(TryRecvError::Disconnected) => {
+                    self.remote_tags = RemoteTags::Failed {
+                        remote,
+                        error: "the question stopped without an answer".into(),
+                    };
                 }
             }
         }
@@ -570,8 +699,10 @@ impl App {
 
     /// Once per main loop turn while the screen is open.
     pub(crate) fn maybe_poll_refs(&mut self) {
+        // `tags_remote_check: false`: the remote is asked by `r` only.
+        let ask_remote = self.settings.resolved.tags_remote_check != Some(false);
         if let Some(refs) = self.refs.as_mut() {
-            refs.poll(&self.repo_path);
+            refs.poll(&self.repo_path, ask_remote);
         }
     }
 
@@ -698,7 +829,14 @@ impl App {
                 }
             }
             KeyCode::Char('r') => {
+                refs.ask_remote_tags_again();
                 self.reload_refs();
+                // Asked by hand: also when the setting says not to ask.
+                if let Some(refs) = self.refs.as_mut()
+                    && refs.group == RefGroup::Tag
+                {
+                    refs.spawn_remote_tags(&self.repo_path);
+                }
                 self.status_message = Some("Branches and tags reloaded.".into());
             }
             // The actions on the selected ref: `ref_actions.rs`, `remote_actions.rs`.
@@ -726,6 +864,10 @@ impl App {
                 let keep = old.selected().map(|entry| entry.full_name.clone());
                 state.sort = old.sort;
                 state.filter = old.filter;
+                // A reload reads what is here; what the remote said about
+                // its tags stays until it is asked again.
+                state.remote_tags = old.remote_tags;
+                state.remote_tags_rx = old.remote_tags_rx;
                 state.rebuild_rows();
                 if let Some(row) = keep.and_then(|name| {
                     state
@@ -813,7 +955,9 @@ mod tests {
             preview_scroll: 0,
             side: RefsSide::default(),
             last_fetch: None,
+            remote_tags: RemoteTags::NotAsked,
             merge_rx: None,
+            remote_tags_rx: None,
             preview_rx: None,
         };
         state.rebuild_rows();
@@ -906,7 +1050,7 @@ mod tests {
         // Both panes are read in the background: wait for the cursor's commit.
         let read = |refs: &mut RefsState| -> String {
             for _ in 0..500 {
-                refs.poll(&dir);
+                refs.poll(&dir, true);
                 let wanted = refs.preview.get(refs.side.selected).map(|c| &c.short_hash);
                 if wanted.is_some() && wanted == refs.side.changes_for.as_ref() {
                     return refs.side.changes.join("\n");
@@ -941,7 +1085,7 @@ mod tests {
         assert!(refs.side.hidden);
         refs.side.changes_for = None;
         refs.side.changes_rx = None;
-        refs.poll(&dir);
+        refs.poll(&dir, true);
         assert!(refs.side.changes_rx.is_none());
         app.handle_refs(key(KeyCode::Tab));
         assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::List);

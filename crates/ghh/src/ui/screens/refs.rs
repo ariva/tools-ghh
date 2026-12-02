@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use crate::app::models::DiffLook;
-use crate::app::features::refs::{PREVIEW_COMMITS, RefsFocus, RefsState};
+use crate::app::features::refs::{OnRemote, PREVIEW_COMMITS, RefsFocus, RefsState, RemoteTags};
 use crate::git::{MergeInfo, RefEntry, RefGroup};
 use crate::ui::helpers::{display_glyph, fit_path, truncate};
 use ratatui::{
@@ -20,6 +20,8 @@ const AUTHOR_WIDTH: usize = 14;
 /// The "Merged" column is as wide as its longest cell, within these.
 const MERGED_WIDTH: usize = 7;
 const MERGED_WIDEST: usize = 10;
+/// "Remote" of the tags list: "differs" is its longest cell.
+const REMOTE_WIDTH: usize = 7;
 
 /// Which columns a list pane of a given width shows, and how wide the
 /// flexible ones are. Columns drop from the right as the pane narrows;
@@ -31,6 +33,8 @@ struct Columns {
     author: bool,
     /// Upstream state / tracking local branch / tag kind; 0 = hidden.
     extra: usize,
+    /// Tags: is the tag on the remote; 0 = hidden (and no tags list).
+    remote: usize,
     /// Commit subject; 0 = hidden.
     subject: usize,
     /// "Merged": wide enough for the longest cell, so a count is never
@@ -60,8 +64,22 @@ impl Columns {
                 RefGroup::Tag => 5,
             }
         };
-        let taken =
-            fixed + if author { AUTHOR_WIDTH + 1 } else { 0 } + extra + usize::from(extra > 0);
+        // Goes with the kind of the tag, once the remote was asked (it
+        // is not with `tags_remote_check: false`, until `r`).
+        let remote = if extra > 0
+            && state.group == RefGroup::Tag
+            && state.remote_tags != RemoteTags::NotAsked
+        {
+            REMOTE_WIDTH
+        } else {
+            0
+        };
+        let taken = fixed
+            + if author { AUTHOR_WIDTH + 1 } else { 0 }
+            + extra
+            + usize::from(extra > 0)
+            + remote
+            + usize::from(remote > 0);
         let longest = state
             .rows
             .iter()
@@ -77,6 +95,7 @@ impl Columns {
             name,
             author,
             extra,
+            remote,
             subject: if subject >= 16 { subject } else { 0 },
             merged,
         }
@@ -180,6 +199,20 @@ fn merged_cell(state: &RefsState, entry: &RefEntry) -> (String, Color) {
     }
 }
 
+/// "yes" / "no" / "differs" (another commit there) / "?" (the remote did
+/// not answer) / "-" (no remote); "…" until the remote has answered.
+fn remote_cell(state: &RefsState, entry: &RefEntry) -> (&'static str, Color) {
+    let muted = crate::ui::helpers::MUTED;
+    match state.on_remote(entry) {
+        OnRemote::Yes => ("yes", Color::Green),
+        OnRemote::No => ("no", Color::Yellow),
+        OnRemote::Differs(_) => ("differs", Color::Red),
+        OnRemote::Asking => ("\u{2026}", muted),
+        OnRemote::Unknown => ("?", muted),
+        OnRemote::NoRemote => ("-", muted),
+    }
+}
+
 /// Local: against the upstream. Remote: the local branch tracking it.
 /// Tag: annotated or lightweight.
 fn extra_cell(state: &RefsState, entry: &RefEntry) -> String {
@@ -266,7 +299,16 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     if columns.extra > 0 {
         header.push_str(&format!("{} ", pad(extra_title, columns.extra)));
     }
-    header.push_str(&pad("Merged", columns.merged));
+    if columns.remote > 0 {
+        header.push_str(&format!("{} ", pad("Remote", columns.remote)));
+    }
+    // A tag is not merged: its commit is in the main branch or it is not.
+    let merged_title = if state.group == RefGroup::Tag {
+        "In main"
+    } else {
+        "Merged"
+    };
+    header.push_str(&pad(merged_title, columns.merged));
     if columns.subject > 0 {
         header.push_str(" Last commit");
     }
@@ -331,6 +373,13 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
                     "{} ",
                     pad(&extra_cell(state, entry), columns.extra)
                 )));
+            }
+            if columns.remote > 0 {
+                let (cell, color) = remote_cell(state, entry);
+                spans.push(Span::styled(
+                    format!("{} ", pad(cell, columns.remote)),
+                    Style::default().fg(color),
+                ));
             }
             let (merged, merged_color) = merged_cell(state, entry);
             spans.push(Span::styled(
@@ -497,7 +546,8 @@ fn render_changes(
 /// Bottom pane for the selected ref: full name and hash with what it is
 /// tied to (upstream, tracking local branch, kind of tag), a worktree
 /// notice, the "Merged" cell in a sentence ("Is Merged: …", coloured
-/// as the cell), and its last commit.
+/// as the cell; for a tag "In main: …", about the tagged commit), and
+/// its last commit.
 fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -558,6 +608,7 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
         // The "Merged" column in a sentence: what its cell means for this
         // ref, and what follows from it.
         let name = &entry.name;
+        let is_tag = entry.group == RefGroup::Tag;
         let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
         // (value, its colour as in the column, the sentence, a second line).
         // Not merged: the sentence is yellow too, it says what is missing.
@@ -572,10 +623,44 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
                 ))
             } else {
                 match state.merge.get(&entry.full_name) {
+                    // A tag has no commits of its own, and deleting it
+                    // loses the tag whatever the main branch holds.
+                    Some(MergeInfo { merged: true, .. }) if is_tag => Some((
+                        "yes".into(),
+                        Color::Green,
+                        format!("the tagged commit is part of {main_name}."),
+                        None,
+                    )),
                     Some(MergeInfo { merged: true, .. }) => Some((
                         "yes".into(),
                         Color::Green,
                         format!("every commit of {name} is in {main_name}; deleting {name} loses none."),
+                        None,
+                    )),
+                    Some(MergeInfo {
+                        ahead: Some(ahead),
+                        behind,
+                        ..
+                    }) if is_tag => Some((
+                        "no".into(),
+                        Color::Yellow,
+                        format!(
+                            "the tagged commit is not in {main_name}: +{} up to it {} missing there (marked + in the commits pane).",
+                            commits(*ahead),
+                            if *ahead == 1 { "is" } else { "are" }
+                        ),
+                        Some(match behind.unwrap_or(0) {
+                            0 => format!("{name} has everything {main_name} has."),
+                            behind => format!(
+                                "{main_name} has {} that {name} does not have.",
+                                commits(behind)
+                            ),
+                        }),
+                    )),
+                    Some(_) if is_tag => Some((
+                        "no".into(),
+                        Color::Yellow,
+                        format!("the tagged commit is not in {main_name} (this git cannot count how far it is)."),
                         None,
                     )),
                     Some(MergeInfo {
@@ -627,7 +712,7 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
                 Style::default()
             };
             lines.push(Line::from(vec![
-                label("Is Merged: "),
+                label(if is_tag { "In main: " } else { "Is Merged: " }),
                 Span::styled(value, Style::default().fg(color)),
                 // The count of missing commits follows its "no" directly.
                 Span::styled(
@@ -640,6 +725,32 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
                 ),
             ]));
             lines.extend(second.map(Line::raw));
+        }
+        // The "Remote" cell of a tag in a sentence. Nothing without a
+        // remote: there is nothing to say and nothing to do about it.
+        if is_tag {
+            let remote = state.remote_tags.remote().unwrap_or("the remote").to_string();
+            let (cell, color) = remote_cell(state, entry);
+            let sentence = match (state.on_remote(entry), &state.remote_tags) {
+                (OnRemote::Yes, _) => Some(format!("{remote} has {name} on the same commit.")),
+                (OnRemote::No, _) => Some(format!("{remote} does not have {name}; w pushes it.")),
+                (OnRemote::Differs(hash), _) => Some(format!(
+                    "{remote} has a tag {name} on another commit, {}.",
+                    &hash[..7.min(hash.len())]
+                )),
+                (OnRemote::Unknown, RemoteTags::Failed { error, .. }) => {
+                    Some(format!("{remote} did not answer (r asks again): {error}"))
+                }
+                (OnRemote::Asking, RemoteTags::Asking { .. }) => Some(format!("asking {remote}.")),
+                _ => None,
+            };
+            if let Some(sentence) = sentence {
+                lines.push(Line::from(vec![
+                    label("On remote: "),
+                    Span::styled(cell, Style::default().fg(color)),
+                    Span::raw(format!(" \u{2014} {sentence}")),
+                ]));
+            }
         }
         lines.push(Line::from(vec![
             label("Last: "),
@@ -1000,9 +1111,75 @@ mod tests {
             "light",
             "Tagger/Author",
             "annotated tag",
+            "In main",
         ] {
             assert!(tags.contains(part), "{part:?} missing in\n{tags}");
         }
+        assert!(!tags.contains("Merged"), "a tag is not merged\n{tags}");
+        // The details speak of the tagged commit, not of commits of the
+        // tag, and say nothing about deleting it.
+        let details_of = |app: &mut crate::app::App, merge: MergeInfo| -> String {
+            let refs = app.refs.as_mut().unwrap();
+            let full_name = refs.selected().unwrap().full_name.clone();
+            refs.merge.insert(full_name, merge);
+            draw(app, 160)
+        };
+        let merged = |ahead, merged| MergeInfo {
+            ahead,
+            behind: Some(0),
+            merged,
+        };
+        let text = details_of(&mut app, merged(Some(0), true));
+        assert!(text.contains("In main: yes \u{2014} the tagged commit is part of main."), "{text}");
+        assert!(!text.contains("loses"), "{text}");
+        let text = details_of(&mut app, merged(Some(2), false));
+        assert!(
+            text.contains("In main: no \u{2014} the tagged commit is not in main: +2 commits up to it are missing there"),
+            "{text}"
+        );
+        let text = details_of(&mut app, merged(None, false));
+        assert!(text.contains("In main: no \u{2014} the tagged commit is not in main (this git"), "{text}");
+
+        // "Remote": what the remote said about its tags, a cell and a
+        // sentence; nothing is claimed before it has answered.
+        use crate::app::features::refs::RemoteTags;
+        let name = app.refs.as_ref().unwrap().selected().unwrap().name.clone();
+        let hash = "7c1d2aa0".repeat(5);
+        let mut with = |remote_tags: RemoteTags| -> String {
+            app.refs.as_mut().unwrap().remote_tags = remote_tags;
+            draw(&mut app, 160)
+        };
+        let known = |tags: &[(&str, &str)]| RemoteTags::Known {
+            remote: "origin".into(),
+            tags: tags
+                .iter()
+                .map(|(name, hash)| (name.to_string(), vec!["tag-object".to_string(), hash.to_string()]))
+                .collect(),
+        };
+        let text = with(RemoteTags::NotAsked);
+        assert!(text.contains("Kind  In main") && !text.contains("On remote:"), "not asked: no column\n{text}");
+        let text = with(RemoteTags::Asking { remote: "origin".into() });
+        assert!(text.contains("Kind  Remote  In main"), "{text}");
+        assert!(text.contains("On remote: \u{2026} \u{2014} asking origin."), "{text}");
+        let text = with(known(&[(&name, &hash)]));
+        assert!(text.contains(&format!("On remote: yes \u{2014} origin has {name} on the same commit.")), "{text}");
+        let text = with(known(&[]));
+        assert!(text.contains(&format!("On remote: no \u{2014} origin does not have {name}; w pushes it.")), "{text}");
+        let text = with(known(&[(&name, "0123456789abcdef")]));
+        assert!(
+            text.contains(&format!("On remote: differs \u{2014} origin has a tag {name} on another commit, 0123456.")),
+            "{text}"
+        );
+        let text = with(RemoteTags::Failed {
+            remote: "origin".into(),
+            error: "could not read from remote".into(),
+        });
+        assert!(
+            text.contains("On remote: ? \u{2014} origin did not answer (r asks again): could not read from remote"),
+            "{text}"
+        );
+        let text = with(RemoteTags::NoRemote);
+        assert!(!text.contains("On remote:"), "{text}");
         app.refs.as_mut().unwrap().set_group(RefGroup::Remote);
         let remote = draw(&mut app, 160);
         assert!(remote.contains("Remote branches (1)"), "{remote}");

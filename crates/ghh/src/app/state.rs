@@ -115,6 +115,9 @@ pub struct App {
     /// `session_pending` is the list as it was before a reload of this
     /// run (`keep_views_over_reload`), not a session read at start.
     pub(crate) session_from_reload: bool,
+    /// Files picked in Files columns when the session was saved, until
+    /// their patches are read (`restore_picked_files`).
+    pub(crate) picks_pending: crate::app::features::session::PendingPicks,
     /// What the branches lists remember while their screen is closed.
     pub refs_memo: crate::app::features::session::RefsMemo,
     /// A commit message typed and not committed, for the next staging.
@@ -415,6 +418,7 @@ impl App {
             details_kept: Vec::new(),
             session_cursor_home: None,
             session_from_reload: false,
+            picks_pending: Default::default(),
             refs_memo: Default::default(),
             commit_draft_memo: String::new(),
             confirm_quit: false,

@@ -438,6 +438,21 @@ impl App {
         self.clear_text_selection();
     }
 
+    /// Path of the file picked in the Files column, if one is.
+    pub(crate) fn picked_diff_path(&self) -> Option<&str> {
+        let file = self.selected_diff_files().get(self.diff_file_only()?)?;
+        Some(file.path.as_str())
+    }
+
+    /// Pick the file with this path in the Files column. A diff without
+    /// it keeps what it shows.
+    pub(crate) fn select_files_path(&mut self, path: &str) {
+        let index = (self.selected_diff_files().iter()).position(|file| file.path == path);
+        if let Some(index) = index {
+            self.select_files_row(index + 1);
+        }
+    }
+
     /// Move the pick in the Files column, stopping at its first and last row.
     pub(crate) fn move_files_row(&mut self, delta: isize) {
         let last = self.files_rows().saturating_sub(1);

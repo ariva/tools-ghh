@@ -61,7 +61,7 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Bool,
         default: "yes",
         at_once: false,
-        text: "On start, put back the view, the selected commit, collapsed merges, the merge view, what was typed in the search, sort and filter of the branches lists and an uncommitted commit message. Kept per repository in .git/ghh/session.json. ghh --fresh skips it for one start.",
+        text: "On start, put back the view, the selected commit, collapsed merges, the merge view, what was typed in the search, sort and filter of the branches lists, the file picked in a Files column and an uncommitted commit message. Kept per repository in .git/ghh/session.json. ghh --fresh skips it for one start.",
     },
     Setting {
         key: "restore_search",

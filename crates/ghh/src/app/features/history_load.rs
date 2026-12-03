@@ -121,7 +121,7 @@ impl App {
     /// every background job, not only history: repository, ref and undo
     /// watches, settings reload, picture refit, network jobs, then one
     /// history batch if one is waiting, the commit count, the commit-graph
-    /// warm-up and the late part of the session restore.
+    /// warm-up, the late part of the session restore and its picked files.
     pub fn maybe_finish_history_load(&mut self) {
         self.maybe_poll_repo();
         self.maybe_poll_refs();
@@ -260,6 +260,8 @@ impl App {
         self.maybe_finish_file_search();
         self.keep_list_status_for_the_list(view_before, said_before);
         self.maybe_finish_details();
+        // Last: the patches read above are what the picks wait for.
+        self.restore_picked_files();
     }
 
     /// Switch between topological and strict-date ordering (gitk's "Strictly

@@ -770,6 +770,7 @@ you back there on the next start:
 | search | every input field, the file action and the full-history box: `/` then `Enter` runs it again. With `restore_search: true` the last search is run again on start, with its `n`/`N` position and the `z` filter; inside merge views the search of every view on the way in, each its own. Off by default: a file search takes seconds to minutes on a large repository |
 | branches and tags | sort (`o`), filter, the selected branch / tag of each list |
 | stashes, undo | the selected line (when you quit in that view) |
+| Files column | the file you picked, and with it the diff narrowed to that file: in the commit list's diff, and in the view you quit in (stashes, undo list, branches / tags; there with the commit it belongs to in the commits pane) |
 | staging | a commit message you typed and did not commit |
 
 - The view and the inputs are there at once; what needs the history (the
@@ -783,6 +784,11 @@ you back there on the next start:
   staging are not put over it, and the status line says
   `Session restore cancelled: you moved in the list.`
   The search inputs, the order and the other views are back all the same.
+- The file picked in a Files column is picked again when its diff has
+  been read: a moment after the row is there. Moved to another row
+  meanwhile? Nothing is picked. A diff that no longer has the file (the
+  uncommitted changes, after the file was committed or restored) shows
+  all its files.
 - What is gone by then — a rewritten commit, a deleted branch — falls
   back to the default for that one thing; the status line says
   `Session restored. No longer there: the selected commit.` How long the
@@ -792,7 +798,8 @@ you back there on the next start:
   every branch for it while ghh is already usable
   ([File search on a large repository](#file-search-on-a-large-repository)).
 - Not restored: open popups and help, a squash, move or edit in
-  progress, which pane had the focus, the selected file in staging.
+  progress, which pane had the focus, the selected file in staging, how far a
+  diff was scrolled.
 - Kept in `.git/ghh/session.json` of the repository — state of this
   clone, not configuration.
 - Turn it off: `restore_session: false` in the settings (nothing is read

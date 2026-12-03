@@ -7,7 +7,9 @@
 //! draft. When the history has loaded: the order of the list, collapsed
 //! merges, the merge view, the last search, the selected commit, staging.
 //! Whatever is gone by then (a rewritten commit, a deleted branch) falls
-//! back to the default for that one thing.
+//! back to the default for that one thing. A file picked in a Files
+//! column follows on its own, when its patch has been read
+//! (`restore_picked_files`).
 
 use crate::app::App;
 use crate::app::features::ref_actions::{ChoiceAction, RefChoice, option};
@@ -88,6 +90,32 @@ impl SearchMemo {
     }
 }
 
+/// A file picked in a Files column.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PickedFile {
+    /// What the patch belongs to. Commit list: the hash of the commit, or
+    /// the key of the uncommitted changes row. Stashes: the commit of the
+    /// stash. Undo list: the id of the entry. Branches / Tags: the short
+    /// hash of the commit in the commits pane.
+    pub of: String,
+    /// The path of the file after the change: the patch may list its
+    /// files in another order by the next start.
+    pub path: String,
+}
+
+/// The picks of a session read at start, each until its patch is read.
+#[derive(Debug, Default)]
+pub struct PendingPicks {
+    /// The commit list's.
+    commit: Option<PickedFile>,
+    /// The one of the view ghh was closed in.
+    view: Option<PickedFile>,
+    /// Branches / Tags: the cursor of the commits pane was put on the
+    /// commit of `view`. Found elsewhere after that, the user moved it.
+    view_placed: bool,
+}
+
 /// Everything that is put back on the next start. Every field has a
 /// default (`serde(default)`): a file written by an older ghh that lacks
 /// one still reads.
@@ -126,6 +154,11 @@ pub struct Session {
     pub undo: Option<String>,
     /// A commit message typed in staging and not committed.
     pub commit_draft: String,
+    /// The file picked in the Files column of the commit list's diff.
+    pub commit_file: Option<PickedFile>,
+    /// The file picked in the Files column of the view ghh was closed
+    /// in: Stashes, the Undo list, Branches / Tags.
+    pub view_file: Option<PickedFile>,
 }
 
 impl Session {
@@ -369,6 +402,10 @@ impl App {
                 .and_then(|view| view.selected())
                 .map(|row| row.entry.id.clone()),
             commit_draft: draft,
+            // A pick that still waits for its patch was not seen on
+            // screen yet: it is the user's all the same, and kept.
+            commit_file: (self.picked_commit_file()).or_else(|| self.picks_pending.commit.clone()),
+            view_file: (self.picked_view_file()).or_else(|| self.picks_pending.view.clone()),
         }
     }
 
@@ -568,7 +605,8 @@ impl App {
     /// inputs, what the branches lists remember, the message draft, and
     /// the view that was open (staging too: only a commit waits for the
     /// history) with its selected stash or undo entry. The session then
-    /// waits in `session_pending` for the second step.
+    /// waits in `session_pending` for the second step, its picked files
+    /// in `picks_pending` for their patches.
     pub(crate) fn restore_session_early(&mut self, session: Session) {
         self.apply_search_inputs(&session.search);
         self.refs_memo = session.refs.clone();
@@ -588,6 +626,11 @@ impl App {
                 view.list_state.select(Some(row));
             }
         }
+        self.picks_pending = PendingPicks {
+            commit: session.commit_file.clone(),
+            view: session.view_file.clone(),
+            view_placed: false,
+        };
         self.session_pending = Some(session);
     }
 
@@ -839,6 +882,111 @@ impl App {
         self.session_cursor_home = Some(hash);
         self.schedule_selected_stats_load();
         self.preload_details();
+    }
+
+    // ── Files picked in a Files column ───────────────────────────────────
+
+    /// The file picked in the commit list's Files column, as a session
+    /// keeps it.
+    fn picked_commit_file(&self) -> Option<PickedFile> {
+        let path = self.picked_diff_path()?.to_string();
+        let of = self.selected_diff_key()?.to_string();
+        Some(PickedFile { of, path })
+    }
+
+    /// The same of the view that is open: Stashes, the Undo list or
+    /// Branches / Tags.
+    fn picked_view_file(&self) -> Option<PickedFile> {
+        let (of, files) = if let Some(stash) = self.stash.as_ref() {
+            (stash.selected()?.hash.clone(), &stash.files)
+        } else if let Some(view) = self.undo_view.as_ref() {
+            (view.changes_for.clone()?, &view.files)
+        } else {
+            let side = &self.refs.as_ref()?.side;
+            (side.changes_for.clone()?, &side.files)
+        };
+        let path = files.picked_path()?.to_string();
+        Some(PickedFile { of, path })
+    }
+
+    /// Once per main-loop turn: a pick of the session is made when the
+    /// patch it belongs to has been read. A patch that no longer has the
+    /// file shows all its files. A pick whose row is not the selected
+    /// one any more (the user moved, or it is gone) is dropped.
+    pub(crate) fn restore_picked_files(&mut self) {
+        if self.picks_pending.commit.is_some() {
+            self.restore_commit_pick();
+        }
+        if self.picks_pending.view.is_some() {
+            self.restore_view_pick();
+        }
+    }
+
+    fn restore_commit_pick(&mut self) {
+        // The cursor is not on its commit before the second step is done.
+        if self.session_pending.is_some() || self.history_loading {
+            return;
+        }
+        let Some(pick) = self.picks_pending.commit.take() else {
+            return;
+        };
+        if self.selected_diff_key() != Some(pick.of.as_str()) {
+            return;
+        }
+        // Read when the diff pane is shown; until then the pick waits.
+        if !self.commit_diff_file_cache.contains_key(&pick.of) {
+            self.picks_pending.commit = Some(pick);
+            return;
+        }
+        self.select_files_path(&pick.path);
+    }
+
+    fn restore_view_pick(&mut self) {
+        let Some(pick) = self.picks_pending.view.take() else {
+            return;
+        };
+        let mut placed = std::mem::take(&mut self.picks_pending.view_placed);
+        let mut waits = false;
+        if let Some(stash) = self.stash.as_mut() {
+            // The patch of a stash is read when the stash is selected.
+            if stash.selected().is_some_and(|entry| entry.hash == pick.of) {
+                stash.files.pick_path(&pick.path, &mut stash.diff_scroll);
+            }
+        } else if let Some(view) = self.undo_view.as_mut() {
+            if view.selected().is_some_and(|row| row.entry.id == pick.of) {
+                match view.changes_shown() {
+                    true => view.files.pick_path(&pick.path, &mut view.changes_scroll),
+                    false => waits = true,
+                }
+            }
+        } else if let Some(refs) = self.refs.as_mut() {
+            let named = refs.selected().map(|entry| &entry.full_name);
+            let row = (refs.preview.iter()).position(|commit| commit.short_hash == pick.of);
+            if named.is_none() || named != refs.preview_for.as_ref() {
+                // The commits of the selected ref are still being read.
+                waits = named.is_some();
+            } else if let Some(row) = row {
+                // The commits pane opens on the newest commit: the cursor
+                // goes to the commit of the pick, once.
+                if !placed {
+                    refs.select_commit_by(row as isize - refs.side.selected as isize);
+                    placed = true;
+                }
+                if refs.side.selected == row {
+                    match refs.changes_shown() {
+                        true => {
+                            let side = &mut refs.side;
+                            side.files.pick_path(&pick.path, &mut side.changes_scroll);
+                        }
+                        false => waits = true,
+                    }
+                }
+            }
+        }
+        if waits {
+            self.picks_pending.view = Some(pick);
+            self.picks_pending.view_placed = placed;
+        }
     }
 
     /// The inputs of a search as a session kept them.
@@ -1455,6 +1603,233 @@ mod tests {
         press(&mut next, '6');
         press(&mut next, 'j');
         assert_eq!(next.capture_session(), saved);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A repository where every Files column has two files to pick from:
+    /// the commits "pair one" and "pair two" on main, and two stashes.
+    fn picks_fixture(name: &str) -> std::path::PathBuf {
+        let dir = repo(name);
+        let write = |text: &str| {
+            for file in ["x.txt", "y.txt"] {
+                std::fs::write(dir.join(file), format!("{text}\n")).unwrap();
+            }
+        };
+        for n in ["one", "two"] {
+            write(n);
+            run(&dir, &["add", "."]);
+            run(&dir, &["commit", "-qm", &format!("pair {n}")]);
+        }
+        for n in ["stash 1", "stash 2"] {
+            write(n);
+            run(&dir, &["stash", "-q"]);
+        }
+        dir
+    }
+
+    /// One turn of the main loop, as far as the picks need it.
+    fn turn(app: &mut App) {
+        app.maybe_poll_refs();
+        app.maybe_poll_undo_changes();
+        app.maybe_restore_session_late();
+        app.restore_picked_files();
+    }
+
+    /// Turn the loop until `done`; the patches are read on threads.
+    fn turn_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..2000 {
+            turn(app);
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("never: {what}");
+    }
+
+    fn no_pick_waits(app: &App) -> bool {
+        app.picks_pending.commit.is_none() && app.picks_pending.view.is_none()
+    }
+
+    /// The file picked in the Files column of the commit list's diff is
+    /// picked again when the diff of that commit has been read; on
+    /// another commit it is not.
+    #[test]
+    fn the_file_picked_in_the_commit_list_comes_back() {
+        let dir = picks_fixture("session-pick-list");
+        let mut app = started(&dir);
+        app.show_commit_diff = true;
+        select(&mut app, "pair one");
+        app.load_selected_stats();
+        app.select_files_path("y.txt");
+        assert_eq!(app.picked_diff_path(), Some("y.txt"));
+        let saved = app.capture_session();
+        let pick = PickedFile {
+            of: hash_of(&app, "pair one"),
+            path: "y.txt".into(),
+        };
+        assert_eq!((saved.commit_file.as_ref(), saved.view_file.as_ref()), (Some(&pick), None));
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.show_commit_diff = true;
+        next.restore_session();
+        turn(&mut next);
+        assert_eq!(next.selected_hash(), Some(pick.of.clone()));
+        assert_eq!(next.picked_diff_path(), None, "the diff is not read yet");
+        // Closed before the diff was read: the pick is not lost.
+        assert_eq!(next.capture_session().commit_file.as_ref(), Some(&pick));
+        next.load_selected_stats();
+        turn(&mut next);
+        assert_eq!(next.picked_diff_path(), Some("y.txt"));
+        assert_eq!(next.commit_diff_scroll, 0);
+        assert!(no_pick_waits(&next));
+        // All files by hand: nothing picks the file again.
+        next.select_files_row(0);
+        turn(&mut next);
+        assert_eq!(next.picked_diff_path(), None);
+
+        // The user on another commit before the diff is there: its files stay.
+        let mut moved = started(&dir);
+        moved.show_commit_diff = true;
+        moved.restore_session();
+        turn(&mut moved);
+        select(&mut moved, "pair two");
+        moved.load_selected_stats();
+        turn(&mut moved);
+        assert_eq!(moved.picked_diff_path(), None);
+        assert!(no_pick_waits(&moved));
+        select(&mut moved, "pair one");
+        moved.load_selected_stats();
+        turn(&mut moved);
+        assert_eq!(moved.picked_diff_path(), None, "dropped, not kept for a return");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The same in the Stashes view and the Undo list. A file the patch
+    /// no longer has leaves all files shown.
+    #[test]
+    fn the_file_picked_in_stashes_and_the_undo_list_comes_back() {
+        let dir = picks_fixture("session-pick-stash");
+        let mut app = started(&dir);
+        press(&mut app, '6');
+        press(&mut app, 'j');
+        let stash = app.stash.as_mut().unwrap();
+        stash.files.pick_path("y.txt", &mut stash.diff_scroll);
+        let entry = stash.selected().unwrap().clone();
+        let saved = app.capture_session();
+        let pick = PickedFile {
+            of: entry.hash.clone(),
+            path: "y.txt".into(),
+        };
+        assert_eq!((saved.commit_file.as_ref(), saved.view_file.as_ref()), (None, Some(&pick)));
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.restore_session();
+        turn(&mut next);
+        let stash = next.stash.as_ref().unwrap();
+        assert_eq!(stash.selected().unwrap().hash, entry.hash);
+        assert_eq!((stash.files.picked_path(), stash.diff_scroll), (Some("y.txt"), 0));
+        assert!(no_pick_waits(&next));
+        assert_eq!(next.capture_session().view_file, saved.view_file);
+
+        // The session names a file the stash does not have.
+        let mut other = started(&dir);
+        let gone = PickedFile {
+            path: "gone.txt".into(),
+            ..pick.clone()
+        };
+        other.restore_session_early(Session {
+            view_file: Some(gone),
+            ..saved.clone()
+        });
+        turn(&mut other);
+        assert_eq!(other.stash.as_ref().unwrap().files.picked_path(), None);
+        assert!(no_pick_waits(&other));
+
+        // The undo list: the dropped stash, its changes read on a thread.
+        app.execute_stash_drop(entry);
+        press(&mut app, '0');
+        turn_until(&mut app, "the changes of the entry", |app| {
+            app.undo_view.as_ref().is_some_and(|view| view.changes_shown())
+        });
+        let view = app.undo_view.as_mut().unwrap();
+        view.files.pick_path("y.txt", &mut view.changes_scroll);
+        let id = view.selected().unwrap().entry.id.clone();
+        let saved = app.capture_session();
+        let pick = PickedFile {
+            of: id.clone(),
+            path: "y.txt".into(),
+        };
+        assert_eq!(saved.view_file.as_ref(), Some(&pick));
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.restore_session();
+        turn(&mut next);
+        let view = next.undo_view.as_ref().unwrap();
+        assert_eq!(view.selected().unwrap().entry.id, id);
+        assert_eq!(view.files.picked_path(), None, "the changes are not read yet");
+        assert_eq!(next.capture_session().view_file.as_ref(), Some(&pick));
+        turn_until(&mut next, "the pick", no_pick_waits);
+        assert_eq!(next.undo_view.as_ref().unwrap().files.picked_path(), Some("y.txt"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Branches: the pick belongs to a commit of the selected branch.
+    /// The cursor of the commits pane goes to that commit, then the file
+    /// is picked. A user who moves the cursor meanwhile keeps their place.
+    #[test]
+    fn the_file_picked_in_branches_comes_back_with_its_commit() {
+        let dir = picks_fixture("session-pick-refs");
+        let mut app = started(&dir);
+        press(&mut app, '2');
+        let on_main = |app: &App| {
+            let refs = app.refs.as_ref().unwrap();
+            refs.selected().unwrap().full_name == "refs/heads/main"
+                && refs.preview_for.as_deref() == Some("refs/heads/main")
+        };
+        turn_until(&mut app, "the commits of main", on_main);
+        let refs = app.refs.as_mut().unwrap();
+        assert_eq!(refs.preview[1].subject, "pair one");
+        let of = refs.preview[1].short_hash.clone();
+        refs.select_commit_by(1);
+        turn_until(&mut app, "the changes of pair one", |app| {
+            app.refs.as_ref().unwrap().changes_shown()
+        });
+        let side = &mut app.refs.as_mut().unwrap().side;
+        side.files.pick_path("y.txt", &mut side.changes_scroll);
+        let saved = app.capture_session();
+        let pick = PickedFile {
+            of,
+            path: "y.txt".into(),
+        };
+        assert_eq!(saved.view_file.as_ref(), Some(&pick));
+        app.save_session();
+
+        let mut next = started(&dir);
+        next.restore_session();
+        turn_until(&mut next, "the pick", no_pick_waits);
+        let side = &next.refs.as_ref().unwrap().side;
+        assert_eq!((side.selected, side.files.picked_path()), (1, Some("y.txt")));
+        assert_eq!(side.changes_for.as_ref(), Some(&pick.of));
+
+        // The turn that puts the cursor on the commit: its changes are
+        // not read yet. The user goes back to the newest commit.
+        let mut moved = started(&dir);
+        moved.restore_session();
+        turn_until(&mut moved, "the cursor on pair one", |app| {
+            app.refs.as_ref().unwrap().side.selected == 1
+        });
+        assert!(!no_pick_waits(&moved));
+        moved.refs.as_mut().unwrap().select_commit_by(-1);
+        turn_until(&mut moved, "the changes of pair two", |app| {
+            app.refs.as_ref().unwrap().changes_shown()
+        });
+        let side = &moved.refs.as_ref().unwrap().side;
+        assert_eq!((side.selected, side.files.picked_path()), (0, None));
+        assert!(no_pick_waits(&moved));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

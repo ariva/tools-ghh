@@ -96,6 +96,19 @@ impl DiffFiles {
         self.only
     }
 
+    /// Path of the file picked, if one is.
+    pub fn picked_path(&self) -> Option<&str> {
+        Some(self.files.get(self.only?)?.path.as_str())
+    }
+
+    /// Pick the file with this path. A patch without it keeps what it
+    /// shows.
+    pub fn pick_path(&mut self, path: &str, scroll: &mut usize) {
+        if let Some(index) = self.files.iter().position(|file| file.path == path) {
+            self.select_row(index + 1, scroll);
+        }
+    }
+
     pub fn rows(&self) -> usize {
         files_rows(self.files.len())
     }
@@ -202,6 +215,12 @@ mod tests {
         files.select_row(9, &mut scroll);
         assert_eq!(files.row(), 0, "no such row");
 
+        // By path, as a session names the file.
+        files.pick_path("c.rs", &mut scroll);
+        assert_eq!((files.only(), files.picked_path(), scroll), (Some(2), Some("c.rs"), 0));
+        files.pick_path("gone.rs", &mut scroll);
+        assert_eq!(files.only(), Some(2), "no such file: nothing changes");
+
         // Another patch: the pick does not carry over.
         files.select_row(1, &mut scroll);
         files.set(&lines);
@@ -217,6 +236,8 @@ mod tests {
         let mut scroll = 3;
         files.select_row(1, &mut scroll);
         assert_eq!((files.only(), scroll), (None, 3));
+        files.pick_path("a.rs", &mut scroll);
+        assert_eq!((files.only(), files.picked_path()), (None, None));
 
         files.set(&["No file changes.".to_string()]);
         assert_eq!((files.rows(), files.scrolled_into(0)), (0, None));

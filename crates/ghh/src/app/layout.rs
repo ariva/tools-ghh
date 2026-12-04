@@ -525,11 +525,13 @@ impl App {
     pub fn context_menu_rect(&self) -> Option<Rect> {
         let state = self.context_menu.as_ref()?;
         let area = Self::screen_area()?;
-        // 8 = what is drawn around a label: " - N [" before it, "] " after.
+        // 9 = what is drawn around a label: the border, " - N [" before
+        // it, "]" after; one more for the numbers from 10 on.
+        let around = 9 + u16::from(state.actions.len() > 9);
         let width = state
             .actions
             .iter()
-            .map(|action| action.label(state.clipboard_available).len() as u16 + 8)
+            .map(|action| action.label(state.clipboard_available).chars().count() as u16 + around)
             .max()
             .unwrap_or(20)
             .max(24)

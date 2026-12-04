@@ -82,6 +82,16 @@ impl App {
         if right_click && let Some(handled) = self.mouse_right_click_menus(mouse) {
             return handled;
         }
+        // A files pane that lists only the files a search found (`z`):
+        // its rows are not those the view counts.
+        let wheel = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            _ => 0,
+        };
+        if self.mouse_in_filtered_files(mouse.column, mouse.row, left_click, wheel) {
+            return false;
+        }
         // The message editors: the wheel moves the cursor a line, and the
         // text follows it.
         let wheel_up = mouse.kind == MouseEventKind::ScrollUp;
@@ -457,6 +467,28 @@ impl App {
             // commit-row actions, so the two menus can never drift apart.
             let actions = self.commit_list_context_actions();
             self.open_context_menu(mouse.column, mouse.row, actions);
+            return Some(false);
+        }
+
+        // A files pane, in any view: the menu of the file under the
+        // click (the pick stays where it is), and the search of the pane.
+        if right_click
+            && let Some(pane) = self.files_pane()
+            && Self::rect_contains(pane.rect, mouse.column, mouse.row)
+        {
+            let row = pane.row_at(&self.diff_look.file_find, mouse.row);
+            self.open_file_menu(mouse.column, mouse.row, row);
+            return Some(false);
+        }
+
+        // A diff pane, in any view: its search, the line under the click,
+        // and in the commit list the copy actions of the commit it shows.
+        if right_click
+            && let Some(pane) = self.diff_pane_rect()
+            && Self::rect_contains(pane, mouse.column, mouse.row)
+        {
+            let row = usize::from(mouse.row.saturating_sub(pane.y + 1));
+            self.open_diff_menu(mouse.column, mouse.row, row);
             return Some(false);
         }
 
@@ -1987,7 +2019,8 @@ mod tests {
     }
 
     /// In the info pane, the patch and the details of a commit the menu has
-    /// the copy actions.
+    /// the copy actions; in the patch its search comes first, and that
+    /// entry opens the find bar.
     #[test]
     fn right_click_in_a_pane_of_the_commit_opens_the_copy_menu() {
         let mut app = list_with_diff(10, "mouse-menu-panes");
@@ -1998,9 +2031,18 @@ mod tests {
             let (column, row) = inside(rect);
             right_click(&mut app, column, row);
             let menu = app.context_menu.take().expect("a menu");
-            assert_eq!(menu.actions, App::commit_copy_context_actions());
+            let mut actions = App::commit_copy_context_actions();
+            if rect == patch {
+                actions.insert(0, ContextMenuAction::FindInDiff);
+            }
+            assert_eq!(menu.actions, actions);
             assert_eq!((menu.x, menu.y), (column, row));
         }
+        let (column, row) = inside(patch);
+        right_click(&mut app, column, row);
+        app.execute_context_menu_action();
+        assert!(app.diff_find_typing() && app.commit_list_focus == CommitListFocus::Diff);
+        app.diff_look.find = Default::default();
         assert_eq!(app.list_state.selected(), Some(3));
     }
 
@@ -2099,6 +2141,155 @@ mod tests {
         }
     }
 
+    // ── The Files column: finding a file, its menu ───────────────────────
+
+    /// Puts the entry `action` of the open menu under the cursor and runs it.
+    fn choose(app: &mut App, action: ContextMenuAction) {
+        let menu = app.context_menu.as_mut().expect("a menu is open");
+        menu.selected = menu.actions.iter().position(|entry| *entry == action).expect("the entry is in the menu");
+        app.execute_context_menu_action();
+    }
+
+    /// `/` in the Files column finds a file as it is typed; `n` / `N` go
+    /// around the files found, `z` lists only those (keys and clicks then
+    /// count the rows listed), `Z` drops the search, `Esc` in the bar
+    /// puts back what was there.
+    #[test]
+    fn slash_in_the_files_column_finds_a_file() {
+        let mut app = list_with_diff(10, "mouse-file-find");
+        give_diff(&mut app);
+        app.commit_list_focus = CommitListFocus::Files;
+        // one.rs, two.rs, three.rs under "All files": `t` is in two of them.
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.file_find_typing());
+        press(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.diff_file_only(), Some(1), "the first file found");
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.file_find_typing() && matches!(app.mode(), Mode::Normal));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.diff_file_only(), Some(2));
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!((app.diff_file_only(), app.diff_look.file_find.note), (Some(1), Some("from the top")));
+        press(&mut app, KeyCode::Char('N'));
+        assert_eq!((app.diff_file_only(), app.diff_look.file_find.note), (Some(2), Some("from the end")));
+
+        // `z`: "All files", two.rs, three.rs.
+        press(&mut app, KeyCode::Char('z'));
+        let rows = screen(&mut app, 100, 30).join("\n");
+        assert!(rows.contains("Files [2 / 3]") && rows.contains("find: t \u{b7} 2 \u{b7} z"), "{rows}");
+        assert!(!rows.contains("one.rs +1"), "{rows}");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.diff_file_only(), Some(1), "one row up of those listed");
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.diff_file_only(), None, "All files stays listed");
+        let files = app.commit_files_region().unwrap();
+        click(&mut app, files.x + 2, files.y + 1 + 2);
+        assert_eq!(app.diff_file_only(), Some(2), "the third row listed is three.rs");
+        wheel_up(&mut app, files.x + 2, files.y + 2);
+        assert_eq!(app.diff_file_only(), Some(1));
+        press(&mut app, KeyCode::Char('z'));
+        assert!(!app.diff_look.file_find.only);
+
+        // `Esc` in the bar: the search and the pick from before it.
+        press(&mut app, KeyCode::Char('/'));
+        press_all(&mut app, &[KeyCode::Char('o'), KeyCode::Char('n')]);
+        assert_eq!(app.diff_file_only(), Some(0), "one.rs");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!((app.diff_file_only(), app.diff_look.file_find.text.as_str()), (Some(1), "t"));
+        // `Esc` on a search that is kept drops it, as `Z` does, and the
+        // focus stays; the next `Esc` is the view's own.
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.diff_look.file_find.active());
+        assert_eq!(app.commit_list_focus, CommitListFocus::Files);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.commit_list_focus, CommitListFocus::List);
+        app.commit_list_focus = CommitListFocus::Files;
+        // A search without a match moves nothing.
+        press(&mut app, KeyCode::Char('/'));
+        press_all(&mut app, &[KeyCode::Char('q'), KeyCode::Char('q')]);
+        assert_eq!(app.diff_file_only(), Some(1));
+    }
+
+    /// A right click on a file of the Files column opens the menu of
+    /// that file and leaves the pick alone; `.` opens it for the pick.
+    /// "All files" has the search only.
+    #[test]
+    fn the_menu_of_a_file_is_about_the_file_under_the_click() {
+        use ContextMenuAction::*;
+        let mut app = list_with_diff(10, "mouse-file-menu");
+        give_diff(&mut app);
+        let files = app.commit_files_region().unwrap();
+        right_click(&mut app, files.x + 2, files.y + 1 + 2);
+        assert_eq!(app.diff_file_only(), None, "the pick stays");
+        assert_eq!(app.menu_file.as_ref().map(|file| file.path.as_str()), Some("two.rs"));
+        let actions = app.context_menu.as_ref().unwrap().actions.clone();
+        for entry in [CopyFilePath, CopyFileName, FindFileInHistory, ShowOnlyFile, FindFile] {
+            assert!(actions.contains(&entry), "{entry:?} in {actions:?}");
+        }
+        // No search is kept, and the file is not in a working tree.
+        for entry in [FileFindNext, FileFindDrop, ShowAllFiles, StageFile, OpenInEditor] {
+            assert!(!actions.contains(&entry), "{entry:?} in {actions:?}");
+        }
+        choose(&mut app, ShowOnlyFile);
+        assert_eq!(app.diff_file_only(), Some(1));
+
+        // `.` on the pick: it is shown alone, and a search is kept now.
+        app.commit_list_focus = CommitListFocus::Files;
+        app.diff_look.file_find.text = "t".into();
+        press(&mut app, KeyCode::Char('.'));
+        let menu = app.context_menu.as_ref().unwrap();
+        assert_eq!((menu.x, menu.y), (files.x + 1, files.y + 1));
+        let actions = menu.actions.clone();
+        for entry in [ShowAllFiles, FindFile, FileFindNext, FileFindPrevious, FileFindOnly, FileFindDrop] {
+            assert!(actions.contains(&entry), "{entry:?} in {actions:?}");
+        }
+        choose(&mut app, FileFindNext);
+        assert_eq!(app.diff_file_only(), Some(2));
+        press(&mut app, KeyCode::Char('.'));
+        choose(&mut app, ShowAllFiles);
+        assert_eq!(app.diff_file_only(), None);
+
+        right_click(&mut app, files.x + 2, files.y + 1);
+        let menu = app.context_menu.as_ref().unwrap();
+        assert_eq!(menu.actions, [FindFile, FileFindNext, FileFindPrevious, FileFindOnly, FileFindDrop]);
+        assert_eq!(app.menu_file, None);
+        choose(&mut app, FileFindDrop);
+        assert!(!app.diff_look.file_find.active());
+
+        // "Find this file in history": the File field of the search alone.
+        right_click(&mut app, files.x + 2, files.y + 1 + 3);
+        choose(&mut app, FindFileInHistory);
+        let file = crate::app::features::search::SearchField::File.index();
+        assert_eq!(app.search.values[file], "three.rs");
+        assert_eq!(app.search.values.iter().filter(|value| !value.is_empty()).count(), 1);
+    }
+
+    /// The menu of the patch pane: its search (with the hops while one
+    /// is kept) and `path:line` of the line under the click.
+    #[test]
+    fn the_menu_of_the_patch_knows_the_line_under_the_click() {
+        use ContextMenuAction::*;
+        let mut app = list_with_diff(10, "mouse-diff-menu");
+        give_diff(&mut app);
+        let (_, patch) = app.commit_diff_regions().unwrap();
+        // The tenth line of the patch: `+line of two.rs`, line 1 of it.
+        right_click(&mut app, patch.x + 2, patch.y + 1 + 9);
+        let file = app.menu_file.clone().unwrap();
+        assert_eq!((file.path.as_str(), file.line), ("two.rs", Some(1)));
+        let actions = app.context_menu.take().unwrap().actions;
+        assert_eq!(actions[..2], [FindInDiff, CopyFilePathLine], "{actions:?}");
+        assert!(actions.contains(&CopyHash));
+        // A header is no line of the file; a search that is kept can hop.
+        app.diff_look.find.text = "line".into();
+        right_click(&mut app, patch.x + 2, patch.y + 1);
+        let actions = app.context_menu.take().unwrap().actions;
+        assert_eq!(
+            actions[..6],
+            [FindInDiff, DiffFindNext, DiffFindPrevious, DiffFindOnly, DiffFindDrop, CopyHash],
+            "{actions:?}"
+        );
+    }
+
     /// The menu is moved back onto the screen when it is opened near the
     /// right or the bottom edge.
     #[test]
@@ -2107,7 +2298,7 @@ mod tests {
         right_click(&mut app, 99, 2 + 17);
         let rect = app.context_menu_rect().unwrap();
         assert!(rect.right() <= 100 && rect.bottom() <= 30, "{rect:?}");
-        assert_eq!(usize::from(rect.height), 17 + 2 + 2, "items, separators, border");
+        assert_eq!(usize::from(rect.height), 18 + 3 + 2, "items, separators, border");
         let rows = screen(&mut app, 100, 30);
         assert!(rows.join("\n").contains("Reset branch to here"));
     }

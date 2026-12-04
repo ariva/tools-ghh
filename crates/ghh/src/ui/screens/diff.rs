@@ -6,7 +6,7 @@ use crate::app::models::DiffLook;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -50,13 +50,32 @@ struct Window {
 
 /// Lays out the lines from `scroll` on into a pane of `width` x `height`
 /// cells (borders already taken off).
+///
+/// A diff folded to the matches of its search (`look.find`) is laid out
+/// in place of `lines`, with the line numbers the whole text has.
+#[cfg(test)]
 fn window(lines: &[String], scroll: usize, width: u16, height: u16, look: &DiffLook) -> Window {
+    let folded = look.find.folded(lines);
+    window_of(folded.map_or(lines, |fold| &fold.lines), scroll, width, height, look, folded.map(|fold| &fold.numbers[..]))
+}
+
+/// `window` for the text as it is; `known`: the line numbers of
+/// `lines`, when they are not to be counted from its hunk headers.
+fn window_of(
+    lines: &[String],
+    scroll: usize,
+    width: u16,
+    height: u16,
+    look: &DiffLook,
+    known: Option<&[(Option<usize>, Option<usize>)]>,
+) -> Window {
     let start = scroll.min(lines.len());
     // A line takes one row at least: no more lines than rows are needed.
     let end = start.saturating_add(usize::from(height)).min(lines.len());
-    let numbers = match look.numbers {
-        true => line_numbers(lines, start, end),
-        false => Vec::new(),
+    let numbers = match (look.numbers, known) {
+        (true, Some(known)) => known.get(start..end).unwrap_or(&[]).to_vec(),
+        (true, None) => line_numbers(lines, start, end),
+        (false, _) => Vec::new(),
     };
     // As wide as the largest number of the window, twice, and a blank
     // after each.
@@ -89,14 +108,26 @@ fn window(lines: &[String], scroll: usize, width: u16, height: u16, look: &DiffL
         let style = line_style(line);
         let text: Vec<char> = sanitize_diff_line(line).chars().collect();
         out.longest = out.longest.max(text.len());
+        // The occurrences of the search in this line, the current one apart.
+        let found = look.find.on_line(start + index);
+        let current = look.find.current.and_then(|at| look.find.matches.get(at));
+        // The search for a file is over whole paths, and a files pane
+        // cuts them: the headers of the files here show what it found.
+        let in_path = match found.is_empty() {
+            true => file_find_marks(line, &text, &look.file_find.text),
+            false => Vec::new(),
+        };
+        let found = if in_path.is_empty() { found } else { &in_path[..] };
+        let marked = |from: usize, to: usize| -> Vec<Span<'static>> {
+            marked_spans(&text, from, to, style, found, current)
+        };
         let mut spans = Vec::new();
         if gutter > 0 {
             let (old, new) = numbers.get(index).copied().unwrap_or((None, None));
             spans.push(Span::styled(format!("{}{}", number(old), number(new)), muted));
         }
         if !look.wrap {
-            let shown: String = text.iter().skip(look.shift).take(room).collect();
-            spans.push(Span::styled(shown, style));
+            spans.extend(marked(look.shift, look.shift.saturating_add(room)));
             out.rows.push(Line::from(spans));
             continue;
         }
@@ -106,29 +137,87 @@ fn window(lines: &[String], scroll: usize, width: u16, height: u16, look: &DiffL
         // ponytail: counted in characters, as everywhere here; a line of
         // double-width characters is cut by the pane. unicode-width if
         // that is ever seen.
-        let first: String = text.iter().take(room).collect();
-        spans.push(Span::styled(first, style));
+        spans.extend(marked(0, room));
         out.rows.push(Line::from(spans));
         let rest_room = room.saturating_sub(1).max(1);
-        for chunk in text.get(room..).unwrap_or(&[]).chunks(rest_room) {
+        let mut from = room;
+        while from < text.len() {
             let mut spans = Vec::new();
             if gutter > 0 {
                 spans.push(Span::raw(" ".repeat(gutter)));
             }
             spans.push(Span::styled("\u{21aa}", muted));
-            spans.push(Span::styled(chunk.iter().collect::<String>(), style));
+            spans.extend(marked(from, from + rest_room));
             out.rows.push(Line::from(spans));
+            from += rest_room;
         }
     }
     out.rows.truncate(usize::from(height));
     out
 }
 
+/// What the search for a file (`text`) finds in the path of a file
+/// header (`diff --git a/x b/x`, `--- a/x`, `+++ b/x`), as matches of
+/// that line for `marked_spans`. `shown` is the line as it is drawn.
+fn file_find_marks(line: &str, shown: &[char], text: &str) -> Vec<crate::app::features::diff_find::Match> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    // The words before the path are no part of it.
+    let Some(skip) = ["diff --git ", "--- ", "+++ "].iter().find(|start| line.starts_with(**start)).map(|start| start.len())
+    else {
+        return Vec::new();
+    };
+    let path: String = shown.iter().skip(skip).collect();
+    crate::app::features::file_find::path_ranges(&path, text)
+        .into_iter()
+        .map(|(from, to)| (0, (from + skip) as u32, (to + skip) as u32))
+        .collect()
+}
+
+/// The characters `from..to` of a line (as far as it goes) in `style`,
+/// the occurrences of the search (`found`, of this line) on a ground of
+/// their own: black on yellow, the `current` one white on magenta. The
+/// colour of the line says added or removed; the ground says found.
+fn marked_spans(
+    text: &[char],
+    from: usize,
+    to: usize,
+    style: Style,
+    found: &[crate::app::features::diff_find::Match],
+    current: Option<&crate::app::features::diff_find::Match>,
+) -> Vec<Span<'static>> {
+    let to = to.min(text.len());
+    let from = from.min(to);
+    let piece = |a: usize, b: usize, style: Style| Span::styled(text[a..b].iter().collect::<String>(), style);
+    let mut spans = Vec::new();
+    let mut at = from;
+    for hit in found {
+        let (start, end) = ((hit.1 as usize).max(at), (hit.2 as usize).min(to));
+        if start >= end {
+            continue;
+        }
+        if start > at {
+            spans.push(piece(at, start, style));
+        }
+        let ground = match current == Some(hit) {
+            true => Style::default().fg(Color::White).bg(Color::Magenta).add_modifier(Modifier::BOLD),
+            false => Style::default().fg(Color::Black).bg(Color::Yellow),
+        };
+        spans.push(piece(start, end, ground));
+        at = end;
+    }
+    if at < to || spans.is_empty() {
+        spans.push(piece(at, to, style));
+    }
+    spans
+}
+
 /// The old and the new line number of each of `lines[start..end]`, as
 /// the hunk headers (`@@ -12,7 +12,9 @@`) give them. `None` where a line
 /// is not a line of a file: headers, binary notes, the text before the
 /// first file; a removed line has no new number, an added one no old.
-fn line_numbers(lines: &[String], start: usize, end: usize) -> Vec<(Option<usize>, Option<usize>)> {
+pub(crate) fn line_numbers(lines: &[String], start: usize, end: usize) -> Vec<(Option<usize>, Option<usize>)> {
     // `@@ -12,7 +12,9 @@` -> (12, 7, 12, 9); a count left out is 1. The
     // `@@@` of a merge has more than two sides: no numbers there.
     fn hunk(line: &str) -> Option<(usize, usize, usize, usize)> {
@@ -203,6 +292,12 @@ pub fn render_diff_pane(
     look: &mut DiffLook,
 ) {
     let (width, height) = (area.width.saturating_sub(2), area.height.saturating_sub(2));
+    // Folded to the matches of the search: that text in place of `lines`.
+    // Taken out for the frame: `look` is written to while it is drawn.
+    let fold = look.find.fold.take();
+    let folded = fold.as_ref().filter(|fold| fold.is_of(lines));
+    let known = folded.map(|fold| &fold.numbers[..]);
+    let lines = folded.map_or(lines, |fold| &fold.lines[..]);
     // Another commit, another file: back to the first column.
     let shown = (lines.as_ptr() as usize, lines.len());
     if look.shown != shown {
@@ -212,35 +307,80 @@ pub fn render_diff_pane(
     if look.wrap {
         look.shift = 0;
     }
-    let mut drawn = window(lines, scroll, width, height, look);
+    let mut drawn = window_of(lines, scroll, width, height, look, known);
     // The sideways position stops where the longest line of the window
     // ends at the right border.
     let room = usize::from(width).saturating_sub(usize::from(drawn.gutter)).max(1);
     let furthest = drawn.longest.saturating_sub(room);
     if look.shift > furthest {
         look.shift = furthest;
-        drawn = window(lines, scroll, width, height, look);
+        drawn = window_of(lines, scroll, width, height, look, known);
     }
     look.gutter = drawn.gutter;
+    (look.columns, look.lines_drawn) = (room, drawn.first_row_of.len());
     // Text is cut off at the left: the border under it says from which
     // column on (the upper one is full of the title in a narrow pane).
     let block = match look.shift {
         0 => block,
         shift => block.title_bottom(Line::from(format!(" \u{2039} col {} ", shift + 1)).right_aligned()),
     };
+    let block = find_bar(block, look, usize::from(width), folded.is_some());
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(drawn.rows).block(block), area);
     overlay_pictures(frame, lines, scroll, area, &drawn.first_row_of);
+    look.find.fold = fold;
+}
+
+/// The search of the diff on the lower border of its pane: the text
+/// searched for (with a cursor while it is typed), then how many
+/// matches there are and which one is the current; in red when the diff
+/// has no such text. All in one place: the title above is full in a
+/// narrow pane.
+fn find_bar<'a>(block: Block<'a>, look: &DiffLook, width: usize, folded: bool) -> Block<'a> {
+    let find = &look.find;
+    if !find.active() {
+        return block;
+    }
+    const LABEL: &str = " find: ";
+    let muted = Style::default().fg(crate::ui::helpers::MUTED);
+    let none = !find.text.is_empty() && find.matches.is_empty();
+    let said = Style::default().fg(if none { Color::Red } else { Color::Yellow });
+    let counter = find.counter().map_or(String::new(), |counter| format!(" \u{b7} {counter} "));
+    let mut spans = vec![Span::styled(LABEL, said)];
+    match &find.input {
+        Some(input) => {
+            const HINT: &str = " Enter: keep  Esc: back ";
+            // What the border leaves for the text; a long one scrolls.
+            let room = width.saturating_sub(LABEL.len() + counter.chars().count() + HINT.len()).max(4);
+            spans.extend(crate::ui::helpers::cursor_spans(&find.text, input.cursor, room, Style::default()));
+            spans.push(Span::styled(counter, said));
+            spans.push(Span::styled(HINT, muted));
+        }
+        None => {
+            spans.push(Span::styled(find.text.clone(), Style::default()));
+            spans.push(Span::styled(counter, said));
+            if folded {
+                spans.push(Span::styled("\u{b7} only matches (z: all) ", muted));
+            }
+            if let Some(note) = find.note {
+                spans.push(Span::styled(format!("({note}) "), muted));
+            }
+        }
+    }
+    block.title_bottom(Line::from(spans))
 }
 
 /// How many lines of the diff the pane shows from `scroll` on: fewer
 /// than its rows when lines are wrapped. For the title (`diff_label`).
 fn lines_shown(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) -> usize {
+    let folded = look.find.folded(lines);
+    let known = folded.map(|fold| &fold.numbers[..]);
+    let lines = folded.map_or(lines, |fold| &fold.lines[..]);
     let (width, height) = (area.width.saturating_sub(2), area.height.saturating_sub(2));
     if !look.wrap {
         return lines.len().saturating_sub(scroll).min(usize::from(height));
     }
-    let drawn = window(lines, scroll, width, height, look);
+    let drawn = window_of(lines, scroll, width, height, look, known);
     // A last line that did not get all its rows still counts as shown.
     drawn.first_row_of.len()
 }
@@ -248,6 +388,7 @@ fn lines_shown(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) -> 
 /// The scroll label of a diff pane (see `scroll_label`), which counts
 /// the lines really shown when long lines are wrapped.
 pub fn diff_label(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) -> String {
+    let lines = look.find.folded(lines).map_or(lines, |fold| &fold.lines[..]);
     if !look.wrap {
         return scroll_label(scroll, lines.len(), area.height);
     }
@@ -263,13 +404,16 @@ pub fn diff_label(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) 
 /// The furthest a diff pane scrolls: the last line on the last row. With
 /// wrapped lines that is found by filling the pane from the end.
 pub fn last_scroll(lines: &[String], area: Rect, look: &DiffLook) -> usize {
+    let folded = look.find.folded(lines);
+    let known = folded.map(|fold| &fold.numbers[..]);
+    let lines = folded.map_or(lines, |fold| &fold.lines[..]);
     let (width, height) = (area.width.saturating_sub(2), usize::from(area.height.saturating_sub(2)).max(1));
     if !look.wrap {
         return lines.len().saturating_sub(height);
     }
     // Rows a line takes, as `window` lays it out. Only the last lines
     // are asked: a pane of rows at most.
-    let gutter = window(lines, lines.len().saturating_sub(height), width, height as u16, look).gutter;
+    let gutter = window_of(lines, lines.len().saturating_sub(height), width, height as u16, look, known).gutter;
     let room = usize::from(width).saturating_sub(usize::from(gutter)).max(1);
     let rows_of = |line: &String| {
         if line.starts_with(crate::git::binary::PICTURE_ROW) {
@@ -421,7 +565,7 @@ fn true_colour() -> bool {
 /// The colour of a diff line, by what it is: added, removed, hunk
 /// header, file header, binary file note, the loading placeholder.
 fn line_style(line: &str) -> Style {
-    if line == "Loading commit data..." {
+    if line == "Loading commit data..." || line.starts_with(crate::app::features::diff_find::GAP) {
         Style::default().fg(crate::ui::helpers::MUTED)
     // `+++` / `---` are file headers, not added or removed lines.
     } else if line.starts_with('+') && !line.starts_with("+++") {
@@ -452,7 +596,7 @@ fn line_style(line: &str) -> Style {
 /// A diff line that is safe to draw: tabs become four spaces, and any other
 /// control character becomes the replacement character — a file's bytes must not reach the
 /// terminal as escape sequences.
-fn sanitize_diff_line(line: &str) -> String {
+pub(crate) fn sanitize_diff_line(line: &str) -> String {
     let mut sanitized = String::with_capacity(line.len());
     for character in line.chars() {
         match character {
@@ -724,6 +868,123 @@ mod look_tests {
             .collect()
     }
 
+    /// The pieces of the rows that stand on a ground (a match of the
+    /// search), with that ground.
+    fn grounds(lines: &[String], scroll: usize, width: u16, look: &DiffLook) -> Vec<(String, ratatui::style::Color)> {
+        (window(lines, scroll, width, 20, look).rows.iter())
+            .flat_map(|row| row.spans.iter())
+            .filter_map(|span| Some((span.content.to_string(), span.style.bg?)))
+            .collect()
+    }
+
+    /// The matches of the search stand on a yellow ground, the current
+    /// one on magenta: also in a line cut at the left, in a wrapped
+    /// line (where a match may be cut in two by the border), and behind
+    /// line numbers. The colour of the line stays around them.
+    #[test]
+    fn matches_of_the_search_are_marked_in_the_text() {
+        use crate::app::features::diff_find::find_matches;
+        use ratatui::style::Color::{Magenta, Yellow};
+        let lines = two_hunks();
+        let mut look = DiffLook::default();
+        look.find.text = "eleven".into();
+        look.find.matches = find_matches(&lines, "eleven").0;
+        assert_eq!(look.find.matches, [(8, 1, 7), (9, 1, 7)]);
+        look.find.current = Some(1);
+        let both = [("eleven".to_string(), Yellow), ("eleven".to_string(), Magenta)];
+        assert_eq!(grounds(&lines, 0, 60, &look), both);
+        // The rest of the line keeps its colour and its text.
+        let row = &window(&lines, 9, 60, 20, &look).rows[0];
+        let texts: Vec<&str> = row.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(texts, ["+", "eleven", ", changed"]);
+        assert_eq!(row.spans[2].style.fg, Some(ratatui::style::Color::Green));
+
+        // Behind line numbers.
+        look.numbers = true;
+        assert_eq!(grounds(&lines, 0, 60, &look), both);
+        // Cut at the left in the middle of the word.
+        look.shift = 4;
+        assert_eq!(grounds(&lines, 0, 60, &look), [("ven".to_string(), Yellow), ("ven".to_string(), Magenta)]);
+        // Wrapped at four columns of text: `-ele` / `ven`.
+        look.shift = 0;
+        look.numbers = false;
+        look.wrap = true;
+        let wrapped = grounds(&lines, 8, 4, &look);
+        assert_eq!(wrapped[..2], [("ele".to_string(), Yellow), ("ven".to_string(), Yellow)]);
+
+        // No search: one span a line, as before.
+        let plain = DiffLook::default();
+        assert!(grounds(&lines, 0, 60, &plain).is_empty());
+        assert_eq!(window(&lines, 9, 60, 20, &plain).rows[0].spans.len(), 1);
+    }
+
+    /// `z`: the pane shows the folded text in place of the whole one,
+    /// with the line numbers the lines have in the whole text, and says
+    /// so on its border; the label counts the folded lines.
+    #[test]
+    fn a_folded_diff_is_drawn_with_the_numbers_of_the_whole_text() {
+        use crate::app::features::diff_find::{find_matches, fold_lines};
+        let lines = two_hunks();
+        let mut look = DiffLook { numbers: true, ..Default::default() };
+        look.find.text = "forty-one".into();
+        let (fold, matches) = fold_lines(&lines, &find_matches(&lines, "forty-one").0);
+        look.find.matches = matches;
+        look.find.fold = Some(fold);
+        let rows = drawn(&lines, 0, 60, 9, &mut look);
+        assert_eq!(
+            inside(&rows),
+            [
+                "        \u{22ef} 2 lines",
+                "        diff --git a/a.rs b/a.rs",
+                "        \u{22ef} 11 lines",
+                " 40  41  forty",
+                " 41     --- a line that starts with two dashes, removed",
+                "     42 +forty-one",
+                "        \\ No newline at end of file",
+            ]
+        );
+        assert!(rows[8].contains("find: forty-one \u{b7} 1 match \u{b7} only matches (z: all)"), "{}", rows[8]);
+        assert_eq!(diff_label(&lines, 0, Rect::new(0, 0, 60, 9), &look), "87% - 1:7 / 8");
+        assert_eq!(last_scroll(&lines, Rect::new(0, 0, 60, 9), &look), 1);
+        assert!(look.find.fold.is_some(), "put back after the frame");
+        // Another text in the pane: the fold is not its.
+        let other = two_hunks();
+        assert_eq!(inside(&drawn(&other, 0, 60, 9, &mut look))[0], "        commit 1234");
+    }
+
+    /// The search is on the lower border of the pane: its text, how
+    /// many matches and which one, the keys while it is typed; a pane
+    /// without a search has none of it.
+    #[test]
+    fn the_border_says_what_is_searched_and_how_many_there_are() {
+        use crate::app::features::diff_find::{FindInput, find_matches};
+        let lines = two_hunks();
+        let mut look = DiffLook::default();
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(!rows[7].contains("find"), "{rows:?}");
+
+        look.find.text = "eleven".into();
+        look.find.matches = find_matches(&lines, "eleven").0;
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(rows[7].starts_with("\u{2514} find: eleven \u{b7} 2 matches \u{2500}"), "{}", rows[7]);
+        // The frame says what it showed: a match outside is scrolled to.
+        assert_eq!((look.columns, look.lines_drawn), (58, 6));
+
+        look.find.current = Some(0);
+        look.find.note = Some("went on from the top");
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(rows[7].contains("find: eleven \u{b7} match 1 / 2 (went on from the top)"), "{}", rows[7]);
+
+        look.find.input = Some(FindInput::default());
+        look.find.text = "zz".into();
+        look.find.matches.clear();
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(rows[7].contains("find: zz") && rows[7].contains("\u{b7} no match  Enter: keep  Esc: back"), "{}", rows[7]);
+        // A pane too narrow for all of it still shows the text typed.
+        let rows = drawn(&lines, 0, 24, 8, &mut look);
+        assert!(rows[7].contains("find: zz"), "{}", rows[7]);
+    }
+
     /// Old and new numbers follow the hunk headers: context lines have
     /// both, a removed line the old one, an added line the new one;
     /// headers and "\ No newline" have none. A removed line that starts
@@ -761,6 +1022,20 @@ mod look_tests {
 
     /// The numbers stand before the text, old then new, and take no room
     /// when they are off.
+    /// The search for a file marks what it finds in the paths of the
+    /// file headers, not in the words before them nor in other lines.
+    #[test]
+    fn a_file_search_marks_the_paths_of_the_file_headers() {
+        let marks = |line: &str, text: &str| {
+            let shown: Vec<char> = line.chars().collect();
+            super::file_find_marks(line, &shown, text)
+        };
+        assert_eq!(marks("diff --git a/src/git/mod.rs b/src/git/mod.rs", "git"), [(0, 17, 20), (0, 34, 37)]);
+        assert_eq!(marks("+++ b/src/Features/help.rs", "feat"), [(0, 10, 14)]);
+        assert_eq!(marks("+let features = 1;", "feat"), []);
+        assert_eq!(marks("--- a/src/app.rs", ""), []);
+    }
+
     #[test]
     fn numbers_are_drawn_before_the_text() {
         let lines = two_hunks();

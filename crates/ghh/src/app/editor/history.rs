@@ -13,6 +13,8 @@ pub enum InputKind {
     Message,
     Branch,
     Tag,
+    /// What was searched for inside a diff (the find bar).
+    Find,
 }
 
 /// One remembered text, as it is written to the file.
@@ -32,6 +34,7 @@ struct Lists {
     messages: Vec<Entry>,
     branches: Vec<Entry>,
     tags: Vec<Entry>,
+    finds: Vec<Entry>,
 }
 
 impl Lists {
@@ -41,13 +44,14 @@ impl Lists {
             InputKind::Message => &mut self.messages,
             InputKind::Branch => &mut self.branches,
             InputKind::Tag => &mut self.tags,
+            InputKind::Find => &mut self.finds,
         }
     }
 
     /// The three lists, for what counts across them: the newest use and
     /// the limit.
-    fn all(&mut self) -> [&mut Vec<Entry>; 3] {
-        [&mut self.messages, &mut self.branches, &mut self.tags]
+    fn all(&mut self) -> [&mut Vec<Entry>; 4] {
+        [&mut self.messages, &mut self.branches, &mut self.tags, &mut self.finds]
     }
 }
 
@@ -116,6 +120,7 @@ impl InputHistory {
             InputKind::Message => &self.lists.messages,
             InputKind::Branch => &self.lists.branches,
             InputKind::Tag => &self.lists.tags,
+            InputKind::Find => &self.lists.finds,
         };
         let mut sorted: Vec<&Entry> = list.iter().collect();
         sorted.sort_by_key(|entry| std::cmp::Reverse(entry.used));

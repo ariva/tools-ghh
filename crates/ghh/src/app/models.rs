@@ -428,6 +428,48 @@ pub enum ContextMenuAction {
     SquashFromHere,
     /// Soft reset of the current branch to this commit.
     ResetSoftHere,
+    /// Open the find bar of the diff pane (`/` there, `Ctrl+F`).
+    FindInDiff,
+    // The search of the diff that is kept: `n`, `N`, `z` (one of the
+    // two, by what the pane shows) and `Z`.
+    DiffFindNext,
+    DiffFindPrevious,
+    DiffFindOnly,
+    DiffFindAll,
+    DiffFindDrop,
+    /// Open the find bar of the files pane (`/` there).
+    FindFile,
+    // The search for a file that is kept, as for the diff.
+    FileFindNext,
+    FileFindPrevious,
+    FileFindOnly,
+    FileFindAll,
+    FileFindDrop,
+    /// Open the search of the commit list (`/` there).
+    SearchCommits,
+    // The search of the commit list that has matches: `n`, `N`, `z`, `Z`.
+    SearchNext,
+    SearchPrevious,
+    SearchOnly,
+    SearchAll,
+    SearchDrop,
+    // About the file the menu was opened on (`App::menu_file`).
+    /// Its path from the root of the repository.
+    CopyFilePath,
+    /// Root of the repository + that path.
+    CopyFileFullPath,
+    CopyFileName,
+    /// `path:line` of the diff line the menu was opened on.
+    CopyFilePathLine,
+    /// Search the commit list for the commits that changed the file.
+    FindFileInHistory,
+    /// Narrow the patch to the file; `ShowAllFiles` shows all again.
+    ShowOnlyFile,
+    ShowAllFiles,
+    /// Staging: what `Space` does with the file.
+    StageFile,
+    /// Hand the terminal to `$VISUAL` / `$EDITOR` with the file.
+    OpenInEditor,
 }
 
 impl ContextMenuAction {
@@ -447,12 +489,74 @@ impl ContextMenuAction {
         )
     }
 
+    /// Which block of the menu the entry is in; a separator is drawn
+    /// between two blocks. 0: what the menus always had.
+    pub fn block(self) -> u8 {
+        match self {
+            Self::FindInDiff
+            | Self::DiffFindNext
+            | Self::DiffFindPrevious
+            | Self::DiffFindOnly
+            | Self::DiffFindAll
+            | Self::DiffFindDrop => 1,
+            Self::FindFile
+            | Self::FileFindNext
+            | Self::FileFindPrevious
+            | Self::FileFindOnly
+            | Self::FileFindAll
+            | Self::FileFindDrop => 2,
+            Self::SearchCommits
+            | Self::SearchNext
+            | Self::SearchPrevious
+            | Self::SearchOnly
+            | Self::SearchAll
+            | Self::SearchDrop => 3,
+            Self::CopyFilePath
+            | Self::CopyFileFullPath
+            | Self::CopyFileName
+            | Self::CopyFilePathLine
+            | Self::FindFileInHistory
+            | Self::ShowOnlyFile
+            | Self::ShowAllFiles
+            | Self::StageFile
+            | Self::OpenInEditor => 4,
+            _ => 0,
+        }
+    }
+
     /// The text of the entry, with the key that does the same from the
     /// list where there is one. Only the paste entry reads differently
     /// without a clipboard.
     pub fn label(self, clipboard_available: bool) -> &'static str {
         match self {
             Self::CopySelection => "Copy selection  Ctrl+C",
+            Self::FindInDiff => "Find in diff\u{2026}  /",
+            Self::DiffFindNext => "Next match  n",
+            Self::DiffFindPrevious => "Previous match  N",
+            Self::DiffFindOnly => "Only lines with matches  z",
+            Self::DiffFindAll => "All lines  z",
+            Self::DiffFindDrop => "Drop the search  Z",
+            Self::FindFile => "Find file\u{2026}  /",
+            Self::FileFindNext => "Next file found  n",
+            Self::FileFindPrevious => "Previous file found  N",
+            Self::FileFindOnly => "Only files found  z",
+            Self::FileFindAll => "All files  z",
+            Self::FileFindDrop => "Drop the file search  Z",
+            Self::SearchCommits => "Search commits\u{2026}  /",
+            Self::SearchNext => "Next commit found  n",
+            Self::SearchPrevious => "Previous commit found  N",
+            Self::SearchOnly => "Only commits found  z",
+            Self::SearchAll => "All commits  z",
+            Self::SearchDrop => "Drop the search  Z",
+            Self::CopyFilePath => "Copy relative path",
+            Self::CopyFileFullPath => "Copy full path",
+            Self::CopyFileName => "Copy file name",
+            Self::CopyFilePathLine => "Copy path:line",
+            Self::FindFileInHistory => "Find this file in history",
+            Self::ShowOnlyFile => "Show only this file",
+            Self::ShowAllFiles => "Show all files",
+            Self::StageFile => "Stage / unstage  Space",
+            Self::OpenInEditor => "Open in editor",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",
             Self::CopyHash => "Copy hash",
@@ -502,6 +606,8 @@ impl ContextMenuState {
                     self.actions[index + 1],
                     ContextMenuAction::ViewDetails | ContextMenuAction::HideDetails
                 )
+                // Between two blocks (the search of a pane, the entries of a file).
+                || self.actions[index].block() != self.actions[index + 1].block()
                 // The danger fence: safe actions above, history-rewriting below.
                 || (!self.actions[index].is_destructive()
                     && self.actions[index + 1].is_destructive()))
@@ -936,7 +1042,7 @@ mod menu_and_view_tests {
 /// stands sideways. Wrapping and line numbers are settings (`diff_wrap`,
 /// `diff_line_numbers`), the same for every pane; the rest is what the
 /// last frame drew.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DiffLook {
     /// Long lines go on in the next rows.
     pub wrap: bool,
@@ -951,4 +1057,15 @@ pub struct DiffLook {
     /// Columns the line numbers took in the last frame: no text there,
     /// so a selection by the mouse starts after them.
     pub gutter: u16,
+    /// Columns of text the pane had in the last frame (the line numbers
+    /// taken off), and how many lines of the diff it showed: a match of
+    /// the search outside of these is scrolled to.
+    pub columns: usize,
+    pub lines_drawn: usize,
+    /// The search inside the diff on screen (`features::diff_find`):
+    /// its matches are marked in the text, its bar is on the lower border.
+    pub find: crate::app::features::diff_find::DiffFind,
+    /// The search for a file in the files pane on screen
+    /// (`features::file_find`).
+    pub file_find: crate::app::features::file_find::FileFind,
 }

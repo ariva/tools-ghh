@@ -403,7 +403,10 @@ impl App {
         if self.diff_file_only().is_some() {
             return None;
         }
-        super::diff_files::file_scrolled_into(self.selected_diff_files(), self.commit_diff_scroll)
+        // A diff folded to the matches of its search: the line of the
+        // whole text the pane is at.
+        let line = self.diff_look.find.origin_line(self.commit_diff_scroll);
+        super::diff_files::file_scrolled_into(self.selected_diff_files(), line)
     }
 
     /// Rows of the Files column: "All files" first when there is more than

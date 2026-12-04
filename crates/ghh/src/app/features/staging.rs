@@ -1389,6 +1389,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// The file list: `/` finds a file, `z` lists only those found, and
+    /// the menu of a file stages it as `Space` does.
+    #[test]
+    fn a_file_is_found_in_the_file_list_and_staged_from_its_menu() {
+        use crate::app::models::ContextMenuAction;
+        use crate::git::refs::testing::repo;
+        use ratatui::layout::Rect;
+        let dir = repo("staging-file-find");
+        for n in 0..30 {
+            std::fs::write(dir.join(format!("file{n:02}.txt")), format!("content {n}\n")).unwrap();
+        }
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 120, 20))));
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        let press = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let selected = |app: &App| app.staging.as_ref().unwrap().selected_file().unwrap().path.clone();
+
+        press(&mut app, KeyCode::Char('/'));
+        for letter in "file1".chars() {
+            press(&mut app, KeyCode::Char(letter));
+        }
+        assert_eq!(selected(&app), "file10.txt");
+        assert!(!app.staging.as_ref().unwrap().has_staged(), "the letters are text, not keys");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(selected(&app), "file11.txt");
+        press(&mut app, KeyCode::End);
+        assert_eq!(selected(&app), "file19.txt", "the last one listed");
+        press(&mut app, KeyCode::Home);
+        assert_eq!(selected(&app), "file10.txt");
+
+        press(&mut app, KeyCode::Char('.'));
+        let menu = app.context_menu.as_mut().unwrap();
+        assert!(!menu.actions.contains(&ContextMenuAction::ShowOnlyFile));
+        assert!(menu.actions.contains(&ContextMenuAction::OpenInEditor), "the file is on disk");
+        menu.selected = menu.actions.iter().position(|entry| *entry == ContextMenuAction::StageFile).unwrap();
+        app.execute_context_menu_action();
+        let staging = app.staging.as_ref().unwrap();
+        let staged: Vec<&str> = (staging.files.iter())
+            .filter(|file| file.stage_state == git::StageState::Staged)
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(staged, ["file10.txt"]);
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     #[test]
     fn a_click_on_a_file_selects_it() {
         use crate::git::refs::testing::repo;
@@ -1427,6 +1478,9 @@ mod tests {
         mouse(&mut app, left, files.x + 5, files.y);
         mouse(&mut app, MouseEventKind::Down(MouseButton::Right), files.x + 5, files.y + 1);
         assert_eq!(selected(&app), "file03.txt");
+        // The right click opened the menu of the file under it.
+        assert_eq!(app.menu_file.as_ref().map(|file| file.path.as_str()), Some("file00.txt"));
+        assert!(app.context_menu.take().is_some());
         // A click in the diff pane moves the focus, not the selection.
         mouse(&mut app, left, diff.x + 5, diff.y + 2);
         assert_eq!(app.staging.as_ref().unwrap().focus, StagingFocus::Diff);

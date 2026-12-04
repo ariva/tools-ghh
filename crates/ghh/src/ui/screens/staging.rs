@@ -40,16 +40,21 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     // What a row has left for the path: borders, the "> " cursor column and
     // the "[M] " marker taken off; the state label comes off per file.
     let row_room = usize::from(rect.width).saturating_sub(2 + 2 + 4);
-    let (items, file_count) = {
+    // The search for a file: what it finds is marked in the paths; with
+    // `z` only the files found are listed.
+    let find = &app.diff_look.file_find;
+    let (items, file_count, found, picked) = {
         let staging = match app.staging.as_ref() {
             Some(s) => s,
             None => return,
         };
         let count = staging.files.len();
-        let items: Vec<ListItem<'static>> = staging
-            .files
-            .iter()
-            .map(|f| {
+        let found = staging.files.iter().filter(|f| !find.text.is_empty() && find.finds(&f.path)).count();
+        // The pick as a row of what is listed; none when `z` hides it.
+        let listed = || staging.files.iter().enumerate().filter(|(_, f)| find.lists(&f.path));
+        let picked = listed().position(|(index, _)| staging.list_state.selected() == Some(index));
+        let items: Vec<ListItem<'static>> = listed()
+            .map(|(_, f)| {
                 // A conflict is an unstaged file with status `U`.
                 let (ch_color, label) = match f.stage_state {
                     StageState::Staged if staging.added_submodules.contains(&f.path) => {
@@ -61,22 +66,31 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                     StageState::Untracked => (crate::ui::helpers::MUTED, " untracked"),
                     StageState::NestedRepo => (Color::Cyan, " git repository"),
                 };
-                let line = Line::from(vec![
+                let mut spans = vec![
                     Span::styled(
                         format!("[{}] ", f.status_char),
                         Style::default().fg(ch_color).add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(fit_path(&f.path, row_room.saturating_sub(label.len()))),
-                    Span::styled(label, Style::default().fg(ch_color)),
-                ]);
-                ListItem::new(line)
+                ];
+                spans.extend(super::files_column::found_path_spans(
+                    fit_path(&f.path, row_room.saturating_sub(label.len())),
+                    &f.path,
+                    Style::default(),
+                    find,
+                ));
+                spans.push(Span::styled(label, Style::default().fg(ch_color)));
+                ListItem::new(Line::from(spans))
             })
             .collect();
-        (items, count)
+        (items, count, found, picked)
     };
 
+    let title = match find.only {
+        true => format!(" Files ({found} / {file_count}) "),
+        false => format!(" Files ({file_count}) "),
+    };
     let file_block = Block::default()
-        .title(format!(" Files ({file_count}) "))
+        .title(title)
         .borders(Borders::ALL)
         .border_style(
             if app
@@ -90,6 +104,7 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                 Style::default().fg(crate::ui::helpers::MUTED)
             },
         );
+    let file_block = super::files_column::file_find_bar(file_block, find, usize::from(rect.width), found);
     let file_list = List::new(items)
         .block(file_block)
         .highlight_style(
@@ -98,11 +113,15 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol("> ");
-    frame.render_stateful_widget(
-        file_list,
-        rect,
-        &mut app.staging.as_mut().unwrap().list_state,
-    );
+    let state = &mut app.staging.as_mut().unwrap().list_state;
+    if !find.only {
+        return frame.render_stateful_widget(file_list, rect, state);
+    }
+    // `z`: the rows are those listed. The view keeps the pick as it
+    // counts the files; only where the list starts is taken back.
+    let mut listed_state = ratatui::widgets::ListState::default().with_offset(state.offset()).with_selected(picked);
+    frame.render_stateful_widget(file_list, rect, &mut listed_state);
+    *state.offset_mut() = listed_state.offset();
 }
 
 /// Diff pane for the selected file, scroll-labelled.

@@ -126,6 +126,15 @@ impl App {
                     lines.push("           changes) or All files; a click does the same".into());
                     lines.push("PgUp/PgDn  page list or scroll diff (also P / p)".into());
                     lines.push("Esc        focus back to the list (v hides the diff)".into());
+                    lines.push("/          in the diff pane: find a text in the diff (Ctrl+F from any".into());
+                    lines.push("           pane); it is marked as it is typed. Enter keeps it, Esc".into());
+                    lines.push("           goes back. n / N there: next / previous match (] / [ from".into());
+                    lines.push("           any pane); z: only the lines with a match, or all again;".into());
+                    lines.push("           Z or Esc drops the search. Small letters find either case.".into());
+                    lines.push("           In the files pane / finds a file by its path, with the same".into());
+                    lines.push("           n / N, z (only the files found) and Z. . or a right click on".into());
+                    lines.push("           a file or in the diff: its menu (copy the path, the file's".into());
+                    lines.push("           history, open in $EDITOR, the search)".into());
                     lines.push("~          diff: wrap long lines, or cut them at the border".into());
                     lines.push("#          diff: hide / show the line numbers (before, after)".into());
                     lines.push("Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into());
@@ -214,6 +223,15 @@ impl App {
                 "           stages nothing); a double click stages / unstages it,".into(),
                 "           as Space; the wheel moves the selection or".into(),
                 "           scrolls the diff; drag the border to resize".into(),
+                "/          in the diff pane: find a text in the diff (Ctrl+F from any".into(),
+                "           pane); it is marked as it is typed. Enter keeps it, Esc".into(),
+                "           goes back. n / N there: next / previous match (] / [ from".into(),
+                "           any pane); z: only the lines with a match, or all again;".into(),
+                "           Z or Esc drops the search. Small letters find either case.".into(),
+                "           In the files pane / finds a file by its path, with the same".into(),
+                "           n / N, z (only the files found) and Z. . or a right click on".into(),
+                "           a file or in the diff: its menu (copy the path, the file's".into(),
+                "           history, open in $EDITOR, the search)".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -354,6 +372,15 @@ impl App {
                 "           (as p); a click on a file shows only its changes;".into(),
                 "           the wheel moves or scrolls;".into(),
                 "           drag a border between panes to resize; saved on quit".into(),
+                "/          in the diff pane: find a text in the diff (Ctrl+F from any".into(),
+                "           pane); it is marked as it is typed. Enter keeps it, Esc".into(),
+                "           goes back. n / N there: next / previous match (] / [ from".into(),
+                "           any pane); z: only the lines with a match, or all again;".into(),
+                "           Z or Esc drops the search. Small letters find either case.".into(),
+                "           In the files pane / finds a file by its path, with the same".into(),
+                "           n / N, z (only the files found) and Z. . or a right click on".into(),
+                "           a file or in the diff: its menu (copy the path, the file's".into(),
+                "           history, open in $EDITOR, the search)".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -445,6 +472,15 @@ impl App {
                 "mouse      wheel over the changes scrolls them; a click on a".into(),
                 "           file shows only its changes; drag a border".into(),
                 "           between panes to resize, saved on quit".into(),
+                "/          in the diff pane: find a text in the diff (Ctrl+F from any".into(),
+                "           pane); it is marked as it is typed. Enter keeps it, Esc".into(),
+                "           goes back. n / N there: next / previous match (] / [ from".into(),
+                "           any pane); z: only the lines with a match, or all again;".into(),
+                "           Z or Esc drops the search. Small letters find either case.".into(),
+                "           In the files pane / finds a file by its path, with the same".into(),
+                "           n / N, z (only the files found) and Z. . or a right click on".into(),
+                "           a file or in the diff: its menu (copy the path, the file's".into(),
+                "           history, open in $EDITOR, the search)".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -474,6 +510,15 @@ impl App {
                 "mouse      click selects a ref or a commit; a double click on a".into(),
                 "           ref is Enter (switch); wheel moves or scrolls;".into(),
                 "           drag a border between panes to resize, saved on quit".into(),
+                "/          in the diff pane: find a text in the diff (Ctrl+F from any".into(),
+                "           pane); it is marked as it is typed. Enter keeps it, Esc".into(),
+                "           goes back. n / N there: next / previous match (] / [ from".into(),
+                "           any pane); z: only the lines with a match, or all again;".into(),
+                "           Z or Esc drops the search. Small letters find either case.".into(),
+                "           In the files pane / finds a file by its path, with the same".into(),
+                "           n / N, z (only the files found) and Z. . or a right click on".into(),
+                "           a file or in the diff: its menu (copy the path, the file's".into(),
+                "           history, open in $EDITOR, the search)".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -1028,8 +1073,11 @@ mod content_tests {
         assert!(!without.iter().any(|line| key_of(line) == Some("Tab")));
         app.show_commit_diff = true;
         let with = app.help_lines();
-        // Five lines about the panes, four about how the diff is shown.
-        assert_eq!(with.len(), without.len() + 9);
+        // Five lines about the panes, nine about finding a text in the
+        // diff, a file in the files and their menus, four about how the
+        // diff is shown.
+        assert_eq!(with.len(), without.len() + 18);
+        assert!(with.iter().any(|line| line.contains("find a text in the diff (Ctrl+F")));
         assert!(line_of(&with, "Tab").contains("switch focus"));
         assert!(line_of(&with, "~").contains("wrap long lines"));
         assert!(line_of(&with, "#").contains("line numbers"));

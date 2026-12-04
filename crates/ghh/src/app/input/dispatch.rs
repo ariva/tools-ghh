@@ -225,6 +225,15 @@ impl App {
             }
             return false;
         }
+        // The find bar of the diff: every key is text there or ends the
+        // typing, `h`, `?` and `q` included.
+        if self.diff_find_typing() {
+            return self.handle_diff_find_input(key);
+        }
+        // The find bar of a files pane, the same way.
+        if self.file_find_typing() {
+            return self.handle_file_find_input(key);
+        }
         // The message editors: letters are text there, so help is on F1,
         // and on ? in view mode, where ? is no text (h is cursor left).
         if let Some(insert) = self.message_editor_insert_mode()
@@ -287,7 +296,9 @@ impl App {
         }
         // How the diff on screen is shown: the same keys in every view
         // that has one.
-        if !typing && self.handle_diff_look_key(key) {
+        if !typing
+            && (self.handle_diff_look_key(key) || self.handle_diff_find_key(key) || self.handle_file_find_key(key))
+        {
             return false;
         }
         match self.mode() {
@@ -2665,6 +2676,7 @@ mod commit_list_tests {
                 NewTagHere,
                 PushUpToHere,
                 Pull,
+                SearchCommits,
                 EditCommit,
                 SquashFromHere,
                 ResetSoftHere,
@@ -2688,7 +2700,8 @@ mod commit_list_tests {
     }
 
     /// From the info and the patch pane the menu has the copy actions
-    /// only, and opens at that pane; the Files column has no menu.
+    /// (the patch pane its search first), and opens at that pane; the
+    /// Files column has no menu while its files are not read.
     #[test]
     fn dot_in_a_diff_pane_opens_the_copy_menu_of_that_pane() {
         let mut app = merges(3, "keys-menu-panes");
@@ -2701,7 +2714,11 @@ mod commit_list_tests {
             app.commit_list_focus = focus;
             press(&mut app, KeyCode::Char('.'));
             let menu = app.context_menu.as_ref().unwrap();
-            assert_eq!(menu.actions, App::commit_copy_context_actions());
+            let mut actions = App::commit_copy_context_actions();
+            if focus == CommitListFocus::Diff {
+                actions.insert(0, ContextMenuAction::FindInDiff);
+            }
+            assert_eq!(menu.actions, actions);
             assert_eq!((menu.x, menu.y), (pane.x + 1, pane.y + 1), "{focus:?}");
             press(&mut app, KeyCode::Esc);
             assert!(app.context_menu.is_none());
@@ -2746,7 +2763,7 @@ mod commit_list_tests {
     fn menu_page_and_end_keys_stop_at_the_ends() {
         let mut app = menu(3, "keys-menu-pages");
         let last = app.context_menu.as_ref().unwrap().actions.len() - 1;
-        assert_eq!(last, 16);
+        assert_eq!(last, 17);
         press(&mut app, KeyCode::PageDown);
         assert_eq!(menu_selected(&app), 5);
         press(&mut app, KeyCode::Char('p'));
@@ -2754,9 +2771,9 @@ mod commit_list_tests {
         press_all(&mut app, &[KeyCode::PageDown, KeyCode::PageDown]);
         assert_eq!(menu_selected(&app), last, "stops at the last item");
         press(&mut app, KeyCode::PageUp);
-        assert_eq!(menu_selected(&app), 11);
+        assert_eq!(menu_selected(&app), 12);
         press(&mut app, KeyCode::Char('P'));
-        assert_eq!(menu_selected(&app), 6);
+        assert_eq!(menu_selected(&app), 7);
         press_all(&mut app, &[KeyCode::PageUp, KeyCode::PageUp]);
         assert_eq!(menu_selected(&app), 0, "stops at the first item");
         for (end, home) in [

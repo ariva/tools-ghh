@@ -127,6 +127,18 @@ pub enum RefOp {
         branch: String,
         upstream: String,
     },
+    /// Staging: make the nested repository at `path` a submodule cloned
+    /// from `url`.
+    SubmoduleAdd {
+        path: String,
+        url: String,
+    },
+    /// Staging: take back submodules that are added and not committed;
+    /// `unstage_all`: unstage everything else with them (`A`).
+    SubmoduleTakeBack {
+        paths: Vec<String>,
+        unstage_all: bool,
+    },
 }
 
 /// What an option of the choice popup does when accepted.
@@ -194,6 +206,17 @@ pub enum ChoiceAction {
     /// the input is the name of the stash, empty = the one ghh gives it.
     Stash {
         staged_only: bool,
+    },
+    /// Staging: the URL of the submodule to be made of `path`, picked
+    /// from the remotes of that repository (`from` is the remote's name).
+    SubmoduleUrl {
+        path: String,
+        url: String,
+        from: String,
+    },
+    /// The same, with the input as the URL.
+    SubmoduleUrlTyped {
+        path: String,
     },
 }
 
@@ -937,6 +960,10 @@ impl App {
             } => self.execute_force_push(remote, full_ref, source, expect, label),
             RefOp::Fixup { expect } => self.execute_fixup(expect),
             RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
+            RefOp::SubmoduleAdd { path, url } => self.execute_submodule_add(path, url),
+            RefOp::SubmoduleTakeBack { paths, unstage_all } => {
+                self.execute_submodule_take_back(paths, unstage_all)
+            }
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
             RefOp::DeleteOnRemote {
                 remote,
@@ -1240,6 +1267,17 @@ impl App {
             ChoiceAction::Stash { staged_only } => {
                 self.close_choice();
                 self.execute_stash(&text, staged_only);
+            }
+            ChoiceAction::SubmoduleUrl { path, url, from } => {
+                self.close_choice();
+                self.submodule_url_chosen(&path, url, format!("{from} of {path}/"));
+            }
+            ChoiceAction::SubmoduleUrlTyped { path } => {
+                if let Some(problem) = git::submodule_url_problem(&text) {
+                    return reject(self, problem);
+                }
+                self.close_choice();
+                self.submodule_url_chosen(&path, text, "typed".into());
             }
         }
     }

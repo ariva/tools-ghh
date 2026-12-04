@@ -17,6 +17,10 @@ pub(crate) const WORKING_TREE_KEY: &str = "working-tree";
 pub struct WorkingTreeState {
     /// Empty = clean working tree, no row.
     pub files: Vec<git::FileStatus>,
+    /// Git repositories inside the working tree that are no submodules,
+    /// as the last reading found them. Not in `files`: they are no
+    /// changes and make no row. The staging screen lists them.
+    pub nested_repos: Vec<git::FileStatus>,
     /// Patch line where the unstaged / untracked part starts (set when the
     /// patch is loaded).
     pub unstaged_from: usize,

@@ -15,6 +15,7 @@ pub mod remote;
 pub mod reorder;
 pub mod staging;
 pub mod stash;
+pub mod submodule;
 pub mod tree_layout;
 pub mod watch;
 
@@ -58,12 +59,16 @@ pub use reorder::{
 };
 pub use staging::{
     amend_staged, last_commit,
-    change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, stage_all, stage_file, unstage_all,
+    change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, load_status_with_nested_repos, stage_all, stage_file, unstage_all,
     unstage_file, working_tree_patch,
 };
 pub use stash::{
     StashEntry, is_bare, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat,
     stash_store,
+};
+pub use submodule::{
+    NestedRepo, add_nested_as_submodule, added_submodules, nested_repo, submodule_refusal,
+    submodule_url_is_local, submodule_url_problem, take_back_submodule,
 };
 pub use tree_layout::{TreeLaneEngine, TreeLayout};
 pub use watch::{RepoSnapshot, repo_snapshot, repo_snapshot_with_stats};

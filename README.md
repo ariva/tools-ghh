@@ -413,6 +413,38 @@ numbered 0, above the newest commit:
   commit. `U` undoes it: the commit as it was, the changes staged again.
   The setting `commit_mode: "fixup"` ("Enter in staging" in the Options
   view) makes `Enter` do what `m` does; `c` still makes a new commit.
+- A folder inside the working tree that is a git repository of its own and
+  not a submodule is the last row of staging, `[R] libs/tool/ git repository`.
+  It is no change: it makes no row 0 and is not counted, and `a` (stage all)
+  leaves it out and says so. Staged as files it would be a pointer nobody who
+  clones could follow.
+- `Space` on that row makes it a submodule (`git submodule add` on the folder
+  as it is: nothing is cloned, the URL is not contacted, the folder is not
+  touched). The URL is the one of its remote; with several remotes ghh asks
+  which (`origin` first), with none it is typed or pasted. One question shows
+  the URL, the commit the submodule will point at and what is written
+  (`.gitmodules`, `.git/config`, the index), and warns when the URL is a path
+  on this machine, when that commit is on no remote branch, or when the
+  folder has changes not committed inside it. Refused, with the reason on the
+  status line: no commit inside, `.gitmodules` in conflict, a section or a
+  `.git/modules/<name>` left from an older submodule of that path, a merge or
+  rebase in progress.
+- A folder whose `.git` is a file is not made a submodule: a worktree of
+  another repository (`git worktree add`) or a repository made with
+  `--separate-git-dir` keeps its commits, branches and index outside the
+  folder. The row is listed the same; the diff pane names the repository it
+  belongs to, says why and what can be done instead (a line in `.gitignore`,
+  `git worktree move` out of this tree), and `Space` says so on the status
+  line and adds nothing.
+- The submodule is then staged (`[A] libs/tool submodule, staged`) with
+  `.gitmodules`. `Space` on it takes it back, after a question: it leaves the
+  index, its section leaves `.gitmodules` and `.git/config`, and the folder is
+  a nested repository again. Only that one section is written and removed:
+  other submodules and lines of your own in `.gitmodules` stay as they are,
+  staged or not. `Space` on the staged `.gitmodules` alone is refused while
+  such a submodule is staged; `A` (unstage all) asks once and takes the
+  submodules back with the rest. A submodule added with `git` in a shell and
+  not committed yet is taken back the same way.
 - In staging: `W` stashes the staged and the not staged changes, as
   `git stash` does: a new file goes along only when it is staged, the
   other new files stay. Only new files and none staged: nothing to

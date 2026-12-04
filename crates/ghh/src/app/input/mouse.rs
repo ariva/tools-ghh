@@ -1114,6 +1114,8 @@ impl App {
             && let Some((files_rect, diff_rect, _)) = staging_regions
         {
             if click {
+                // As a key does: the refusal was about the row before.
+                s.refusal = None;
                 if Self::rect_contains(files_rect, mouse.column, mouse.row) {
                     s.focus = crate::app::features::staging::StagingFocus::FileList;
                     // A left click on a file selects it and shows its diff.

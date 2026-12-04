@@ -580,6 +580,8 @@ fn render_diff_panels(
                     loading,
                     working_tree: on_working_tree.then_some(&app.working_tree),
                     terms: info_terms,
+                    found: &app.diff_look.find.per_file(diff_files, only_file),
+                    file_find: &app.diff_look.file_find,
                 },
                 &mut app.diff_files_state,
             );

@@ -211,6 +211,11 @@ pub struct App {
     pub(crate) help_scroll: usize,
     /// The open right-click menu.
     pub context_menu: Option<ContextMenuState>,
+    /// The file the open menu is about (`features::context_menu`).
+    pub(crate) menu_file: Option<crate::app::features::context_menu::MenuFile>,
+    /// Asked for by "Open in editor": the editor's command line and the
+    /// file. The main loop takes it and hands the terminal over.
+    pub editor_request: Option<(String, std::path::PathBuf)>,
     /// Text selected with the mouse.
     pub text_selection: Option<TextSelection>,
     /// Cell (column, row) where the left button went down, while a drag
@@ -459,6 +464,8 @@ impl App {
             hints_page: 0,
             help_scroll: 0,
             context_menu: None,
+            menu_file: None,
+            editor_request: None,
             text_selection: None,
             text_selection_drag_start: None,
             last_left_click: None,
@@ -583,6 +590,8 @@ impl App {
         self.diff_look.wrap = self.settings.resolved.diff_wrap == Some(true);
         // On unless the settings say no.
         self.diff_look.numbers = self.settings.resolved.diff_line_numbers != Some(false);
+        // The matches of the search are those of the text about to be drawn.
+        self.refresh_diff_find();
     }
 
     // ── App impl: settings ────────────────

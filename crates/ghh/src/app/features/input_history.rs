@@ -84,6 +84,8 @@ impl App {
         const MOST: usize = 500;
         let mut seen = std::collections::HashSet::new();
         match kind {
+            // The repository has no searches of its own to offer.
+            InputKind::Find => Vec::new(),
             InputKind::Message => (self.commits.iter())
                 .map(|commit| commit.message.lines().next().unwrap_or("").trim().to_string())
                 .filter(|subject| !subject.is_empty() && seen.insert(subject.clone()))

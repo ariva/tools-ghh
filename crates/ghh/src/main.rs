@@ -696,6 +696,14 @@ fn event_loop(
         if shutdown_requested.load(Ordering::Relaxed) || terminal_gone() {
             break;
         }
+        // "Open in editor" of a file menu: the editor has the terminal
+        // until it ends, then everything is drawn again.
+        if let Some((editor, file)) = app.editor_request.take() {
+            if let Err(error) = run_editor(terminal, &editor, &file, heartbeat, watchdog_epoch) {
+                app.status_message = Some(format!("Editor ({editor}) did not run: {error}"));
+            }
+            app.force_redraw = true;
+        }
         // Full repaint on Ctrl+L or when a popup/dim-overlay closes: the diff
         // renderer trusts the terminal to hold exactly the previous frame, but
         // macOS Terminal.app can drop attribute runs under the huge bursts an
@@ -827,6 +835,58 @@ fn event_loop(
         }
     }
     Ok(())
+}
+
+/// Gives the terminal to the user's editor with `file` and takes it back
+/// when the editor ends. `editor` is a command line (`$VISUAL` /
+/// `$EDITOR`: `vim`, `code --wait`), run by the shell as git runs it.
+///
+/// While it runs the heartbeat is kept alive: the hang watchdog reads
+/// the keys of a silent main loop, and those are the editor's now.
+fn run_editor(
+    terminal: &mut Tui,
+    editor: &str,
+    file: &std::path::Path,
+    heartbeat: &AtomicU64,
+    watchdog_epoch: Instant,
+) -> Result<()> {
+    let enhanced = KEYBOARD_ENHANCED.load(Ordering::Relaxed);
+    disable_raw_mode()?;
+    let out = terminal.backend_mut();
+    disable_keyboard_enhancement(out);
+    execute!(out, LeaveAlternateScreen, DisableMouseCapture, DisableBracketedPaste, Show)?;
+    out.flush()?;
+    #[cfg(unix)]
+    let mut command = {
+        let mut shell = std::process::Command::new("sh");
+        shell.arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(file);
+        shell
+    };
+    #[cfg(not(unix))]
+    let mut command = {
+        let mut words = editor.split_whitespace();
+        let mut program = std::process::Command::new(words.next().unwrap_or(editor));
+        program.args(words).arg(file);
+        program
+    };
+    let ran = command.spawn().and_then(|mut child| {
+        loop {
+            heartbeat.store(watchdog_epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    // The terminal comes back whether the editor ran or not.
+    enable_raw_mode()?;
+    let out = terminal.backend_mut();
+    execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
+    if enhanced {
+        enable_keyboard_enhancement(out);
+    }
+    terminal.clear()?;
+    Ok(ran?)
 }
 
 /// The terminal ghh runs on is gone: its window or tab was closed, the

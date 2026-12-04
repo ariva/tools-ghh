@@ -2,10 +2,43 @@
 //! copying commit data to the clipboard.
 
 use crate::app::App;
+use crate::app::features::search::SearchField;
 use crate::app::models::{
-    CommitDiffFile, CommitListFocus, ContextMenuAction, ContextMenuState, parse_diff_files,
+    CommitDiffFile, CommitListFocus, ContextMenuAction, ContextMenuState, Mode, parse_diff_files,
 };
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::git;
+
+/// The file a menu was opened on, for its entries about a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuFile {
+    /// From the root of the repository, as git names it.
+    pub path: String,
+    /// The line of the file the menu was opened on, in a diff pane.
+    pub line: Option<usize>,
+}
+
+/// The file in the working tree, when it is there: `root` + `path`.
+fn file_on_disk(root: Option<&std::path::Path>, path: &str) -> Option<std::path::PathBuf> {
+    Some(root?.join(path)).filter(|file| file.is_file())
+}
+
+/// What a copy entry of a file menu puts on the clipboard. `None`: the
+/// entry copies nothing, or what it needs is not known.
+fn file_copy_text(
+    action: ContextMenuAction,
+    root: Option<&std::path::Path>,
+    path: &str,
+    line: Option<usize>,
+) -> Option<String> {
+    match action {
+        ContextMenuAction::CopyFilePath => Some(path.to_string()),
+        ContextMenuAction::CopyFileFullPath => Some(root?.join(path).display().to_string()),
+        ContextMenuAction::CopyFileName => path.rsplit('/').next().map(str::to_string),
+        ContextMenuAction::CopyFilePathLine => Some(format!("{path}:{}", line?)),
+        _ => None,
+    }
+}
 
 // ── App impl: opening the menu ────────────────
 
@@ -62,8 +95,139 @@ impl App {
         ]
     }
 
+    /// The search block of a diff pane's menu: open the bar, and for a
+    /// search that is kept what `n`, `N`, `z` and `Z` do.
+    pub(crate) fn diff_search_actions(&self) -> Vec<ContextMenuAction> {
+        let find = &self.diff_look.find;
+        let mut actions = vec![ContextMenuAction::FindInDiff];
+        if !find.text.is_empty() {
+            actions.extend([
+                ContextMenuAction::DiffFindNext,
+                ContextMenuAction::DiffFindPrevious,
+                match find.fold {
+                    Some(_) => ContextMenuAction::DiffFindAll,
+                    None => ContextMenuAction::DiffFindOnly,
+                },
+                ContextMenuAction::DiffFindDrop,
+            ]);
+        }
+        actions
+    }
+
+    /// The search block of a files pane's menu, as for the diff.
+    fn file_search_actions(&self) -> Vec<ContextMenuAction> {
+        let find = &self.diff_look.file_find;
+        let mut actions = vec![ContextMenuAction::FindFile];
+        if !find.text.is_empty() {
+            actions.extend([
+                ContextMenuAction::FileFindNext,
+                ContextMenuAction::FileFindPrevious,
+                if find.only { ContextMenuAction::FileFindAll } else { ContextMenuAction::FileFindOnly },
+                ContextMenuAction::FileFindDrop,
+            ]);
+        }
+        actions
+    }
+
+    /// The search block of the commit list's menu.
+    fn commit_search_actions(&self) -> Vec<ContextMenuAction> {
+        let mut actions = vec![ContextMenuAction::SearchCommits];
+        if !self.search.matches.is_empty() || self.search.filter_active {
+            actions.extend([
+                ContextMenuAction::SearchNext,
+                ContextMenuAction::SearchPrevious,
+                if self.search.filter_active { ContextMenuAction::SearchAll } else { ContextMenuAction::SearchOnly },
+                ContextMenuAction::SearchDrop,
+            ]);
+        }
+        actions
+    }
+
+    /// Open the menu of the files pane at cell (`x`, `y`), for the file
+    /// of `row` of the pane: what can be done with that file, then the
+    /// search of the pane. "All files" and no row: the search only. An
+    /// entry that cannot do anything here is left out.
+    pub(crate) fn open_file_menu(&mut self, x: u16, y: u16, row: Option<usize>) {
+        let Some(pane) = self.files_pane() else {
+            return;
+        };
+        let file = row.and_then(|row| pane.file_of(row));
+        let mut actions = Vec::new();
+        if let Some(file) = file {
+            let path = pane.paths[file].clone();
+            let root = git::worktree_root(&self.repo_path);
+            actions.push(ContextMenuAction::CopyFilePath);
+            if root.is_some() {
+                actions.push(ContextMenuAction::CopyFileFullPath);
+            }
+            actions.extend([ContextMenuAction::CopyFileName, ContextMenuAction::FindFileInHistory]);
+            if matches!(self.mode(), Mode::Staging) {
+                actions.push(ContextMenuAction::StageFile);
+            } else if pane.all_row {
+                // The file that is shown alone: back to all of them.
+                let alone = pane.file_of(pane.row) == Some(file);
+                actions.push(if alone { ContextMenuAction::ShowAllFiles } else { ContextMenuAction::ShowOnlyFile });
+            }
+            if file_on_disk(root.as_deref(), &path).is_some() {
+                actions.push(ContextMenuAction::OpenInEditor);
+            }
+            self.menu_file = Some(MenuFile { path, line: None });
+        } else {
+            self.menu_file = None;
+        }
+        actions.extend(self.file_search_actions());
+        self.open_context_menu(x, y, actions);
+    }
+
+    /// `.` in a files pane: the menu of the file picked, at the top left
+    /// corner of the pane.
+    pub(crate) fn open_file_menu_for_pick(&mut self) {
+        if let Some(pane) = self.files_pane() {
+            self.open_file_menu(pane.rect.x.saturating_add(1), pane.rect.y.saturating_add(1), Some(pane.row));
+        }
+    }
+
+    /// Open the menu of the diff pane on screen at cell (`x`, `y`): its
+    /// search, "copy path:line" for the diff line `row` rows under the
+    /// first one shown, and in the commit list the copy entries of the
+    /// commit.
+    pub(crate) fn open_diff_menu(&mut self, x: u16, y: u16, row: usize) {
+        let mut actions = self.diff_search_actions();
+        self.menu_file = self.diff_menu_file(row);
+        if self.menu_file.as_ref().is_some_and(|file| file.line.is_some()) {
+            actions.push(ContextMenuAction::CopyFilePathLine);
+        }
+        if matches!(self.mode(), Mode::Normal) && self.selected_commit().is_some() {
+            actions.extend(Self::commit_copy_context_actions());
+        }
+        self.open_context_menu(x, y, actions);
+    }
+
+    /// The file, and the line in it, of the diff line `row` rows under
+    /// the first one the diff pane shows. No line on a header.
+    fn diff_menu_file(&mut self, row: usize) -> Option<MenuFile> {
+        // ponytail: with wrapped lines a row is not a line; the first
+        // line shown is taken then. Count rows as `ui::screens::diff`
+        // does if the wrong line is copied too often.
+        let row = if self.diff_look.wrap { 0 } else { row };
+        let scroll = *self.diff_on_screen_scroll()?;
+        let lines = self.diff_on_screen_lines()?;
+        let at = self.diff_look.find.origin_line(scroll + row).min(lines.len().checked_sub(1)?);
+        let path = match parse_diff_files(&lines[..=at]).pop() {
+            Some(file) => file.path,
+            // A diff of one file without its header: the file picked.
+            None => {
+                let pane = self.files_pane()?;
+                pane.paths.get(pane.file_of(pane.row)?)?.clone()
+            }
+        };
+        let numbers = crate::ui::screens::diff::line_numbers(lines, at, at + 1);
+        let line = numbers.first().and_then(|(old, new)| new.or(*old));
+        Some(MenuFile { path, line })
+    }
+
     /// The full menu of a commit in the list: the copy entries, the jumps,
-    /// then what changes the repository.
+    /// then the search of the list and what changes the repository.
     pub(crate) fn commit_list_context_actions(&self) -> Vec<ContextMenuAction> {
         let mut actions = Self::commit_copy_context_actions();
         actions.push(ContextMenuAction::GotoMergeCommit);
@@ -78,6 +242,7 @@ impl App {
         actions.push(ContextMenuAction::NewTagHere);
         actions.push(ContextMenuAction::PushUpToHere);
         actions.push(ContextMenuAction::Pull);
+        actions.extend(self.commit_search_actions());
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
         actions.push(ContextMenuAction::SquashFromHere);
@@ -86,9 +251,13 @@ impl App {
     }
 
     /// `.`: open the menu of the focused pane at its top left corner. The
-    /// list gets the full menu, the diff info and patch panes the copy
-    /// entries; the Files and Details panes have none.
+    /// list gets the full menu, the diff info pane the copy entries, the
+    /// patch pane its search too, the Files column the menu of the file
+    /// picked; the Details pane has none.
     pub(crate) fn open_context_menu_for_active_pane(&mut self) {
+        if self.show_commit_diff && self.commit_list_focus == CommitListFocus::Files {
+            return self.open_file_menu_for_pick();
+        }
         if self.selected_commit().is_none() {
             self.status_message = Some("No commit selected.".into());
             return;
@@ -98,15 +267,15 @@ impl App {
             CommitListFocus::List => self
                 .commit_list_regions()
                 .map(|(list, _)| (list, self.commit_list_context_actions())),
-            CommitListFocus::DiffInfo | CommitListFocus::Diff if self.show_commit_diff => {
-                self.commit_diff_regions().map(|(info, diff)| {
-                    let pane = if self.commit_list_focus == CommitListFocus::DiffInfo {
-                        info
-                    } else {
-                        diff
-                    };
-                    (pane, Self::commit_copy_context_actions())
-                })
+            // The patch can be searched; the info above it not.
+            CommitListFocus::Diff if self.show_commit_diff => {
+                if let Some((_, diff)) = self.commit_diff_regions() {
+                    self.open_diff_menu(diff.x.saturating_add(1), diff.y.saturating_add(1), 0);
+                }
+                return;
+            }
+            CommitListFocus::DiffInfo if self.show_commit_diff => {
+                self.commit_diff_regions().map(|(info, _)| (info, Self::commit_copy_context_actions()))
             }
             CommitListFocus::DiffInfo
             | CommitListFocus::Files
@@ -131,6 +300,30 @@ impl App {
         };
         match action {
             ContextMenuAction::CopySelection => self.copy_selected_text(),
+            ContextMenuAction::FindInDiff => self.open_diff_find(),
+            ContextMenuAction::DiffFindNext => self.hop_diff_match(true),
+            ContextMenuAction::DiffFindPrevious => self.hop_diff_match(false),
+            ContextMenuAction::DiffFindOnly | ContextMenuAction::DiffFindAll => self.toggle_diff_fold(),
+            ContextMenuAction::DiffFindDrop => self.drop_diff_find(),
+            ContextMenuAction::FindFile => self.open_file_find(),
+            ContextMenuAction::FileFindNext => self.hop_file_match(true),
+            ContextMenuAction::FileFindPrevious => self.hop_file_match(false),
+            ContextMenuAction::FileFindOnly | ContextMenuAction::FileFindAll => self.toggle_file_filter(),
+            ContextMenuAction::FileFindDrop => self.drop_file_find(),
+            ContextMenuAction::SearchCommits => self.open_search(),
+            ContextMenuAction::SearchNext => self.move_search_match(true),
+            ContextMenuAction::SearchPrevious => self.move_search_match(false),
+            ContextMenuAction::SearchOnly | ContextMenuAction::SearchAll => self.toggle_search_filter(),
+            ContextMenuAction::SearchDrop => self.clear_search_results(),
+            ContextMenuAction::CopyFilePath
+            | ContextMenuAction::CopyFileFullPath
+            | ContextMenuAction::CopyFileName
+            | ContextMenuAction::CopyFilePathLine
+            | ContextMenuAction::FindFileInHistory
+            | ContextMenuAction::ShowOnlyFile
+            | ContextMenuAction::ShowAllFiles
+            | ContextMenuAction::StageFile
+            | ContextMenuAction::OpenInEditor => self.run_file_menu_action(action),
             ContextMenuAction::ViewDetails | ContextMenuAction::HideDetails => {
                 self.toggle_commit_diff();
             }
@@ -165,6 +358,76 @@ impl App {
                     self.enter_squash();
                 }
             }
+        }
+    }
+
+    // ── App impl: the entries about a file ────────────────
+
+    /// Run an entry about the file the menu was opened on.
+    fn run_file_menu_action(&mut self, action: ContextMenuAction) {
+        let Some(MenuFile { path, line }) = self.menu_file.take() else {
+            return;
+        };
+        let root = git::worktree_root(&self.repo_path);
+        if let Some(text) = file_copy_text(action, root.as_deref(), &path, line) {
+            self.status_message = Some(match self.write_clipboard_text(&text) {
+                true => format!("Copied: {text}"),
+                false => "Clipboard copy unavailable.".into(),
+            });
+            return;
+        }
+        // The row of the file in the files pane on screen.
+        let row = self.files_pane().and_then(|pane| {
+            let file = pane.paths.iter().position(|listed| *listed == path)?;
+            Some(file + usize::from(pane.all_row))
+        });
+        match action {
+            ContextMenuAction::ShowAllFiles => self.pick_files_row(0),
+            ContextMenuAction::ShowOnlyFile => {
+                if let Some(row) = row {
+                    self.pick_files_row(row);
+                }
+            }
+            ContextMenuAction::StageFile => {
+                if let Some(row) = row {
+                    self.pick_files_row(row);
+                    self.process_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+                }
+            }
+            ContextMenuAction::FindFileInHistory => self.find_file_in_history(&path),
+            ContextMenuAction::OpenInEditor => self.ask_for_editor(root.as_deref(), &path),
+            _ => {}
+        }
+    }
+
+    /// Search the commit list for the commits that changed `path`: the
+    /// search popup's File field alone, run at once. The popup stays
+    /// open when the search has something to say (no match, still
+    /// loading).
+    fn find_file_in_history(&mut self, path: &str) {
+        self.switch_view_to(1);
+        if !matches!(self.mode(), Mode::Normal) {
+            return;
+        }
+        self.open_search();
+        self.search.values = Default::default();
+        self.search.values[SearchField::File.index()] = path.to_string();
+        self.execute_search();
+    }
+
+    /// Ask the main loop to hand the terminal to the user's editor with
+    /// the file (`main.rs` does it before the next frame). Without
+    /// `$VISUAL` / `$EDITOR`, or without the file in the working tree,
+    /// the status line says so.
+    fn ask_for_editor(&mut self, root: Option<&std::path::Path>, path: &str) {
+        let editor = ["VISUAL", "EDITOR"]
+            .iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|editor| !editor.trim().is_empty());
+        match (editor, file_on_disk(root, path)) {
+            (Some(editor), Some(file)) => self.editor_request = Some((editor, file)),
+            (None, _) => self.status_message = Some("No editor: set $VISUAL or $EDITOR.".into()),
+            (_, None) => self.status_message = Some(format!("{path} is not in the working tree.")),
         }
     }
 
@@ -227,20 +490,7 @@ impl App {
                 Self::format_file_entries(files),
             ),
             // Not about a commit: no text, reported below as "not loaded".
-            ContextMenuAction::CopySelection
-            | ContextMenuAction::ViewDetails
-            | ContextMenuAction::HideDetails
-            | ContextMenuAction::GotoMergeCommit
-            | ContextMenuAction::DrillIntoMerge
-            | ContextMenuAction::PasteClipboard
-            | ContextMenuAction::ShowRefsHere
-            | ContextMenuAction::NewBranchHere
-            | ContextMenuAction::NewTagHere
-            | ContextMenuAction::PushUpToHere
-            | ContextMenuAction::Pull
-            | ContextMenuAction::ResetSoftHere
-            | ContextMenuAction::EditCommit
-            | ContextMenuAction::SquashFromHere => String::new(),
+            _ => String::new(),
         };
         if text.is_empty() {
             self.status_message = Some("Requested commit data is not loaded yet.".into());
@@ -414,6 +664,22 @@ mod tests {
                 status: 'M',
             })
             .collect()
+    }
+
+    /// The copy entries of a file menu: the path as git names it, the
+    /// path from the root of the working tree, the name, `path:line`.
+    #[test]
+    fn copy_entries_of_a_file_give_its_path_name_and_line() {
+        use ContextMenuAction::*;
+        let root = std::path::Path::new("/work/repo");
+        let text = |action, root, line| super::file_copy_text(action, root, "src/app/a.rs", line);
+        assert_eq!(text(CopyFilePath, None, None).as_deref(), Some("src/app/a.rs"));
+        assert_eq!(text(CopyFileFullPath, Some(root), None).as_deref(), Some("/work/repo/src/app/a.rs"));
+        assert_eq!(text(CopyFileFullPath, None, None), None, "a bare repository has no full path");
+        assert_eq!(text(CopyFileName, None, None).as_deref(), Some("a.rs"));
+        assert_eq!(text(CopyFilePathLine, None, Some(12)).as_deref(), Some("src/app/a.rs:12"));
+        assert_eq!(text(CopyFilePathLine, None, None), None);
+        assert_eq!(text(OpenInEditor, Some(root), Some(1)), None, "not a copy");
     }
 
     /// What "Copy changed files info" puts on the clipboard.

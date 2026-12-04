@@ -11,6 +11,12 @@ impl App {
     /// Puts pasted text into the text field of the current mode. Does
     /// nothing where no text is typed.
     pub fn handle_paste(&mut self, text: String) {
+        if self.diff_find_typing() {
+            return self.paste_diff_find(&text);
+        }
+        if self.file_find_typing() {
+            return self.paste_file_find(&text);
+        }
         match self.mode() {
             Mode::Search => self.paste_search_text(&text),
             Mode::Edit => self.paste_edit_text(&text),
@@ -43,6 +49,9 @@ impl App {
     /// Asked before the clipboard is read, so Ctrl+V elsewhere costs nothing
     /// and says nothing.
     pub fn can_paste_here(&self) -> bool {
+        if self.diff_find_typing() || self.file_find_typing() {
+            return true;
+        }
         match self.mode() {
             Mode::Search => true,
             Mode::Edit => self

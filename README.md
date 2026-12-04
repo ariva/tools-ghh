@@ -312,6 +312,54 @@ the diff:
   again. Scrolling stays by line: a wrapped line is never started in its
   middle. The numbers are not text: a selection by the mouse leaves them
   out. Pictures are not moved or wrapped.
+- Find a text inside the diff, in the same five views:
+
+  | Key | What it does |
+  |---|---|
+  | `/` with the focus in the diff pane, or `Ctrl+F` from any pane | opens the find bar on the lower border of the diff pane. Every occurrence is marked while you type and the pane goes to the first one from where it stands. `Enter` keeps the search, `Esc` puts back what was there before; `↑` / `↓` bring back earlier searches |
+  | `n` / `N` with the focus in the diff pane, or `]` / `[` from any pane | to the next / the previous match, around the ends (the bar says "went on from the top"). A match past the right border moves the diff sideways |
+  | `z` with the focus in the diff pane | only the lines with a match, two lines around each, the header of their file before them and `⋯ 164 lines` where lines are left out; the line numbers stay those of the file. `z` again: all lines, at the line the pane was at. As `z` in the commit list shows only the commits found |
+  | `Z` or `Esc` with the focus in the diff pane | drops the search; the bar goes. The next `Esc` is the view's own (the focus back to the list) |
+  | `.` in the diff pane, or a right click on it | the menu, with the search first (see the menus below) |
+
+  Small letters find either case; a capital letter in the text makes
+  case count. The bar says how many matches there are and which one is
+  the current (`match 3 / 17`), in red when there is none; the Files
+  column says how many each file has. The search stays while you go
+  through commits, stashes or files: it is counted again for each diff.
+  In the other panes `/`, `n` and `N` keep their meaning (in the commit
+  list: the search of the commits).
+- Find a file in the list of files, in the same five views (the Files
+  column beside a diff, the file list of staging):
+
+  | Key | What it does |
+  |---|---|
+  | `/` with the focus in the files pane | opens the find bar on the lower border of that pane. The first file whose path has the text is picked while you type, and the part found is marked in every path. `Enter` keeps the search, `Esc` puts back the search and the pick from before; `↑` / `↓` bring back earlier searches |
+  | `n` / `N` | to the next / the previous file found, around the ends |
+  | `z` | lists only the files found (`Files [3 / 15]`), with "All files" kept on top; the keys and the mouse then move through those. `z` again: all files |
+  | `Z` or `Esc` | drops the search; the bar goes. The next `Esc` is the view's own |
+
+  Small letters find either case, a capital letter makes case count, as
+  in the diff. The bar says how many files have the text, in red when
+  none has. The search is over the whole path, also the
+  folders a narrow column cuts off: then the `.../` of that row is
+  marked, and the file headers of the diff (`diff --git`, `---`, `+++`)
+  show the part found in the full path. Without a search kept, `n`, `z` and `Z` keep the meaning
+  they have in the view.
+- A menu on every file and every diff: `.` with the focus in the pane,
+  or a right click (on a file: the menu is about the file under the
+  mouse, the pick stays where it is). An entry that can do nothing here
+  is left out.
+
+  | Menu | Entries |
+  |---|---|
+  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage (staging); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
+  | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the first line shown, and with wrapped lines too); in the commit list the copy entries of the commit |
+  | a commit in the list | as before, and the search of the commits |
+
+  Each search block has "Find…" and, while a search is kept, next,
+  previous, only the matches / all, and drop: what `/`, `n`, `N`, `z`
+  and `Z` do.
 - A binary file in a diff (commit, staging, row 0, stash, the changes of
   a branch or an undo entry) is named with its size and date, before and
   after, instead of git's bare "Binary files differ":

@@ -35,6 +35,12 @@ fn root_of(repo_path: &Path) -> Result<PathBuf> {
     Ok(repo.workdir().ok_or(Error::NoWorkdir)?.to_path_buf())
 }
 
+/// Root of the working tree of the repository `repo_path` is in; `None`
+/// when it has none (a bare repository).
+pub fn worktree_root(repo_path: &Path) -> Option<PathBuf> {
+    root_of(repo_path).ok()
+}
+
 /// A path git prints (`rev-parse --git-dir`), made absolute.
 fn git_path(root: &Path, flag: &str) -> Result<PathBuf> {
     Ok(root.join(git(root, &["rev-parse", flag])?.trim()))

@@ -115,7 +115,11 @@ impl App {
             Mode::Normal => {
                 if let Some((info, diff)) = self.commit_diff_regions() {
                     if Self::rect_contains(diff, column, row) {
-                        return self.shown_diff_lines().map(|lines| lines.join("\n"));
+                        // Folded to the matches of its search: the text the
+                        // pane shows.
+                        return self.shown_diff_lines().map(|lines| {
+                            self.diff_look.find.folded(lines).map_or(lines, |fold| &fold.lines[..]).join("\n")
+                        });
                     }
                     if Self::rect_contains(info, column, row) {
                         let commit = self.selected_commit()?;
@@ -194,7 +198,8 @@ impl App {
                 let (files, diff, _) = self.staging_regions()?;
                 let staging = self.staging.as_ref()?;
                 if Self::rect_contains(diff, column, row) {
-                    Some(staging.diff_lines.join("\n"))
+                    let lines = &staging.diff_lines[..];
+                    Some(self.diff_look.find.folded(lines).map_or(lines, |fold| &fold.lines[..]).join("\n"))
                 } else if Self::rect_contains(files, column, row) {
                     Some(
                         staging

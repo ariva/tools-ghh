@@ -24,6 +24,7 @@ pub mod session;
 pub mod squash;
 pub mod staging;
 pub mod stash;
+pub mod submodule;
 pub mod undo;
 pub mod views;
 pub mod working_tree;

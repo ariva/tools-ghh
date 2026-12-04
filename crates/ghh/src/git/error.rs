@@ -50,6 +50,10 @@ pub enum Error {
     HeadNotDirect,
     #[error("Cannot get HEAD ref name")]
     HeadRefName,
+    /// A folder that is a git repository of its own was to be staged as
+    /// a file.
+    #[error("{0} is a git repository of its own and cannot be staged as a file")]
+    NestedRepo(String),
     /// A bare repository: there are no files to stage or diff.
     #[error("No working directory")]
     NoWorkdir,

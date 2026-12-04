@@ -146,6 +146,10 @@ pub enum StageState {
     Unstaged,
     /// A new file git was not told about.
     Untracked,
+    /// A folder with a `.git` of its own that is not a submodule: not a
+    /// file and not a change. Only the staging screen lists it
+    /// (`load_status_with_nested_repos`); it is never staged as a file.
+    NestedRepo,
 }
 
 /// One uncommitted change of one file. A file changed both in the index
@@ -155,6 +159,7 @@ pub struct FileStatus {
     /// Path from the root of the repository.
     pub path: String,
     pub stage_state: StageState,
-    /// `A` added, `M` modified, `D` deleted, `U` in conflict, `?` untracked.
+    /// `A` added, `M` modified, `D` deleted, `U` in conflict, `?` untracked,
+    /// `R` a nested repository (its path ends in `/`).
     pub status_char: char,
 }

@@ -52,10 +52,14 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             .map(|f| {
                 // A conflict is an unstaged file with status `U`.
                 let (ch_color, label) = match f.stage_state {
+                    StageState::Staged if staging.added_submodules.contains(&f.path) => {
+                        (Color::Green, " submodule, staged")
+                    }
                     StageState::Staged => (Color::Green, " staged"),
                     StageState::Unstaged if f.status_char == 'U' => (Color::Magenta, " conflict"),
                     StageState::Unstaged => (Color::Red, " unstaged"),
                     StageState::Untracked => (crate::ui::helpers::MUTED, " untracked"),
+                    StageState::NestedRepo => (Color::Cyan, " git repository"),
                 };
                 let line = Line::from(vec![
                     Span::styled(
@@ -179,15 +183,15 @@ const STASH_KEY: &str = "W: stash";
 /// hold), what is not, the keys that commit (a new commit, or into the
 /// last one) and the key that stashes.
 fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
-    let Some(staging) = app.staging.as_ref().filter(|s| !s.files.is_empty()) else {
+    // A list of nested repositories only holds nothing to commit.
+    let Some(staging) = app.staging.as_ref().filter(|s| s.changes().next().is_some()) else {
         return;
     };
     let bold = |color| Style::default().fg(color).add_modifier(Modifier::BOLD);
     let divider = || Span::styled("   \u{2502}   ", Style::default().fg(crate::ui::helpers::MUTED));
     let nothing = || Span::styled("nothing", Style::default().fg(crate::ui::helpers::MUTED));
     let has_unstaged = staging
-        .files
-        .iter()
+        .changes()
         .any(|file| file.stage_state != StageState::Staged);
 
     let mut spans = vec![Span::styled(" Staged: ", bold(Color::Green))];
@@ -292,9 +296,8 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
     };
     // A pull stopped on a conflict: this is where its files are resolved.
     let pull_notice = (app.pull_state.as_ref()).map(crate::app::features::pull::unfinished_notice);
-    let status_text = staging
-        .status_msg
-        .as_deref()
+    let status_text = (staging.refusal.as_deref())
+        .or(staging.status_msg.as_deref())
         // What the screen itself says (an error) comes first; the reading
         // is short, and a general message shows again when it is in.
         .or(staging.refreshing.then_some(REFRESHING))
@@ -302,7 +305,10 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
         .or(app.status_message.as_deref())
         .unwrap_or("");
     let status_style =
-        if status_text.starts_with("Error") || status_text.starts_with("Commit error") {
+        if staging.refusal.is_some() {
+            // Nothing failed and nothing was done: a warning.
+            Style::default().fg(Color::Yellow)
+        } else if status_text.starts_with("Error") || status_text.starts_with("Commit error") {
             Style::default().fg(Color::Red)
         } else if status_text == REFRESHING {
             Style::default().fg(crate::ui::helpers::MUTED)
@@ -344,6 +350,11 @@ mod tests {
                     stage_state: crate::git::StageState::Untracked,
                     status_char: '?',
                 },
+                crate::git::FileStatus {
+                    path: "vendor/tool/".into(),
+                    stage_state: crate::git::StageState::NestedRepo,
+                    status_char: 'R',
+                },
             ],
             list_state,
             diff_lines: vec!["+added line".into(), "-removed line".into()],
@@ -367,6 +378,8 @@ mod tests {
             },
             stats_known: true,
             refreshing: false,
+            added_submodules: Vec::new(),
+            refusal: None,
         });
         let backend = TestBackend::new(120, 30);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -386,6 +399,8 @@ mod tests {
             "5 Staging",
             "src/lib.rs",
             "notes.txt",
+            // A repository inside the working tree: a row with its tag.
+            "[R] vendor/tool/ git repository",
             "+added line",
             // 120 columns hold the three keys only with the gaps given up.
             "Staged: +0 ~1 -0 (1 file) +12 -3 lines",
@@ -434,6 +449,19 @@ mod tests {
             .collect();
         assert!(all.contains("Refreshing\u{2026}"), "{all}");
         assert!(all.contains("Not staged: \u{2026}") && !all.contains("+1 ~0 -0"));
+
+        // A refusal (Space on a row that cannot be a submodule) takes the
+        // line, in the warning colour.
+        app.staging.as_mut().unwrap().refusal = Some("wt/ cannot be added".into());
+        terminal
+            .draw(|frame| super::render_staging(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let refusal: Vec<_> = (buffer.content().iter())
+            .filter(|cell| cell.fg == ratatui::style::Color::Yellow && !cell.symbol().trim().is_empty())
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(refusal.concat().contains("wt/cannotbeadded"), "{refusal:?}");
     }
 
     /// A path longer than the pane keeps its file name: directories are
@@ -463,6 +491,8 @@ mod tests {
             unstaged_stats: Default::default(),
             stats_known: true,
             refreshing: false,
+            added_submodules: Vec::new(),
+            refusal: None,
         });
         let draw = |app: &mut crate::app::App, width: u16| -> String {
             let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();

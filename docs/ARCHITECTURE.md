@@ -65,6 +65,7 @@ layers, each knowing only the ones below it:
 | `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
 | `git/stash.rs` | stash list, patch, stat, apply/pop/drop (git command) |
+| `git/submodule.rs` | a git repository inside the working tree: reading it, what is in the way, making it a submodule (`git submodule add` on the folder), taking an uncommitted submodule back. `.gitmodules` is changed by section, file and index apart |
 | `git/graph.rs` | classic lane engine; `compute_merge_points` (which merge brought a commit in) |
 | `git/tree_layout.rs` | gitk-style layout for the focused view |
 | `git/graph_engine.rs` | `GraphEngine` trait; `ClassicEngine`, `TreeEngine` |
@@ -74,7 +75,7 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `views`, `stash`, `context_menu`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `views`, `stash`, `context_menu`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
 | `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `debugger` |

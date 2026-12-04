@@ -41,6 +41,8 @@ const NOTHING_STAGED_TO_STASH: &str = "Nothing stashed: no staged changes.";
 pub struct StagingState {
     /// The uncommitted files, in the order of the list (`git::status_rank`).
     /// A path with staged and with unstaged changes is listed twice.
+    /// After them the nested repositories (`StageState::NestedRepo`):
+    /// rows to look at, not changes ([`Self::changes`] is without them).
     pub files: Vec<git::FileStatus>,
     pub list_state: ListState,
     /// The diff of the selected file, or one line with the error.
@@ -52,6 +54,10 @@ pub struct StagingState {
     pub focus: StagingFocus,
     /// What the screen says under its panes: a refusal, an error of git.
     pub status_msg: Option<String>,
+    /// Why `Space` on the row did nothing (a nested repository that is
+    /// not made a submodule): shown in place of the status line, in the
+    /// warning colour, until the next key or click.
+    pub refusal: Option<String>,
     /// Files by kind and lines of what is staged / of what is not.
     pub staged_stats: git::CommitStats,
     pub unstaged_stats: git::CommitStats,
@@ -60,6 +66,9 @@ pub struct StagingState {
     /// A background reading of the working tree is under way: the list
     /// is the last known one and may be a few seconds old.
     pub refreshing: bool,
+    /// Staged paths that are submodules added and not committed yet, as
+    /// the last reading found them: only for how the rows are labelled.
+    pub added_submodules: Vec<String>,
 }
 
 impl StagingState {
@@ -92,6 +101,8 @@ impl StagingState {
             unstaged_stats: Default::default(),
             stats_known: false,
             refreshing: false,
+            added_submodules: Vec::new(),
+            refusal: None,
         };
         state.refresh_diff(repo_path);
         state
@@ -112,6 +123,11 @@ impl StagingState {
     /// in the list right away — the result of the one file is known, the
     /// background reading confirms it. The selection stays on the file.
     fn toggle_file(&mut self, repo_path: &std::path::Path, file: &git::FileStatus) -> bool {
+        // Space on such a row never comes here (`space_on_submodule_row`).
+        if file.stage_state == git::StageState::NestedRepo {
+            self.status_msg = Some(format!("{} is a git repository, not a file: not staged.", file.path));
+            return false;
+        }
         let result = if file.stage_state == git::StageState::Staged {
             git::unstage_file(repo_path, file)
         } else {
@@ -195,6 +211,29 @@ impl StagingState {
         self.list_state.selected().and_then(|i| self.files.get(i))
     }
 
+    /// The rows that are uncommitted changes: all but the nested
+    /// repositories.
+    pub fn changes(&self) -> impl Iterator<Item = &git::FileStatus> {
+        (self.files.iter()).filter(|file| file.stage_state != git::StageState::NestedRepo)
+    }
+
+    /// After `a`: the nested repositories it left out, for the status
+    /// line; `None` when there is none.
+    fn left_out_by_stage_all(&self) -> Option<String> {
+        let nested: Vec<&str> = (self.files.iter())
+            .filter(|file| file.stage_state == git::StageState::NestedRepo)
+            .map(|file| file.path.as_str())
+            .collect();
+        match nested[..] {
+            [] => None,
+            [one] => Some(format!("Staged all files. Left out, a git repository of its own: {one}")),
+            _ => Some(format!(
+                "Staged all files. Left out, git repositories of their own: {}",
+                nested.join(", ")
+            )),
+        }
+    }
+
     /// Something is staged, by the list on screen. The list may be a
     /// reading old: `execute_commit` asks the index itself.
     pub fn has_staged(&self) -> bool {
@@ -242,7 +281,7 @@ impl StagingState {
 /// file leaves its group for the other one. Where the same path is in
 /// both groups the two entries become one.
 fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<git::FileStatus> {
-    use git::StageState::{Staged, Unstaged, Untracked};
+    use git::StageState::{NestedRepo, Staged, Unstaged, Untracked};
     let same_path = |other: &&git::FileStatus| other.path == file.path;
     // Everything but the toggled entry; the arms below add what it
     // becomes in the other group.
@@ -273,6 +312,8 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
         // A conflict marked resolved: the file is staged as changed.
         (Unstaged, 'U') => out.push(entry(Staged, 'M')),
         (Untracked, _) => out.push(entry(Staged, 'A')),
+        // Never toggled (`toggle_file` refuses): the row stays.
+        (NestedRepo, _) => out.push(file.clone()),
         (Unstaged, status) => match files.iter().filter(same_path).find(|f| f.stage_state == Staged) {
             // Staged as new, deleted since: nothing is left of it.
             Some(staged) if staged.status_char == 'A' && status == 'D' => {
@@ -325,7 +366,8 @@ impl App {
     pub(crate) fn enter_staging(&mut self) {
         // The last reading of the repository watch is shown at once; a
         // new one corrects it in the background (`Refreshing…`).
-        let files = self.working_tree.files.clone();
+        let mut files = self.working_tree.files.clone();
+        files.extend(self.working_tree.nested_repos.iter().cloned());
         let mut staging = StagingState::from_files(&self.repo_path, files);
         // A message typed and not committed, also in the session before.
         staging.commit_msg = std::mem::take(&mut self.commit_draft_memo);
@@ -383,6 +425,11 @@ impl App {
                     crate::app::layout::pane_page_step(diff),
                 )
             });
+        // A refusal is about the row and the key before: any other key
+        // (another row above all) takes it away.
+        if let Some(staging) = self.staging.as_mut() {
+            staging.refusal = None;
+        }
         if self.handle_view_key(key) {
             return false;
         }
@@ -420,6 +467,10 @@ impl App {
                 self.request_stash();
                 return false;
             }
+            // A nested repository, or a submodule that is not committed
+            // yet: these rows are not toggled like files (`submodule.rs`).
+            KeyCode::Char(' ') if self.space_on_submodule_row() => return false,
+            KeyCode::Char('A') if plain && self.unstage_all_asks_about_submodules() => return false,
             _ => {}
         }
         let Some(staging) = self.staging.as_mut() else {
@@ -467,8 +518,10 @@ impl App {
                     }
                 }
                 KeyCode::Char('a') => {
-                    let result = git::stage_all(&repo_path);
-                    staging.status_msg = result.err().map(|e| format!("Error: {e}"));
+                    staging.status_msg = match git::stage_all(&repo_path) {
+                        Ok(()) => staging.left_out_by_stage_all(),
+                        Err(e) => Some(format!("Error: {e}")),
+                    };
                     refresh = true;
                 }
                 // u goes to the Undo view from every view; unstage all is
@@ -543,12 +596,12 @@ impl App {
             ));
             return;
         }
-        if staging.files.is_empty() {
+        if staging.changes().next().is_none() {
             staging.status_msg = Some(NOTHING_TO_STASH.into());
             return;
         }
         // As `git stash` does it: a new file goes along only when staged.
-        if (staging.files.iter()).all(|file| file.stage_state == git::StageState::Untracked) {
+        if staging.changes().all(|file| file.stage_state == git::StageState::Untracked) {
             staging.status_msg = Some(ONLY_NEW_FILES.into());
             return;
         }
@@ -1246,6 +1299,72 @@ mod tests {
         app.history_loading = false;
         app.request_commit("written while loading".into(), true);
         assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::Commit { .. }, _)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A git repository inside the working tree that is no submodule is
+    /// the last row of staging and no change anywhere else: no row 0 for
+    /// it, nothing to stash. Space on it never stages it as a file; `a`
+    /// stages the files and names what it left.
+    #[test]
+    fn a_nested_repository_is_a_row_of_staging_and_never_staged() {
+        use crate::git::StageState::{NestedRepo, Staged, Untracked};
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("staging-nested");
+        let inner = dir.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        run(&inner, &["init", "-q"]);
+        std::fs::write(inner.join("x.txt"), "x\n").unwrap();
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let rows = |app: &App| -> Vec<(String, git::StageState)> {
+            let staging = app.staging.as_ref().unwrap();
+            (staging.files.iter()).map(|f| (f.path.clone(), f.stage_state.clone())).collect()
+        };
+        let status = |app: &App| app.staging.as_ref().unwrap().status_msg.clone().unwrap_or_default();
+
+        // Only the nested repository: the tree is clean.
+        app.apply_repo_snapshot(git::repo_snapshot(&dir).unwrap());
+        assert!(app.working_tree.files.is_empty() && !app.working_tree_row_shown());
+        assert_eq!(app.working_tree.nested_repos.len(), 1);
+        app.enter_staging();
+        assert_eq!(rows(&app), [("inner/".to_string(), NestedRepo)], "known before the reading");
+        app.finish_staging_reading();
+        assert_eq!(rows(&app), [("inner/".to_string(), NestedRepo)]);
+        key(&mut app, KeyCode::Char('W'));
+        assert_eq!(status(&app), NOTHING_TO_STASH);
+        assert!(app.staging.as_ref().unwrap().diff_lines[0].starts_with("inner/ is a git repository"));
+
+        // Space asks to make it a submodule (`submodule.rs`); this one
+        // has no commit and is refused.
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.staging.as_ref().unwrap().refusal.as_deref(),
+            Some("inner/ has no commit yet: commit inside it first.")
+        );
+        app.finish_staging_reading();
+        assert_eq!(rows(&app), [("inner/".to_string(), NestedRepo)]);
+
+        std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+        key(&mut app, KeyCode::Char('r'));
+        app.finish_staging_reading();
+        assert_eq!(rows(&app), [("n.txt".to_string(), Untracked), ("inner/".to_string(), NestedRepo)]);
+        key(&mut app, KeyCode::Char('a'));
+        assert_eq!(status(&app), "Staged all files. Left out, a git repository of its own: inner/");
+        app.finish_staging_reading();
+        assert_eq!(rows(&app), [("n.txt".to_string(), Staged), ("inner/".to_string(), NestedRepo)]);
+        let index = String::from_utf8(
+            std::process::Command::new("git").arg("-C").arg(&dir).args(["ls-files", "--stage"]).output().unwrap().stdout,
+        )
+        .unwrap();
+        assert!(index.contains("n.txt") && !index.contains("inner"), "{index}");
+
+        // The cursor stayed on the nested row. Space on the file above
+        // still toggles it, the row under it stays.
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(rows(&app), [("n.txt".to_string(), Untracked), ("inner/".to_string(), NestedRepo)]);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

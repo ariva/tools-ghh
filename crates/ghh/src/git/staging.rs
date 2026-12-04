@@ -35,6 +35,14 @@ fn cli(repo_path: &Path, args: &[&str]) -> Result<String> {
 /// `git status` prints), by path inside a group. Every list of them in the
 /// app, and the row 0 patch, follows this one order.
 pub fn load_status(repo_path: &Path) -> Result<Vec<FileStatus>> {
+    Ok(load_status_with_nested_repos(repo_path)?.0)
+}
+
+/// [`load_status`], and beside it the folders that are git repositories
+/// of their own without being submodules (`StageState::NestedRepo`, path
+/// with its closing `/`). They are kept apart: such a folder is no
+/// uncommitted change, and a list with only that in it is a clean tree.
+pub fn load_status_with_nested_repos(repo_path: &Path) -> Result<(Vec<FileStatus>, Vec<FileStatus>)> {
     let out = cli(
         repo_path,
         &[
@@ -46,12 +54,20 @@ pub fn load_status(repo_path: &Path) -> Result<Vec<FileStatus>> {
             "--no-renames",
         ],
     )?;
-    Ok(parse_status(&out))
+    let mut files = parse_status(&out);
+    // Sorted last by `status_rank`.
+    let first_nested = files
+        .iter()
+        .position(|file| file.stage_state == StageState::NestedRepo)
+        .unwrap_or(files.len());
+    let nested = files.split_off(first_nested);
+    Ok((files, nested))
 }
 
 /// Records of `git status --porcelain=v2 -z`: `1 XY … path` for a tracked
 /// file (X: index against HEAD, Y: working tree against the index, `.` =
-/// same) and `? path` for an untracked one.
+/// same) and `? path` for an untracked one. Nested repositories come
+/// last; [`load_status_with_nested_repos`] takes them out of the list.
 fn parse_status(out: &str) -> Vec<FileStatus> {
     let mut files: Vec<FileStatus> = Vec::new();
     let mut push = |path: &str, stage_state, status_char| {
@@ -65,9 +81,10 @@ fn parse_status(out: &str) -> Vec<FileStatus> {
         if let Some(path) = record.strip_prefix("? ") {
             // With every untracked file listed one by one, a directory
             // is only named when it is a repository of its own: not a
-            // file to show or to stage.
-            if !path.ends_with('/') {
-                push(path, StageState::Untracked, '?');
+            // file to stage.
+            match path.ends_with('/') {
+                true => push(path, StageState::NestedRepo, 'R'),
+                false => push(path, StageState::Untracked, '?'),
             }
             continue;
         }
@@ -111,13 +128,14 @@ fn change_stats(repo_path: &Path) -> Result<(CommitStats, CommitStats)> {
 }
 
 /// Order of the groups in every list of uncommitted files: files in
-/// conflict, staged, unstaged, untracked.
+/// conflict, staged, unstaged, untracked; nested repositories after them.
 pub fn status_rank(file: &FileStatus) -> u8 {
     match (&file.stage_state, file.status_char) {
         (StageState::Unstaged, 'U') => 0,
         (StageState::Staged, _) => 1,
         (StageState::Unstaged, _) => 2,
         (StageState::Untracked, _) => 3,
+        (StageState::NestedRepo, _) => 4,
     }
 }
 
@@ -194,6 +212,10 @@ pub fn has_staged_changes(repo_path: &Path) -> bool {
 
 /// Stage the whole file as it is in the working tree (`git add <path>`).
 pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
+    // libgit2 would add the folder as a gitlink without `.gitmodules`.
+    if file.stage_state == StageState::NestedRepo {
+        return Err(Error::NestedRepo(file.path.clone()));
+    }
     let repo = Repository::discover(repo_path)?;
     let mut index = repo.index()?;
     // A deleted file cannot be added: staging it means taking it out of
@@ -205,6 +227,24 @@ pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
     }
     index.write()?;
     Ok(())
+}
+
+/// What the diff pane says about a nested repository.
+fn nested_repo_note(path: &str) -> String {
+    let folder = path.trim_end_matches('/');
+    format!(
+        "{path} is a git repository of its own, not a submodule of this one.\n\
+         \n\
+         It is not staged as files: git could only record a pointer to its\n\
+         commit, and nobody who clones this repository could follow it.\n\
+         a (stage all) leaves it out.\n\
+         \n\
+         Space makes it a submodule: the URL comes from its remote (or is\n\
+         typed), ghh asks first, and Space on the staged row takes it back.\n\
+         The same in a shell:\n\
+         \x20   git submodule add <url> {folder}\n\
+         To leave it out for good: a line `{path}` in .gitignore.\n"
+    )
 }
 
 /// Take the file out of what is staged: its index entry is put back to
@@ -231,11 +271,17 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
 }
 
 /// Stage every changed, deleted and new file (`git add -A`; ignored
-/// files stay out).
+/// files stay out, and so does a repository inside the working tree
+/// that is not a submodule).
 pub fn stage_all(repo_path: &Path) -> Result<()> {
     let repo = Repository::discover(repo_path)?;
     let mut index = repo.index()?;
-    index.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)?;
+    // libgit2 names a folder (`inner/`) only when it is a repository of
+    // its own that is not a submodule, then fails on it and stages
+    // nothing. 1 skips the path; the status list leaves it out as well.
+    let mut skip_nested_repos =
+        |path: &Path, _: &[u8]| i32::from(path.as_os_str().as_encoded_bytes().ends_with(b"/"));
+    index.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, Some(&mut skip_nested_repos))?;
     index.write()?;
     Ok(())
 }
@@ -355,8 +401,20 @@ pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
 /// on: staged (index against HEAD), unstaged (working tree against the
 /// index), or the whole content of an untracked file as added lines.
 /// An entry with nothing to show gives `(no diff for <path>)`, not an
-/// error.
+/// error. A nested repository has no diff: it gets a few words on what
+/// it is.
 pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
+    if file.stage_state == StageState::NestedRepo {
+        // A worktree of another repository (its `.git` is a file) is
+        // not offered as a submodule: other words for it.
+        let linked = git2::Repository::discover(repo_path)
+            .ok()
+            .and_then(|repo| super::submodule::linked_git_dir(repo.workdir()?, &file.path));
+        return Ok(match linked {
+            Some(link) => link.note(&file.path),
+            None => nested_repo_note(&file.path),
+        });
+    }
     // A file in conflict: git's combined diff, with the conflict markers —
     // what has to be resolved. (libgit2's diff of it is two mode lines.)
     if file.status_char == 'U' {
@@ -651,8 +709,8 @@ mod tests {
 
     /// The status records git prints, as the lists of the app: a file
     /// changed on both sides is two entries, a path may hold spaces, a
-    /// file in conflict comes first, marked U; a type change, a nested
-    /// repository and a header are left out, groups come in order. And
+    /// file in conflict comes first, marked U; a type change and a header
+    /// are left out, groups come in order, a nested repository last. And
     /// the counts read from `git diff --raw --numstat`.
     #[test]
     fn status_records_become_the_file_list() {
@@ -685,6 +743,7 @@ mod tests {
                 entry("both sides.txt", StageState::Unstaged, 'M'),
                 entry("gone.txt", StageState::Unstaged, 'D'),
                 entry("sub dir/untracked file.txt", StageState::Untracked, '?'),
+                entry("nested-repository/", StageState::NestedRepo, 'R'),
             ]
         );
         assert_eq!(
@@ -880,6 +939,123 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n");
         assert_eq!(std::fs::read_to_string(dir.join("n.txt")).unwrap(), "new\n");
         assert!(!dir.join("b.txt").exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A folder with a `.git` of its own that is not a submodule: stage
+    /// all takes every file around it and leaves the folder alone.
+    /// libgit2 fails on such a folder and then stages nothing at all.
+    #[test]
+    fn stage_all_leaves_a_nested_repository_out() {
+        use StageState::Staged;
+        use crate::git::refs::testing::{repo, run};
+        // With a commit git would add the folder as a gitlink without
+        // `.gitmodules`; without one git refuses it.
+        for with_commit in [true, false] {
+            let dir = repo(if with_commit { "nested-commit" } else { "nested-empty" });
+            std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+            std::fs::remove_file(dir.join("b.txt")).unwrap();
+            std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+            let inner = dir.join("inner");
+            std::fs::create_dir(&inner).unwrap();
+            run(&inner, &["init", "-q"]);
+            std::fs::write(inner.join("x.txt"), "x\n").unwrap();
+            if with_commit {
+                run(&inner, &["add", "x.txt"]);
+                run(
+                    &inner,
+                    &["-c", "user.name=T", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "inner"],
+                );
+            }
+
+            stage_all(&dir).unwrap();
+            assert_eq!(
+                listed(&dir),
+                [
+                    ("a.txt".to_string(), Staged, 'M'),
+                    ("b.txt".to_string(), Staged, 'D'),
+                    ("n.txt".to_string(), Staged, 'A'),
+                ],
+                "with_commit: {with_commit}"
+            );
+            let index = cli(&dir, &["ls-files", "--stage"]).unwrap();
+            assert!(!index.contains("inner"), "{index}");
+            assert!(inner.join("x.txt").exists() && inner.join(".git").exists());
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
+    /// The nested repository is read beside the files, not among them:
+    /// alone it leaves the tree clean. It has words instead of a diff
+    /// and is refused as a file to stage.
+    #[test]
+    fn a_nested_repository_is_listed_apart_from_the_files() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("nested-listed");
+        let inner = dir.join("libs/inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        run(&inner, &["init", "-q"]);
+        std::fs::write(inner.join("x.txt"), "x\n").unwrap();
+        let nested = FileStatus {
+            path: "libs/inner/".into(),
+            stage_state: StageState::NestedRepo,
+            status_char: 'R',
+        };
+
+        assert!(load_status(&dir).unwrap().is_empty(), "no change: a clean tree");
+        let (files, repos) = load_status_with_nested_repos(&dir).unwrap();
+        assert!(files.is_empty());
+        assert_eq!(repos, std::slice::from_ref(&nested));
+
+        std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+        let (files, repos) = load_status_with_nested_repos(&dir).unwrap();
+        assert_eq!(files, load_status(&dir).unwrap());
+        assert_eq!(files.len(), 1);
+        assert_eq!(repos, std::slice::from_ref(&nested));
+        let (_, unstaged) = change_stats_of(&dir, &files).unwrap();
+        assert_eq!(unstaged.files_added, 1, "the folder is not counted as a new file");
+
+        let note = get_file_diff(&dir, &nested).unwrap();
+        assert!(note.starts_with("libs/inner/ is a git repository of its own"), "{note}");
+        assert!(note.contains("git submodule add <url> libs/inner\n"), "{note}");
+        assert!(note.contains("Space makes it a submodule"), "{note}");
+        let refused = stage_file(&dir, &nested).unwrap_err();
+        assert!(matches!(refused, Error::NestedRepo(_)), "{refused}");
+        assert!(!cli(&dir, &["ls-files", "--stage"]).unwrap().contains("inner"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A registered submodule is not a nested repository to leave out:
+    /// a new commit inside it is listed as a change, and stage all takes
+    /// the new pointer as `git add -A` does.
+    #[test]
+    fn stage_all_takes_the_new_commit_of_a_submodule() {
+        use StageState::{Staged, Unstaged};
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("submodule-pointer");
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let commit_inside = |text: &str| {
+            std::fs::write(sub.join("x.txt"), text).unwrap();
+            run(&sub, &["add", "x.txt"]);
+            run(
+                &sub,
+                &["-c", "user.name=T", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", text],
+            );
+        };
+        run(&sub, &["init", "-q"]);
+        commit_inside("one");
+        // On a folder that is a repository already nothing is cloned.
+        run(&dir, &["submodule", "--quiet", "add", "https://example.invalid/sub.git", "sub"]);
+        run(&dir, &["commit", "-qm", "submodule"]);
+        commit_inside("two");
+        assert_eq!(listed(&dir), [("sub".to_string(), Unstaged, 'M')]);
+
+        stage_all(&dir).unwrap();
+        assert_eq!(listed(&dir), [("sub".to_string(), Staged, 'M')]);
+        let head = cli(&sub, &["rev-parse", "HEAD"]).unwrap();
+        let index = cli(&dir, &["ls-files", "--stage", "sub"]).unwrap();
+        assert!(index.starts_with(&format!("160000 {}", head.trim())), "{index}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

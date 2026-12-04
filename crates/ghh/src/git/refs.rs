@@ -87,7 +87,7 @@ const FIELD: char = '\u{1f}';
 
 /// Run `git -C <repo> <args>` and give back what it printed. When git
 /// fails, the error holds what it said on stderr: callers show that text.
-fn git(repo_path: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)

@@ -37,6 +37,8 @@ pub fn render_working_tree_details(
             StageState::Staged => ("staged", Color::Green),
             StageState::Unstaged => ("unstaged", Color::Red),
             StageState::Untracked => ("untracked", crate::ui::helpers::MUTED),
+            // Not in the list of row 0 (`WorkingTreeState::files`).
+            StageState::NestedRepo => ("git repo", Color::Cyan),
         };
         Line::from(vec![
             Span::styled(format!("{} ", file.status_char), Style::default().fg(color)),

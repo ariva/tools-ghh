@@ -2,7 +2,9 @@
 //! status, HEAD, and the branch/tag labels. Taken on a background thread by
 //! `app/features/repo_watch.rs` and compared with what the UI shows.
 
-use super::{CommitStats, FileStatus, RefLabel, Result, load_ref_labels, load_status};
+use super::{
+    CommitStats, FileStatus, RefLabel, Result, load_ref_labels, load_status_with_nested_repos,
+};
 use git2::Repository;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -13,6 +15,13 @@ use std::time::{Duration, Instant};
 pub struct RepoSnapshot {
     /// Staged, unstaged and untracked files, in `load_status` order.
     pub files: Vec<FileStatus>,
+    /// Folders that are git repositories of their own and no submodules.
+    /// Not part of `files`: they are no changes. The staging screen
+    /// lists them under the files.
+    pub nested_repos: Vec<FileStatus>,
+    /// Paths of the submodules that are staged and not committed yet.
+    /// Read only for the staging screen, like `stats`.
+    pub added_submodules: Vec<String>,
     /// Changes when the content behind `files` does while the list stays
     /// the same (a modified file edited again, another hunk staged).
     pub stamp: u64,
@@ -46,7 +55,7 @@ pub fn repo_snapshot_with_stats(repo_path: &Path) -> Result<RepoSnapshot> {
 /// counters.
 fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
     let started = Instant::now();
-    let files = load_status(repo_path)?;
+    let (files, nested_repos) = load_status_with_nested_repos(repo_path)?;
     let stats = match with_stats {
         true => Some(super::change_stats_of(repo_path, &files)?),
         false => None,
@@ -65,6 +74,11 @@ fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
     let stamp = content_stamp(&repo, &files);
     Ok(RepoSnapshot {
         files,
+        nested_repos,
+        added_submodules: match with_stats {
+            true => super::added_submodules(repo_path),
+            false => Vec::new(),
+        },
         stamp,
         stats,
         head,

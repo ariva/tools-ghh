@@ -461,6 +461,19 @@ numbered 0, above the newest commit:
   commit. `U` undoes it: the commit as it was, the changes staged again.
   The setting `commit_mode: "fixup"` ("Enter in staging" in the Options
   view) makes `Enter` do what `m` does; `c` still makes a new commit.
+- In staging `Space`, `a` and `A` never make the screen stand still: git
+  works beside ghh. A stage that takes longer than a moment (a file of
+  gigabytes, tens of thousands of files) is named on the status line with
+  its seconds, `Staging big.bin… 3 s  Esc: stop`, for `a` with the files git
+  has taken so far, and the row of the file says `staging…`. Meanwhile the
+  list and the diff scroll, the searches work and the other views open.
+  What needs the index waits: `Space`, `a`, `A`, a commit (`Enter`, `c`,
+  `m`), `W`, and the popups of the other views that end in a change, say
+  `Staging big.bin: wait, or Esc to stop.` and do nothing. `Esc` in staging
+  stops it: nothing of it is staged, and git leaves no lock behind. `q`
+  while it runs asks once (`q again to quit, the file stays unstaged`); the
+  second `q` stops it and quits. Staging is done by `git add`, so the
+  filters of a shell (git-lfs) apply.
 - A folder inside the working tree that is a git repository of its own and
   not a submodule is the last row of staging, `[R] libs/tool/ git repository`.
   It is no change: it makes no row 0 and is not counted, and `a` (stage all)

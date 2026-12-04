@@ -211,22 +211,9 @@ pub fn has_staged_changes(repo_path: &Path) -> bool {
 }
 
 /// Stage the whole file as it is in the working tree (`git add <path>`).
+#[cfg(test)]
 pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
-    // libgit2 would add the folder as a gitlink without `.gitmodules`.
-    if file.stage_state == StageState::NestedRepo {
-        return Err(Error::NestedRepo(file.path.clone()));
-    }
-    let repo = Repository::discover(repo_path)?;
-    let mut index = repo.index()?;
-    // A deleted file cannot be added: staging it means taking it out of
-    // the index.
-    if file.stage_state == StageState::Unstaged && file.status_char == 'D' {
-        index.remove_path(std::path::Path::new(&file.path))?;
-    } else {
-        index.add_path(std::path::Path::new(&file.path))?;
-    }
-    index.write()?;
-    Ok(())
+    IndexJob::stage_file(repo_path, file)?.wait()
 }
 
 /// What the diff pane says about a nested repository.
@@ -273,48 +260,338 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
 /// Stage every changed, deleted and new file (`git add -A`; ignored
 /// files stay out, and so does a repository inside the working tree
 /// that is not a submodule).
+#[cfg(test)]
 pub fn stage_all(repo_path: &Path) -> Result<()> {
-    let repo = Repository::discover(repo_path)?;
-    let mut index = repo.index()?;
-    // libgit2 names a folder (`inner/`) only when it is a repository of
-    // its own that is not a submodule, then fails on it and stages
-    // nothing. 1 skips the path; the status list leaves it out as well.
-    let mut skip_nested_repos =
-        |path: &Path, _: &[u8]| i32::from(path.as_os_str().as_encoded_bytes().ends_with(b"/"));
-    index.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, Some(&mut skip_nested_repos))?;
-    index.write()?;
-    Ok(())
+    IndexJob::stage_all(repo_path).wait()
 }
 
 /// Unstage everything: the index goes back to what HEAD has, the working
 /// tree is not touched. Nothing staged: nothing is done.
 pub fn unstage_all(repo_path: &Path) -> Result<()> {
-    let repo = Repository::discover(repo_path)?;
+    IndexJob::unstage_all(repo_path).wait()
+}
 
-    let staged_paths: Vec<String> = load_status(repo_path)?
-        .into_iter()
-        .filter(|file| file.stage_state == StageState::Staged)
-        .map(|file| file.path)
-        .collect();
+/// A change of the index that runs beside the caller: staging one file
+/// or all of them and unstaging all (a `git` child, which
+/// [`IndexJob::stop`] can end), unstaging one file (libgit2 on the
+/// thread: no file content is read, and it cannot be stopped). The app keeps drawing meanwhile and asks with
+/// [`IndexJob::take`] how far it is.
+///
+/// `git add` and not libgit2: it is many times faster over a large
+/// tree (52 000 files: 0.5 s against 8 s), runs the clean filters a
+/// shell would run (git-lfs), and a file of gigabytes can be given up.
+pub struct IndexJob {
+    running: std::sync::Arc<Running>,
+    rx: std::sync::mpsc::Receiver<IndexStep>,
+    can_stop: bool,
+}
 
-    if staged_paths.is_empty() {
-        return Ok(());
+/// What the thread of an [`IndexJob`] shares with its owner.
+#[derive(Default)]
+struct Running {
+    /// The `git` child while it works; taken out by the thread when git
+    /// has closed its output, so `stop` never signals a process that is
+    /// no longer this one.
+    child: std::sync::Mutex<Option<std::process::Child>>,
+    /// `stop` was called: no child is started after it.
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+/// What the thread of an [`IndexJob`] sends.
+enum IndexStep {
+    /// Paths git has named so far (`git add --verbose`), all together.
+    Counted(usize),
+    /// Done; the error when it failed. Nothing follows.
+    Ended(Result<()>),
+}
+
+/// The error of a job that was stopped, between the thread and `stop`.
+const STOPPED: &str = "stopped";
+
+/// How long `stop` waits for git to take its lock file away and leave.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl IndexJob {
+    /// `git add <path>`. A deleted file is staged as deleted. A nested
+    /// repository is refused before anything is started: git would add
+    /// the folder as a gitlink without `.gitmodules`.
+    pub fn stage_file(repo_path: &Path, file: &FileStatus) -> Result<Self> {
+        if file.stage_state == StageState::NestedRepo {
+            return Err(Error::NestedRepo(file.path.clone()));
+        }
+        let mut command = Command::new("git");
+        // `top`: the paths of the status are counted from the root of
+        // the working tree, wherever ghh was started. `literal`: a `*`
+        // in a file name is that character.
+        command.arg("-C").arg(repo_path).args(["add", "--"]).arg(format!(":(top,literal){}", file.path));
+        Ok(Self::start(true, move |running, tx| run_git(running, tx, command, None)))
     }
 
-    match repo.head() {
-        Ok(head) => {
-            let commit = head.peel_to_commit()?;
-            repo.reset_default(Some(commit.as_object()), staged_paths.iter())?;
-        }
-        // No commit yet: everything in the index is a staged new file.
-        Err(_) => {
-            let mut index = repo.index()?;
-            index.clear()?;
-            index.write()?;
+    /// `git add -A` without the nested repositories. They are asked of
+    /// the working tree here, not taken from a list that may be old: one
+    /// that is missed would be staged as a gitlink nobody can follow.
+    pub fn stage_all(repo_path: &Path) -> Self {
+        let repo_path = repo_path.to_path_buf();
+        Self::start(true, move |running, tx| {
+            let nested = load_status_with_nested_repos(&repo_path)?.1;
+            let mut command = Command::new("git");
+            command.arg("-C").arg(&repo_path).args(["add", "-A", "--verbose", "--", ":(top)"]);
+            for repo in nested {
+                command.arg(format!(":(top,exclude,literal){}", repo.path.trim_end_matches('/')));
+            }
+            run_git(running, tx, command, None)
+        })
+    }
+
+    /// [`unstage_file`] on the thread.
+    pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Self {
+        let (repo_path, file) = (repo_path.to_path_buf(), file.clone());
+        Self::start(false, move |_, _| unstage_file(&repo_path, &file))
+    }
+
+    /// `git reset`: the index goes back to what HEAD has. By `git`:
+    /// libgit2 needs 12 s for 50 000 paths, git 0.2 s.
+    ///
+    /// Where the index holds more than staged changes (a conflict of a
+    /// merge under way, a file added with `git add -N`) only the staged
+    /// paths are reset, so those entries stay. That way is slow over
+    /// tens of thousands of paths (git matches every path against every
+    /// name), and rare.
+    pub fn unstage_all(repo_path: &Path) -> Self {
+        let repo_path = repo_path.to_path_buf();
+        Self::start(true, move |running, tx| {
+            let status = cli(&repo_path, &["status", "--porcelain=v2", "-z", "--untracked-files=no", "--no-renames"])?;
+            let files = parse_status(&status);
+            let mut paths = Vec::new();
+            for file in files.iter().filter(|file| file.stage_state == StageState::Staged) {
+                paths.extend_from_slice(file.path.as_bytes());
+                paths.push(0);
+            }
+            if paths.is_empty() {
+                return Ok(());
+            }
+            // `u …`: in conflict. `1 .A …`: the index only knows of the
+            // file; the list does not show such a one.
+            let more_than_staged =
+                status.split('\0').any(|record| record.starts_with("u ") || record.starts_with("1 .A "));
+            let mut command = Command::new("git");
+            if !more_than_staged {
+                command.arg("-C").arg(&repo_path).args(["reset", "-q"]);
+                return run_git(running, tx, command, None);
+            }
+            // The paths of the status are counted from the root of the
+            // working tree, and are names, not patterns.
+            let root = crate::git::worktree_root(&repo_path).ok_or(Error::NoWorkdir)?;
+            command.arg("--literal-pathspecs").arg("-C").arg(root);
+            command.args(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+            run_git(running, tx, command, Some(paths))
+        })
+    }
+
+    /// A job that does not end until it is stopped or dropped: a git
+    /// that waits for input it never gets. For tests that need the time
+    /// "while it runs" to stand still.
+    #[cfg(test)]
+    pub fn waiting(repo_path: &Path) -> Self {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(repo_path).args(["cat-file", "--batch"]);
+        command.stdin(std::process::Stdio::piped());
+        Self::start(true, move |running, tx| run_git(running, tx, command, None))
+    }
+
+    fn start(
+        can_stop: bool,
+        work: impl FnOnce(&Running, &std::sync::mpsc::Sender<IndexStep>) -> Result<()> + Send + 'static,
+    ) -> Self {
+        let running = std::sync::Arc::new(Running::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = std::sync::Arc::clone(&running);
+        std::thread::spawn(move || {
+            let result = work(&shared, &tx);
+            // Nobody listens when the job was dropped: fine.
+            let _ = tx.send(IndexStep::Ended(result));
+        });
+        Self { running, rx, can_stop }
+    }
+
+    /// What has come since the last call: the paths git has named so far
+    /// (`None`: nothing new), and, once the job is done, how it ended
+    /// (`None` while it still runs).
+    pub fn take(&self) -> (Option<usize>, Option<Result<()>>) {
+        let mut counted = None;
+        loop {
+            match self.rx.try_recv() {
+                Ok(IndexStep::Counted(paths)) => counted = Some(paths),
+                Ok(IndexStep::Ended(result)) => return (counted, Some(result)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return (counted, None),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return (counted, Some(Err(Error::Cli("staging ended without a result".into()))));
+                }
+            }
         }
     }
 
-    Ok(())
+    /// Wait for the end, as the plain functions do.
+    pub fn wait(self) -> Result<()> {
+        loop {
+            match self.rx.recv() {
+                Ok(IndexStep::Counted(_)) => {}
+                Ok(IndexStep::Ended(result)) => return result,
+                Err(_) => return Err(Error::Cli("staging ended without a result".into())),
+            }
+        }
+    }
+
+    /// `stop` can end this job: it is a `git` child, not libgit2.
+    pub fn can_stop(&self) -> bool {
+        self.can_stop
+    }
+
+    /// End the job and wait until it is gone. git is asked to leave
+    /// (SIGTERM) and not killed: it then takes `index.lock` away itself,
+    /// and a lock left behind would fail every git command after it.
+    /// A job that cannot be stopped is waited for.
+    ///
+    /// `Ok(true)`: the job had finished its work before the stop reached
+    /// it. `Ok(false)`: it was stopped; git writes the index last, so
+    /// nothing of the job is in it. `Err`: it failed, or did not leave
+    /// in time.
+    pub fn stop(self) -> Result<bool> {
+        use std::sync::atomic::Ordering;
+        self.running.stopped.store(true, Ordering::SeqCst);
+        if let Ok(mut child) = self.running.child.lock()
+            && let Some(child) = child.as_mut()
+        {
+            ask_to_leave(child);
+        }
+        let can_stop = self.can_stop;
+        let until = std::time::Instant::now() + STOP_WAIT;
+        loop {
+            let step = match can_stop {
+                true => self.rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok(),
+                false => self.rx.recv().ok(),
+            };
+            match step {
+                Some(IndexStep::Counted(_)) => {}
+                Some(IndexStep::Ended(Ok(()))) => return Ok(true),
+                Some(IndexStep::Ended(Err(Error::Cli(said)))) if said == STOPPED => return Ok(false),
+                Some(IndexStep::Ended(Err(e))) => return Err(e),
+                // git did not leave in time (a filter that ignores the
+                // signal): the thread is left to end by itself.
+                None => return Err(Error::Cli("git did not stop in time; it may still hold index.lock".into())),
+            }
+        }
+    }
+}
+
+impl Drop for IndexJob {
+    /// A job nobody waits for any more must not go on writing the index
+    /// behind the app. No waiting here: the owner that needs the lock
+    /// gone calls `stop`.
+    fn drop(&mut self) {
+        self.running.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut child) = self.running.child.try_lock()
+            && let Some(child) = child.as_mut()
+        {
+            ask_to_leave(child);
+        }
+    }
+}
+
+/// SIGTERM: git cleans up after itself (its lock file, half-written
+/// objects). Elsewhere the process can only be ended hard, and
+/// `index.lock` may stay behind.
+fn ask_to_leave(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: `kill` takes a pid and a signal number and touches no
+    // memory. The child is not waited for yet (it is still in the
+    // mutex), so the pid is its own.
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = child.kill();
+}
+
+/// Run `command` for an [`IndexJob`]: the child is reachable for `stop`
+/// while it works. Its output is one line per path (`--verbose`) or
+/// nothing; the number of lines is sent on as it grows. `input`: what
+/// git reads first (a list of paths).
+fn run_git(
+    running: &Running,
+    tx: &std::sync::mpsc::Sender<IndexStep>,
+    mut command: Command,
+    input: Option<Vec<u8>>,
+) -> Result<()> {
+    use std::io::{BufRead, Read, Write};
+    use std::process::Stdio;
+    use std::sync::atomic::Ordering;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let (stdin, stdout, stderr) = {
+        let mut slot = running.child.lock().map_err(|_| Error::Cli("staging: lock poisoned".into()))?;
+        // Under the lock: `stop` either came before (nothing starts) or
+        // finds the child.
+        if running.stopped.load(Ordering::SeqCst) {
+            return Err(Error::Cli(STOPPED.into()));
+        }
+        let mut child = command.spawn()?;
+        // Its input only when there is something to write: the job of
+        // the tests waits on an input that is never closed.
+        let stdin = input.as_ref().and_then(|_| child.stdin.take());
+        let pipes = (stdin, child.stdout.take(), child.stderr.take());
+        *slot = Some(child);
+        pipes
+    };
+    // What git says is read beside its output: warnings for thousands of
+    // files (line endings) would fill the pipe and git would stand still.
+    let (said_tx, said_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        if let Some(mut err) = stderr {
+            let _ = err.read_to_end(&mut said);
+        }
+        let _ = said_tx.send(said);
+    });
+    // git reads the whole list before it does or says anything. A git
+    // that was stopped meanwhile closes the pipe: not the error to report.
+    if let (Some(mut stdin), Some(input)) = (stdin, input) {
+        let _ = stdin.write_all(&input);
+    }
+    let mut paths = 0;
+    let mut sent = std::time::Instant::now();
+    for line in stdout.into_iter().flat_map(|out| std::io::BufReader::new(out).split(b'\n')) {
+        if line.is_err() {
+            break;
+        }
+        paths += 1;
+        if sent.elapsed() >= std::time::Duration::from_millis(50) {
+            sent = std::time::Instant::now();
+            let _ = tx.send(IndexStep::Counted(paths));
+        }
+    }
+    if paths > 0 {
+        let _ = tx.send(IndexStep::Counted(paths));
+    }
+    // git has closed its output: it is gone or going. Out of the mutex
+    // before the wait, so `stop` finds nothing to signal.
+    let child = running.child.lock().ok().and_then(|mut slot| slot.take());
+    let status = match child {
+        Some(mut child) => child.wait()?,
+        None => return Err(Error::Cli(STOPPED.into())),
+    };
+    match status.success() {
+        true => Ok(()),
+        false if running.stopped.load(Ordering::SeqCst) => Err(Error::Cli(STOPPED.into())),
+        false => {
+            // Not waited for without end: a filter git started may
+            // outlive it and keep the pipe open.
+            let said = said_rx.recv_timeout(std::time::Duration::from_millis(500)).unwrap_or_default();
+            Err(Error::Cli(String::from_utf8_lossy(&said).trim().to_string()))
+        }
+    }
 }
 
 /// The commit HEAD is at, as the fixup question shows it.
@@ -1157,6 +1434,83 @@ mod tests {
             status_char: 'M',
         };
         assert_eq!(get_file_diff(&dir, &stale).unwrap(), "(no diff for b.txt)");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+    /// Staging runs as a job: the paths are counted while git names
+    /// them, and what git says when it fails comes back.
+    #[test]
+    fn an_index_job_counts_and_says_what_git_said() {
+        use crate::git::refs::testing::repo;
+        let dir = repo("index-job");
+        for name in ["one.txt", "two.txt", "three.txt"] {
+            std::fs::write(dir.join(name), "new\n").unwrap();
+        }
+        let job = IndexJob::stage_all(&dir);
+        assert!(job.can_stop());
+        let mut counted = 0;
+        let ended = loop {
+            let (paths, ended) = job.take();
+            counted = paths.unwrap_or(counted);
+            match ended {
+                Some(ended) => break ended,
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
+        ended.unwrap();
+        assert_eq!(counted, 3);
+        assert_eq!(load_status(&dir).unwrap().iter().filter(|f| f.stage_state == StageState::Staged).count(), 3);
+
+        let gone = FileStatus { path: "gone.txt".into(), stage_state: StageState::Untracked, status_char: '?' };
+        let said = IndexJob::stage_file(&dir, &gone).unwrap().wait().unwrap_err().to_string();
+        assert!(said.contains("gone.txt"), "{said}");
+
+        let staged = FileStatus { path: "one.txt".into(), stage_state: StageState::Staged, status_char: 'A' };
+        let job = IndexJob::unstage_file(&dir, &staged);
+        assert!(!job.can_stop());
+        job.wait().unwrap();
+        IndexJob::unstage_all(&dir).wait().unwrap();
+        assert!(!has_staged_changes(&dir));
+
+        // A file the index only knows of (`git add -N`) is no staged
+        // change: unstage all leaves its entry where it is.
+        crate::git::refs::testing::run(&dir, &["add", "-N", "one.txt"]);
+        crate::git::refs::testing::run(&dir, &["add", "two.txt"]);
+        IndexJob::unstage_all(&dir).wait().unwrap();
+        let files = load_status(&dir).unwrap();
+        let state = |path: &str| files.iter().find(|f| f.path == path).map(|f| (f.stage_state.clone(), f.status_char));
+        // The list does not show it: neither as new nor as staged.
+        assert_eq!(state("one.txt"), None, "{files:?}");
+        assert_eq!(state("two.txt"), Some((StageState::Untracked, '?')), "{files:?}");
+        let known = cli(&dir, &["ls-files", "one.txt"]).unwrap();
+        assert_eq!(known.trim(), "one.txt", "the index still knows of it");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A stage that is stopped in the middle (a clean filter that never
+    /// comes back stands for the large file) leaves no `index.lock`:
+    /// git works after it, and the file is not staged.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_stage_leaves_the_index_free() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("index-job-stop");
+        run(&dir, &["config", "filter.slow.clean", "sleep 30; cat"]);
+        std::fs::write(dir.join(".gitattributes"), "big.bin filter=slow\n").unwrap();
+        std::fs::write(dir.join("big.bin"), "large\n").unwrap();
+        let big = FileStatus { path: "big.bin".into(), stage_state: StageState::Untracked, status_char: '?' };
+        let job = IndexJob::stage_file(&dir, &big).unwrap();
+        // git is in the filter by now.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        assert!(!job.stop().unwrap());
+        assert!(started.elapsed() < STOP_WAIT, "{:?}", started.elapsed());
+        assert!(!dir.join(".git/index.lock").exists());
+        let files = load_status(&dir).unwrap();
+        assert!(files.iter().all(|f| f.stage_state != StageState::Staged), "{files:?}");
+        // The next stage is not in the way of a lock.
+        std::fs::write(dir.join("small.txt"), "small\n").unwrap();
+        let small = FileStatus { path: "small.txt".into(), stage_state: StageState::Untracked, status_char: '?' };
+        stage_file(&dir, &small).unwrap();
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

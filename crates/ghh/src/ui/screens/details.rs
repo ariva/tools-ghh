@@ -391,6 +391,14 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
         ));
     }
 
+    // A file is being staged beside the UI, and staging was left.
+    if let Some(note) = app.staging_job_note() {
+        if !spans.is_empty() {
+            spans.push(Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)));
+        }
+        spans.push(Span::styled(note, Style::default().fg(crate::ui::helpers::MUTED)));
+    }
+
     // Messages carry no kind: an error is known by how its text starts.
     if let Some(msg) = &app.status_message {
         let style = if msg.starts_with("Error") || msg.starts_with("Commit error") {

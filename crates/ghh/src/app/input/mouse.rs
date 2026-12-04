@@ -33,6 +33,12 @@ impl App {
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         let right_click = mouse.kind == MouseEventKind::Down(MouseButton::Right);
 
+        // A staging job writes the index: the popups and editors that
+        // end in a change take no click until it is done (as no key but
+        // Esc, `handle_key`).
+        if click && !self.show_about && !self.show_help && self.write_mode_open() && self.index_busy() {
+            return false;
+        }
         if self.show_about {
             // Any click closes it; the wheel does nothing behind it.
             if click {

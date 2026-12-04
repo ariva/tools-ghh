@@ -43,6 +43,8 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     // The search for a file: what it finds is marked in the paths; with
     // `z` only the files found are listed.
     let find = &app.diff_look.file_find;
+    // The file a job stages or unstages right now: its row says so.
+    let in_job = app.file_in_staging_job();
     let (items, file_count, found, picked) = {
         let staging = match app.staging.as_ref() {
             Some(s) => s,
@@ -57,6 +59,8 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             .map(|(_, f)| {
                 // A conflict is an unstaged file with status `U`.
                 let (ch_color, label) = match f.stage_state {
+                    StageState::Staged if in_job == Some(f) => (Color::Yellow, " unstaging\u{2026}"),
+                    _ if in_job == Some(f) => (Color::Yellow, " staging\u{2026}"),
                     StageState::Staged if staging.added_submodules.contains(&f.path) => {
                         (Color::Green, " submodule, staged")
                     }
@@ -315,7 +319,10 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
     };
     // A pull stopped on a conflict: this is where its files are resolved.
     let pull_notice = (app.pull_state.as_ref()).map(crate::app::features::pull::unfinished_notice);
+    // A stage that runs beside the UI: what it does and for how long.
+    let job_note = app.staging_job_note();
     let status_text = (staging.refusal.as_deref())
+        .or(job_note.as_deref())
         .or(staging.status_msg.as_deref())
         // What the screen itself says (an error) comes first; the reading
         // is short, and a general message shows again when it is in.
@@ -329,7 +336,7 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
             Style::default().fg(Color::Yellow)
         } else if status_text.starts_with("Error") || status_text.starts_with("Commit error") {
             Style::default().fg(Color::Red)
-        } else if status_text == REFRESHING {
+        } else if status_text == REFRESHING || job_note.is_some() {
             Style::default().fg(crate::ui::helpers::MUTED)
         } else {
             Style::default().fg(Color::Green)

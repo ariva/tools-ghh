@@ -60,7 +60,7 @@ layers, each knowing only the ones below it:
 | `git/commit_reader.rs` | the list row of a commit when the history is loaded: the object through gitoxide, parsed as libgit2 parses it; libgit2 as the fallback |
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
-| `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage/unstage, commit, per-file diff (libgit2) |
+| `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage / unstage as an `IndexJob` beside the caller (`git add`, `git reset`; one file unstaged by libgit2), commit, per-file diff (libgit2) |
 | `git/refs.rs` | branches and tags as a list (`for-each-ref`), merged / ahead-behind against the main branch, the last commits of a ref, checkout history; switch, create, rename, delete, upstream, stash and snapshot for a switch (`git` command) |
 | `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
@@ -233,6 +233,13 @@ reading with the counters (`git::repo_snapshot_with_stats`) and
 `reading_landed` takes it. `Space` moves the one file in the list without
 a reading (`files_after_toggle`); `execute_commit` asks the index
 (`git::has_staged_changes`) instead of trusting the list.
+`Space`, `a` and `A` do not write the index on the UI thread: they start a
+`git::IndexJob` (a `git add` / `git reset` child on a thread; unstaging one
+file is libgit2 on the thread), kept in `App::staging_job` and taken in by
+`maybe_finish_staging_job` each turn of the main loop. One job at a time:
+`App::index_busy` refuses the staging keys that write, and every popup or
+editor that ends in a change (`write_mode_open`) takes only `Esc`. A job is
+stopped with SIGTERM, never killed: git then removes `index.lock` itself.
 No file-system watcher: polling needs no dependency and no per-directory
 watch.
 

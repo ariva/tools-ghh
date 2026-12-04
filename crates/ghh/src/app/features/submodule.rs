@@ -13,7 +13,7 @@ const GITMODULES: &str = ".gitmodules";
 
 impl App {
     /// Say it under the panes of staging.
-    fn say_in_staging(&mut self, text: String) {
+    pub(crate) fn say_in_staging(&mut self, text: String) {
         match self.staging.as_mut() {
             Some(staging) => staging.status_msg = Some(text),
             None => self.status_message = Some(text),

@@ -71,6 +71,62 @@ pub struct StagingState {
     pub added_submodules: Vec<String>,
 }
 
+/// What a [`StagingJob`] does to the index.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StagingWork {
+    /// `Space`: `file` is staged, or unstaged when it is staged.
+    /// `below`: the row under it when the key was pressed; the cursor
+    /// goes there when the file has moved to its other group.
+    Toggle { file: git::FileStatus, below: Option<git::FileStatus> },
+    /// `a`.
+    StageAll,
+    /// `A`.
+    UnstageAll,
+}
+
+impl StagingWork {
+    /// `Staging big.bin`, for the lines about a job that runs.
+    fn doing(&self) -> String {
+        match self {
+            Self::Toggle { file, .. } if file.stage_state == git::StageState::Staged => {
+                format!("Unstaging {}", file.path)
+            }
+            Self::Toggle { file, .. } => format!("Staging {}", file.path),
+            Self::StageAll => "Staging all".into(),
+            Self::UnstageAll => "Unstaging all".into(),
+        }
+    }
+
+    /// `Staged big.bin`, for a job that ended with staging closed.
+    fn done(&self) -> String {
+        match self {
+            Self::Toggle { file, .. } if file.stage_state == git::StageState::Staged => {
+                format!("Unstaged {}", file.path)
+            }
+            Self::Toggle { file, .. } => format!("Staged {}", file.path),
+            Self::StageAll => "Staged all files".into(),
+            Self::UnstageAll => "Unstaged everything".into(),
+        }
+    }
+}
+
+/// A change of the index that runs beside the UI (`App::staging_job`):
+/// Space, `a` or `A` of the staging view. One at a time; it belongs to
+/// the app and not to the view, which may be left while it runs.
+pub struct StagingJob {
+    work: StagingWork,
+    /// When it was started: the status row counts from here.
+    started: std::time::Instant,
+    /// Paths git has named so far (stage all).
+    counted: usize,
+    job: git::IndexJob,
+    /// `q` was held back once: the next one quits.
+    quit_asked: bool,
+}
+
+/// The status row says nothing about a job younger than this.
+const STAGING_NOTE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
+
 impl StagingState {
     /// Read from the repository now. The app opens the screen with
     /// [`Self::from_files`] instead and reads in the background.
@@ -119,15 +175,10 @@ impl StagingState {
         self.refreshing = false;
     }
 
-    /// Space on `file`: stage or unstage it, and move it to its new group
-    /// in the list right away — the result of the one file is known, the
-    /// background reading confirms it. The selection stays on the file.
+    /// Space on `file`, at once and without a job: what the tests of the
+    /// list after a toggle use.
+    #[cfg(test)]
     fn toggle_file(&mut self, repo_path: &std::path::Path, file: &git::FileStatus) -> bool {
-        // Space on such a row never comes here (`space_on_submodule_row`).
-        if file.stage_state == git::StageState::NestedRepo {
-            self.status_msg = Some(format!("{} is a git repository, not a file: not staged.", file.path));
-            return false;
-        }
         let result = if file.stage_state == git::StageState::Staged {
             git::unstage_file(repo_path, file)
         } else {
@@ -136,10 +187,21 @@ impl StagingState {
         let done = result.is_ok();
         self.status_msg = result.err().map(|e| format!("Error: {e}"));
         if done {
+            self.toggle_landed(repo_path, file);
+        }
+        done
+    }
+
+    /// `file` was staged or unstaged: it moves to its new group in the
+    /// list right away — the result of the one file is known, the
+    /// background reading confirms it. The selection stays on the file.
+    /// A list that no longer has the entry (a reading was faster) is
+    /// left as it is.
+    fn toggle_landed(&mut self, repo_path: &std::path::Path, file: &git::FileStatus) {
+        if self.files.contains(file) {
             self.set_files(files_after_toggle(&self.files, file));
             self.refresh_diff(repo_path);
         }
-        done
     }
 
     /// Load the diff of the selected file, from its top; empty when no
@@ -443,6 +505,20 @@ impl App {
         // settings name (`commit_mode`).
         // Not with Ctrl: Ctrl+C quits, below.
         let plain = !key.modifiers.contains(KeyModifiers::CONTROL);
+        // A file is being staged beside the UI. Esc stops it; what
+        // changes the index, or needs it settled (a commit, a stash),
+        // waits for it. Moving and reading stay free.
+        if key.code == KeyCode::Esc && self.stop_staging_job() {
+            return false;
+        }
+        let writes = match key.code {
+            KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W') => plain,
+            KeyCode::Enter => true,
+            _ => false,
+        };
+        if writes && self.index_busy() {
+            return false;
+        }
         let fixup_mode = self.settings.resolved.commit_mode.as_deref() == Some("fixup");
         match key.code {
             KeyCode::Char('m') if plain => {
@@ -511,26 +587,13 @@ impl App {
                         // again takes the next file.
                         let row = staging.list_state.selected().unwrap_or(0);
                         let below = staging.files.get(row + 1).cloned();
-                        if staging.toggle_file(&repo_path, &file) {
-                            staging.select_file(&repo_path, below.as_ref());
-                        }
-                        refresh = true;
+                        self.start_staging_job(StagingWork::Toggle { file, below });
                     }
                 }
-                KeyCode::Char('a') => {
-                    staging.status_msg = match git::stage_all(&repo_path) {
-                        Ok(()) => staging.left_out_by_stage_all(),
-                        Err(e) => Some(format!("Error: {e}")),
-                    };
-                    refresh = true;
-                }
+                KeyCode::Char('a') => self.start_staging_job(StagingWork::StageAll),
                 // u goes to the Undo view from every view; unstage all is
                 // the capital of stage all.
-                KeyCode::Char('A') => {
-                    let result = git::unstage_all(&repo_path);
-                    staging.status_msg = result.err().map(|e| format!("Error: {e}"));
-                    refresh = true;
-                }
+                KeyCode::Char('A') => self.start_staging_job(StagingWork::UnstageAll),
                 KeyCode::Char('r') => {
                     staging.status_msg = None;
                     refresh = true;
@@ -571,6 +634,228 @@ impl App {
         }
         if refresh {
             self.refresh_staging();
+        }
+        false
+    }
+
+    /// Start `work` on the index beside the UI. The list follows when it
+    /// is done ([`Self::maybe_finish_staging_job`]); the status row says
+    /// meanwhile what runs.
+    pub(crate) fn start_staging_job(&mut self, work: StagingWork) {
+        use git::StageState::{NestedRepo, Staged};
+        let repo = self.repo_path.clone();
+        let job = match &work {
+            // Space on such a row never comes here (`space_on_submodule_row`).
+            StagingWork::Toggle { file, .. } if file.stage_state == NestedRepo => {
+                return self.say_in_staging(format!("{} is a git repository, not a file: not staged.", file.path));
+            }
+            StagingWork::Toggle { file, .. } if file.stage_state == Staged => {
+                Ok(git::IndexJob::unstage_file(&repo, file))
+            }
+            StagingWork::Toggle { file, .. } => git::IndexJob::stage_file(&repo, file),
+            StagingWork::StageAll => Ok(git::IndexJob::stage_all(&repo)),
+            StagingWork::UnstageAll => Ok(git::IndexJob::unstage_all(&repo)),
+        };
+        let job = match job {
+            Ok(job) => job,
+            Err(e) => return self.say_in_staging(format!("Error: {e}")),
+        };
+        // A reading started before the job must not land after it and
+        // put the old list back.
+        self.repo_watch.discard_pending();
+        if let Some(staging) = self.staging.as_mut() {
+            staging.status_msg = None;
+        }
+        self.staging_job = Some(StagingJob {
+            work,
+            started: std::time::Instant::now(),
+            counted: 0,
+            job,
+            quit_asked: false,
+        });
+        // Tests press a key and look at the list: the job is waited for,
+        // through the same function the main loop calls. A test of the
+        // time while it runs holds one open (`hold_staging_job`).
+        #[cfg(test)]
+        self.finish_staging_job();
+    }
+
+    /// Tests: wait until the staging job has landed.
+    #[cfg(test)]
+    pub(crate) fn finish_staging_job(&mut self) {
+        for _ in 0..4000 {
+            self.maybe_finish_staging_job();
+            if self.staging_job.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the staging job never landed");
+    }
+
+    /// Tests: a job for `work` that does not end by itself, started
+    /// `ago`.
+    #[cfg(test)]
+    pub(crate) fn hold_staging_job(&mut self, work: StagingWork, ago: std::time::Duration) {
+        self.staging_job = Some(StagingJob {
+            work,
+            started: std::time::Instant::now() - ago,
+            counted: 0,
+            job: git::IndexJob::waiting(&self.repo_path),
+            quit_asked: false,
+        });
+    }
+
+    /// Main loop: take in how far the staging job is and, when it has
+    /// ended, its result.
+    pub(crate) fn maybe_finish_staging_job(&mut self) {
+        let Some(mut job) = self.staging_job.take() else {
+            return;
+        };
+        let (counted, ended) = job.job.take();
+        job.counted = counted.unwrap_or(job.counted);
+        match ended {
+            None => self.staging_job = Some(job),
+            Some(result) => self.staging_job_ended(&job.work, result),
+        }
+    }
+
+    /// The job is over: the list shows what is known of the result, the
+    /// status row says an error, and the working tree is read again.
+    /// With the staging view closed meanwhile the result is said where
+    /// the user is.
+    fn staging_job_ended(&mut self, work: &StagingWork, result: git::Result<()>) {
+        let repo = self.repo_path.clone();
+        let done = result.is_ok();
+        let error = result.err().map(|e| format!("Error: {e}"));
+        match self.staging.as_mut() {
+            Some(staging) => {
+                staging.status_msg = match work {
+                    _ if !done => error,
+                    StagingWork::StageAll => staging.left_out_by_stage_all(),
+                    _ => None,
+                };
+                if let (StagingWork::Toggle { file, below }, true) = (work, done) {
+                    // The cursor follows only when it was left on the file.
+                    let on_it = staging.selected_file() == Some(file);
+                    staging.toggle_landed(&repo, file);
+                    if on_it {
+                        staging.select_file(&repo, below.as_ref());
+                    }
+                }
+            }
+            None => self.status_message = Some(error.unwrap_or_else(|| format!("{}.", work.done()))),
+        }
+        self.repo_watch.discard_pending();
+        self.refresh_staging();
+    }
+
+    /// What the status row says while a job runs: what it does, how many
+    /// files git has named (stage all), for how long, and that `Esc`
+    /// stops it (in staging; elsewhere `Esc` has other work, and the
+    /// line says where to go). Nothing for the first moment: a stage
+    /// that is done at once does not flicker a line.
+    pub(crate) fn staging_job_note(&self) -> Option<String> {
+        let job = self.staging_job.as_ref()?;
+        let ran = job.started.elapsed();
+        if ran < STAGING_NOTE_AFTER {
+            return None;
+        }
+        let files = match job.counted {
+            0 => String::new(),
+            counted => format!(" {counted} files,"),
+        };
+        let stop = match (job.job.can_stop(), self.mode()) {
+            (false, _) => "",
+            (true, Mode::Staging) => "  Esc: stop",
+            (true, _) => "  (5: staging, Esc there stops it)",
+        };
+        Some(format!("{}\u{2026}{files} {} s{stop}", job.work.doing(), ran.as_secs()))
+    }
+
+    /// The file a running job stages or unstages, for the mark on its row.
+    pub(crate) fn file_in_staging_job(&self) -> Option<&git::FileStatus> {
+        match &self.staging_job.as_ref()?.work {
+            StagingWork::Toggle { file, .. } => Some(file),
+            _ => None,
+        }
+    }
+
+    /// A staging job runs, so nothing else may write the index now:
+    /// `true`, and the reason is said (in staging in the warning colour,
+    /// gone with the next key).
+    pub(crate) fn index_busy(&mut self) -> bool {
+        let Some(job) = self.staging_job.as_ref() else {
+            return false;
+        };
+        let how = match (job.job.can_stop(), self.mode()) {
+            (true, Mode::Staging) => "wait, or Esc to stop.",
+            _ => "wait for it.",
+        };
+        let said = format!("{}: {how}", job.work.doing());
+        self.warn_in_staging(said);
+        true
+    }
+
+    /// A line about the row or the key before, not an error: in staging
+    /// in the warning colour until the next key, elsewhere the status.
+    fn warn_in_staging(&mut self, said: String) {
+        match self.staging.as_mut().filter(|_| matches!(self.nav.mode(), Mode::Staging)) {
+            Some(staging) => staging.refusal = Some(said),
+            None => self.status_message = Some(said),
+        }
+    }
+
+    /// `Esc` in staging: stop the job when it can be stopped (a `git
+    /// add`). `true`: there was one, and the key is used up.
+    pub(crate) fn stop_staging_job(&mut self) -> bool {
+        if !self.staging_job.as_ref().is_some_and(|job| job.job.can_stop()) {
+            return false;
+        }
+        let Some(job) = self.staging_job.take() else {
+            return false;
+        };
+        let said = match (job.job.stop(), &job.work) {
+            // git was done before the stop reached it.
+            (Ok(true), _) => return {
+                self.staging_job_ended(&job.work, Ok(()));
+                true
+            },
+            // git writes the index last: stopped before, nothing of
+            // the job is in it.
+            (Ok(false), StagingWork::Toggle { file, .. }) => format!("Staging stopped: {} is not staged.", file.path),
+            (Ok(false), StagingWork::StageAll) => "Staging stopped: nothing was staged.".into(),
+            (Ok(false), StagingWork::UnstageAll) => "Unstaging stopped: everything is still staged.".into(),
+            (Err(e), _) => format!("Error: {e}"),
+        };
+        self.say_in_staging(said);
+        self.repo_watch.discard_pending();
+        self.refresh_staging();
+        true
+    }
+
+    /// `q` (or `Ctrl+C`) while a job runs. The first one is held back
+    /// and says what quitting would mean; the second stops the job (one
+    /// that cannot be stopped is waited for: an unstage is short) and
+    /// lets ghh quit. `true`: do not quit now.
+    pub(crate) fn staging_job_holds_quit(&mut self) -> bool {
+        let Some(job) = self.staging_job.as_mut() else {
+            return false;
+        };
+        if !job.quit_asked {
+            job.quit_asked = true;
+            let then = match (&job.work, job.job.can_stop()) {
+                (_, false) => "q again waits for it and quits.",
+                (StagingWork::Toggle { .. }, true) => "q again to quit, the file stays unstaged.",
+                (StagingWork::StageAll, true) => "q again to quit, nothing is staged then.",
+                (StagingWork::UnstageAll, true) => "q again to quit, everything stays staged.",
+            };
+            let said = format!("{}: {then}", job.work.doing());
+            self.warn_in_staging(said);
+            return true;
+        }
+        if let Some(job) = self.staging_job.take() {
+            let _ = job.job.stop();
         }
         false
     }
@@ -1386,6 +1671,150 @@ mod tests {
             app.status_message.as_deref(),
             Some("Nothing to stage: this repository has no working tree (it is bare).")
         );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The staging view with three new files, `na.txt` under the cursor.
+    fn app_with_three_new_files(name: &str) -> (App, std::path::PathBuf) {
+        let dir = crate::git::refs::testing::repo(name);
+        for file in ["na.txt", "nb.txt", "nc.txt"] {
+            std::fs::write(dir.join(file), "new\n").unwrap();
+        }
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        (app, dir)
+    }
+
+    /// A job that stages `na.txt` and does not end, started `secs` ago.
+    fn hold_a_stage(app: &mut App, secs: u64) {
+        let files = &app.staging.as_ref().unwrap().files;
+        let work = StagingWork::Toggle { file: files[0].clone(), below: files.get(1).cloned() };
+        app.hold_staging_job(work, std::time::Duration::from_secs(secs));
+    }
+
+    /// While a file is staged beside the UI: the status row and the row
+    /// of the file say so, what writes the index is refused with one
+    /// line, the cursor and the other views are free.
+    #[test]
+    fn a_running_stage_holds_the_writers_and_nothing_else() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut app, dir) = app_with_three_new_files("staging-job-runs");
+        let press = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        hold_a_stage(&mut app, 3);
+        assert_eq!(app.staging_job_note().as_deref(), Some("Staging na.txt\u{2026} 3 s  Esc: stop"));
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        terminal.draw(|frame| crate::ui::render(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let screen: String = (0..20)
+            .map(|y| (0..120).map(|x| buffer[(x, y)].symbol().to_string()).collect::<String>() + "\n")
+            .collect();
+        assert!(screen.contains("na.txt staging\u{2026}"), "{screen}");
+        assert!(screen.contains("nb.txt untracked"), "{screen}");
+        assert!(screen.contains("Staging na.txt\u{2026} 3 s  Esc: stop"), "{screen}");
+
+        for code in [KeyCode::Char(' '), KeyCode::Char('a'), KeyCode::Char('A'), KeyCode::Char('c'), KeyCode::Char('m'), KeyCode::Char('W'), KeyCode::Enter] {
+            assert!(!press(&mut app, code));
+            let staging = app.staging.as_ref().unwrap();
+            assert_eq!(staging.refusal.as_deref(), Some("Staging na.txt: wait, or Esc to stop."), "{code:?}");
+            assert!(matches!(app.mode(), Mode::Staging), "{code:?}");
+            assert!(app.staging_job.is_some(), "{code:?}");
+        }
+        assert!(!git::has_staged_changes(&dir));
+
+        // Moving is free, and takes the line about the key before away.
+        press(&mut app, KeyCode::Down);
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.selected_file().unwrap().path, "nb.txt");
+        assert_eq!(staging.refusal, None);
+
+        // Another view opens; the job goes on. There a popup that ends
+        // in a change takes no answer but Esc.
+        press(&mut app, KeyCode::Char('1'));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(app.staging_job.is_some());
+        assert_eq!(
+            app.staging_job_note().as_deref(),
+            Some("Staging na.txt\u{2026} 3 s  (5: staging, Esc there stops it)")
+        );
+        app.nav.push(Mode::Confirm(ConfirmAction::Quit, true));
+        assert!(!press(&mut app, KeyCode::Enter));
+        assert!(matches!(app.mode(), Mode::Confirm(..)));
+        assert_eq!(app.status_message.as_deref(), Some("Staging na.txt: wait for it."));
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Normal));
+
+        // q: held back once, with what it would mean; the second quits
+        // and takes the job with it.
+        assert!(!press(&mut app, KeyCode::Char('q')));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Staging na.txt: q again to quit, the file stays unstaged.")
+        );
+        assert!(press(&mut app, KeyCode::Char('q')));
+        assert!(app.staging_job.is_none());
+        assert!(!dir.join(".git/index.lock").exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `Esc` stops a stage that runs: the view stays, the file is not
+    /// staged, and the next Space stages as ever. A job younger than a
+    /// moment says nothing in the status row.
+    #[test]
+    fn esc_stops_a_running_stage_and_stays_in_the_view() {
+        let (mut app, dir) = app_with_three_new_files("staging-job-esc");
+        let press = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+        hold_a_stage(&mut app, 0);
+        assert_eq!(app.staging_job_note(), None);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.staging_job.is_none());
+        assert!(matches!(app.mode(), Mode::Staging));
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.status_msg.as_deref(), Some("Staging stopped: na.txt is not staged."));
+        assert!(!git::has_staged_changes(&dir));
+
+        press(&mut app, KeyCode::Char(' '));
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.status_msg, None);
+        assert_eq!(staging.selected_file().unwrap().path, "nb.txt", "the row that was under it");
+        assert!(staging.files.iter().any(|f| f.path == "na.txt" && f.stage_state == git::StageState::Staged));
+        // No job: Esc leaves the view, as it did.
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Normal));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// How a job lands: the cursor follows the file only when it was
+    /// left on it; an error of git is said; with the view closed the
+    /// result is said in the view that is open.
+    #[test]
+    fn a_stage_lands_where_the_user_is_by_then() {
+        let (mut app, dir) = app_with_three_new_files("staging-job-lands");
+        let files = app.staging.as_ref().unwrap().files.clone();
+        let stage = |n: usize| StagingWork::Toggle { file: files[n].clone(), below: files.get(n + 1).cloned() };
+
+        // The cursor was moved to nc.txt while na.txt was staged.
+        app.staging.as_mut().unwrap().select_by(&dir, isize::MAX);
+        app.staging_job_ended(&stage(0), Ok(()));
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.selected_file().unwrap().path, "nc.txt");
+        assert_eq!(staging.files[0].stage_state, git::StageState::Staged);
+
+        // The file is gone when Space is pressed: git says so.
+        std::fs::remove_file(dir.join("nb.txt")).unwrap();
+        app.start_staging_job(stage(1));
+        let said = app.staging.as_ref().unwrap().status_msg.clone().unwrap();
+        assert!(said.starts_with("Error:") && said.contains("nb.txt"), "{said}");
+
+        // Staging is left; the job ends in the commit list.
+        app.staging = None;
+        app.nav.pop();
+        app.start_staging_job(stage(2));
+        assert_eq!(app.status_message.as_deref(), Some("Staged nc.txt."));
+        assert!(git::has_staged_changes(&dir));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

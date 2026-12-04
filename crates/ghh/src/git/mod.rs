@@ -59,9 +59,12 @@ pub use reorder::{
 };
 pub use staging::{
     amend_staged, last_commit,
-    change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, load_status_with_nested_repos, stage_all, stage_file, unstage_all,
-    unstage_file, working_tree_patch,
+    change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, load_status_with_nested_repos, unstage_all, IndexJob,
+    working_tree_patch,
 };
+// The app stages through `IndexJob`; its tests also at once.
+#[cfg(test)]
+pub use staging::{stage_file, unstage_file};
 pub use stash::{
     StashEntry, is_bare, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat,
     stash_store,

@@ -26,6 +26,9 @@ impl App {
         // This key answers "Quit ghh?": it must not be asked about again.
         let answering_quit = matches!(self.mode(), Mode::Confirm(ConfirmAction::Quit, _));
         let should_quit = self.handle_key(key) || std::mem::take(&mut self.quit_now);
+        // A file is being staged beside the UI: the first quit key is
+        // held back and says so, the second stops the job and quits.
+        let should_quit = should_quit && !self.staging_job_holds_quit();
         // Another ghh saved its session since this one started: that
         // question comes instead of the plain one below, and its answer
         // is the answer to both.
@@ -61,6 +64,22 @@ impl App {
             });
         }
         should_quit
+    }
+
+    /// A popup or an editor that ends in a change of the repository is
+    /// open: a confirm, a choice, the commit and squash editors, moving.
+    pub(crate) fn write_mode_open(&self) -> bool {
+        matches!(
+            self.mode(),
+            Mode::Confirm(..)
+                | Mode::RefChoice
+                | Mode::Edit
+                | Mode::EditCommitField
+                | Mode::EditCommitMessage
+                | Mode::Squash
+                | Mode::SquashMessage
+                | Mode::Move
+        )
     }
 
     /// A view with a diff pane is on screen (and no popup over it): the
@@ -299,6 +318,13 @@ impl App {
         if !typing
             && (self.handle_diff_look_key(key) || self.handle_diff_find_key(key) || self.handle_file_find_key(key))
         {
+            return false;
+        }
+        // A staging job writes the index: what changes the repository
+        // goes through one of these popups and editors, and they take
+        // only Esc until the job is done. (An action that slips by is
+        // refused by git itself: the job holds `index.lock`.)
+        if key.code != KeyCode::Esc && self.write_mode_open() && self.index_busy() {
             return false;
         }
         match self.mode() {

@@ -98,6 +98,9 @@ pub struct App {
     pub undo_view: Option<crate::app::features::undo::UndoViewState>,
     /// The file search git is working on beside the UI, if any.
     pub file_search_job: Option<crate::app::features::search::FileSearchJob>,
+    /// Staging or unstaging that runs beside the UI, if any (Space, `a`,
+    /// `A` of the staging view). Nothing else writes the index meanwhile.
+    pub staging_job: Option<crate::app::features::staging::StagingJob>,
     /// A file search over the whole list runs beside the UI from this many
     /// commits on; below it git answers before a key is missed.
     pub file_search_background_from: usize,
@@ -415,6 +418,7 @@ impl App {
             undo,
             undo_view: None,
             file_search_job: None,
+            staging_job: None,
             file_search_background_from: crate::app::features::search::FILE_SEARCH_BACKGROUND_FROM,
             net_job: None,
             pull_state: None,

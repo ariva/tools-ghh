@@ -1088,6 +1088,18 @@ impl UndoJournal {
         Some(entry)
     }
 
+    /// Remove every entry and its hidden ref (`X` in the Undo view); the
+    /// number removed. The journal of every ghh on this repository.
+    pub fn clear(&mut self, repo: &Path) -> usize {
+        self.reload();
+        let count = self.entries.len();
+        for entry in self.entries.drain(..) {
+            git::drop_keep_alive(repo, &entry.id);
+        }
+        self.save();
+        count
+    }
+
     /// A session-only journal ends with the session: its hidden refs go.
     pub fn end_session(&mut self, repo: &Path) {
         if self.file.is_none() {
@@ -1328,7 +1340,7 @@ impl App {
             }
             // Forget: not DANGER (nothing in the repository changes), but No
             // is the default — the way back is given up.
-            KeyCode::Char('d') => {
+            KeyCode::Char('x') => {
                 if let Some(entry) = selected {
                     let lines = vec![
                         format!("Forget \"{}\"?", entry.action.title()),
@@ -1340,6 +1352,30 @@ impl App {
                             op: RefOp::Forget { id: entry.id },
                             lines,
                             danger: false,
+                        },
+                        false,
+                    ));
+                }
+            }
+            // Forget all: DANGER — every way back is given up at once, and
+            // with it what only an entry kept (discarded changes, a
+            // deleted branch's commits).
+            KeyCode::Char('X') => {
+                let count = view.rows.len();
+                if count == 0 {
+                    self.status_message = Some("Nothing to forget.".into());
+                } else {
+                    let lines = vec![
+                        format!("Forget all {count} recorded changes?"),
+                        "The changes themselves stay as they are.".into(),
+                        "None of them can then be undone, and what only they".into(),
+                        "kept (discarded changes, deleted commits) is lost.".into(),
+                    ];
+                    self.nav.push(Mode::Confirm(
+                        ConfirmAction::RefOp {
+                            op: RefOp::ForgetAll,
+                            lines,
+                            danger: true,
                         },
                         false,
                     ));
@@ -1373,7 +1409,14 @@ impl App {
         }
     }
 
-    /// Confirmed `d`: drop the entry, change nothing in the repository.
+    /// Confirmed `X`: drop every entry, change nothing in the repository.
+    pub(crate) fn forget_all_undo_entries(&mut self) {
+        let count = self.undo.clear(&self.repo_path);
+        self.status_message = Some(format!("Forgot {count} recorded changes."));
+        self.refresh_undo_view();
+    }
+
+    /// Confirmed `x`: drop the entry, change nothing in the repository.
     pub(crate) fn forget_undo_entry(&mut self, id: &str) {
         if let Some(entry) = self.undo.remove(&self.repo_path, id) {
             self.status_message = Some(format!("Forgot \"{}\".", entry.action.title()));
@@ -2110,7 +2153,7 @@ mod tests {
     }
 
     /// View 0: an older entry is undone while newer ones stay; a line that
-    /// cannot be undone says why; d forgets without changing anything.
+    /// cannot be undone says why; x forgets without changing anything.
     #[test]
     fn undo_view_takes_back_any_entry_in_any_order() {
         let dir = repo("undo-view");
@@ -2212,15 +2255,18 @@ mod tests {
                 .contains("Cannot undo")
         );
 
-        // d forgets it: default No, then yes; nothing in the repository moves.
+        // d is no longer a key here.
         press(&mut app, KeyCode::Char('d'));
+        assert!(matches!(app.mode(), Mode::UndoList), "d asks nothing");
+        // x forgets it: default No, then yes; nothing in the repository moves.
+        press(&mut app, KeyCode::Char('x'));
         assert!(matches!(
             app.mode(),
             Mode::Confirm(ConfirmAction::RefOp { danger: false, .. }, false)
         ));
         press(&mut app, KeyCode::Enter);
         assert_eq!(titles(&app).len(), 2, "Enter on No keeps it");
-        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('x'));
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(titles(&app), ["Created tag v9"]);
         assert!(branch("subject").is_some(), "the rename itself stays");
@@ -2230,6 +2276,45 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(git::tag_object(&dir, "v9"), None);
         assert!(titles(&app).is_empty());
+
+        // X forgets every line: DANGER, default No, then yes; the
+        // repository stays as it is. Nothing recorded: no question.
+        press(&mut app, KeyCode::Char('X'));
+        assert!(matches!(app.mode(), Mode::UndoList), "empty: asks nothing");
+        assert_eq!(app.status_message.as_deref(), Some("Nothing to forget."));
+        for n in 1..=2 {
+            git::create_branch(&dir, &format!("gone-{n}"), "main").unwrap();
+            let hash = branch(&format!("gone-{n}")).unwrap();
+            git::delete_branch(&dir, &format!("gone-{n}")).unwrap();
+            app.undo.record(
+                &dir,
+                UndoAction::BranchDeleted {
+                    name: format!("gone-{n}"),
+                    hash,
+                    upstream: None,
+                },
+            );
+        }
+        // The hidden refs that keep the deleted commits alive.
+        let hidden: Vec<String> = (app.undo.entries().iter())
+            .map(|entry| format!("refs/ghh/undo/{}", entry.id))
+            .collect();
+        assert!(hidden.iter().all(|name| git::ref_hash(&dir, name).is_some()));
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(titles(&app).len(), 2);
+        press(&mut app, KeyCode::Char('X'));
+        assert!(matches!(
+            app.mode(),
+            Mode::Confirm(ConfirmAction::RefOp { danger: true, .. }, false)
+        ));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(titles(&app).len(), 2, "Enter on No keeps them");
+        press(&mut app, KeyCode::Char('X'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(titles(&app).is_empty() && app.undo.entries().is_empty());
+        assert_eq!(app.status_message.as_deref(), Some("Forgot 2 recorded changes."));
+        assert!(branch("gone-1").is_none() && branch("subject").is_some());
+        assert!(hidden.iter().all(|name| git::ref_hash(&dir, name).is_none()), "hidden refs go too");
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode(), Mode::Normal) && app.undo_view.is_none());
         cleanup(&dir);
@@ -3354,7 +3439,7 @@ mod tests {
         press(&mut app, KeyCode::Char('u'));
         assert!(matches!(app.mode(), Mode::UndoList));
         assert!(app.undo_view.as_ref().unwrap().rows.is_empty());
-        for code in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('j'), KeyCode::Char('G')] {
+        for code in [KeyCode::Enter, KeyCode::Char('x'), KeyCode::Char('X'), KeyCode::Char('j'), KeyCode::Char('G')] {
             press(&mut app, code);
             assert!(matches!(app.mode(), Mode::UndoList), "{code:?} asks nothing");
         }

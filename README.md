@@ -587,7 +587,7 @@ for it.
 |---|---|
 | files edited, staged, created, deleted | row 0, its Details and its diff update by themselves |
 | a branch or tag moved without HEAD moving (fetch, new tag), or a switch to another branch on the same commit | the labels update by themselves |
-| HEAD moved: a commit, a pull, a rebase, a switch to a branch on another commit | the status line says `Repository changed outside ghh. r: reload` (or `Switched to branch X outside ghh. r: reload`) and keeps saying it until you reload |
+| HEAD moved: a commit, a pull, a rebase, a switch to a branch on another commit | the status line says `Repository changed outside ghh. r: reload` (or `Switched to branch X outside ghh. r: reload`) and keeps saying it until you reload; with the setting `watch_reload: true` the list reloads by itself |
 
 - `r` (or `F5`) loads the list again, in the background like at startup; the
   selected commit is selected again when it is still there. It works at any
@@ -600,6 +600,13 @@ for it.
   list while it loaded: your place is kept instead.
 - The list is not replaced under you: with a rebase running in another
   terminal HEAD moves many times, and you decide when to look.
+- `watch_reload: true` in the settings (Options view: "Reload the list when
+  HEAD moved outside") reloads instead of asking — for two ghh on one
+  repository, or a terminal beside it. It waits until HEAD stands still for
+  two checks and no rebase, merge, cherry-pick, revert or bisect is under
+  way; until then, and while a popup, a menu or another view is open, the
+  notice is shown as above. The selected commit is selected again, as after
+  `r`.
 - Staging follows the same way: its file list and the diff of the selected
   file update by themselves. The cursor stays on its file, not on its row; when
   that file is gone (reverted or committed outside) the cursor stays on the row

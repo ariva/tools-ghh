@@ -311,6 +311,10 @@ pub struct RepoSettings {
     /// commit list is shown. 0 = never check. Default 2, at most 60.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watch_secs: Option<u64>,
+    /// HEAD moved outside the app: load the commit list again without
+    /// being asked, instead of the notice. Default false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_reload: Option<bool>,
     /// How many commits around the cursor have their details and diff
     /// read in the background at start (0-500). 0: none, and no reading
     /// ahead while moving. Default 50.
@@ -429,6 +433,7 @@ impl RepoSettings {
         take!(splits);
         take!(side_panes);
         take!(watch_secs);
+        take!(watch_reload);
         take!(preload_diffs);
         take!(main_branch);
         take!(undo_journal);
@@ -721,6 +726,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.watch_secs, &defaults.watch_secs, 2) {
         entry.watch_secs = None;
+    }
+    if same(&entry.watch_reload, &defaults.watch_reload, false) {
+        entry.watch_reload = None;
     }
     if same(&entry.preload_diffs, &defaults.preload_diffs, 50) {
         entry.preload_diffs = None;
@@ -1164,6 +1172,12 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // commits, branch switch) while the commit list is shown. The check
       // runs in the background. 0 = never check. Default: 2, at most 60.
       watch_secs: 2,
+
+      // HEAD moved outside ghh (a commit, pull, rebase or branch switch in
+      // another terminal or another ghh): true loads the commit list again
+      // by itself, once HEAD stands still; false only says so on the
+      // status line and waits for r. Default: false.
+      watch_reload: false,
 
       // How many commits around the cursor have their details and diff
       // read in the background at start, so that they are shown at once.

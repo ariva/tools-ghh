@@ -2,7 +2,7 @@
 //! Refs screen is shown: every few seconds one background reading (`git::repo_snapshot`) is
 //! compared with what is on screen. Working tree and label changes are
 //! applied; a moved HEAD only raises a notice, the list is reloaded when the
-//! user asks (`r`).
+//! user asks (`r`) — or by itself with the setting `watch_reload`.
 
 use crate::app::App;
 use crate::app::features::working_tree::WORKING_TREE_KEY;
@@ -38,6 +38,16 @@ pub struct RepoWatchState {
     /// HEAD, branch and labels of the last reading seen while the Refs
     /// screen was open: when a reading differs, its lists are read again.
     refs_seen: Option<u64>,
+    /// `watch_reload`: a moved HEAD reloads the commit list instead of
+    /// raising the notice.
+    pub(crate) reload: bool,
+    /// HEAD of the previous reading. A reload waits until two readings
+    /// agree: a rebase or a script moves HEAD many times in a row.
+    last_head: Option<Option<String>>,
+    /// HEAD the watch last reloaded the list for. Never twice for the
+    /// same one: a list that still differs after its reload gets the
+    /// notice, not a reload every few seconds.
+    reloaded_for: Option<Option<String>>,
 }
 
 /// One number for everything the Refs lists show that a reading knows:
@@ -68,10 +78,11 @@ impl RepoWatchState {
     }
 
     /// `watch_secs` from the settings: missing = default, 0 = off, more
-    /// than 60 counts as 60.
-    pub(crate) fn new(watch_secs: Option<u64>) -> Self {
+    /// than 60 counts as 60. `reload` = the setting `watch_reload`.
+    pub(crate) fn new(watch_secs: Option<u64>, reload: bool) -> Self {
         let secs = watch_secs.unwrap_or(DEFAULT_WATCH_SECS);
         Self {
+            reload,
             interval: (secs > 0).then(|| Duration::from_secs(secs.min(60))),
             ..Default::default()
         }
@@ -81,7 +92,7 @@ impl RepoWatchState {
 impl RepoWatchState {
     /// `watch_secs` changed while running.
     pub(crate) fn set_interval(&mut self, watch_secs: Option<u64>) {
-        let interval = Self::new(watch_secs).interval;
+        let interval = Self::new(watch_secs, self.reload).interval;
         // A new interval starts now, not after the old wait.
         if interval != self.interval {
             self.interval = interval;
@@ -215,15 +226,23 @@ impl App {
             .as_ref()
             .is_some_and(|before| *before != snapshot.branch);
         if snapshot.head != self.head_hash {
-            // The list shows another history. Labels stay as loaded too:
-            // list, HEAD mark and labels are one consistent picture until
-            // the reload.
-            self.repo_watch.notice = Some(match (&snapshot.branch, switched) {
-                (Some(branch), true) => {
-                    format!("Switched to branch {branch} outside ghh. r: reload")
-                }
-                _ => "Repository changed outside ghh. r: reload".into(),
-            });
+            let settled = !snapshot.busy
+                && self.repo_watch.last_head.as_ref() == Some(&snapshot.head);
+            let first_time = self.repo_watch.reloaded_for.as_ref() != Some(&snapshot.head);
+            if self.repo_watch.reload && settled && first_time && self.list_idle() {
+                self.repo_watch.reloaded_for = Some(snapshot.head.clone());
+                self.reload_history("Repository changed outside ghh. Reloading history...".into());
+            } else {
+                // The list shows another history. Labels stay as loaded
+                // too: list, HEAD mark and labels are one consistent
+                // picture until the reload.
+                self.repo_watch.notice = Some(match (&snapshot.branch, switched) {
+                    (Some(branch), true) => {
+                        format!("Switched to branch {branch} outside ghh. r: reload")
+                    }
+                    _ => "Repository changed outside ghh. r: reload".into(),
+                });
+            }
         } else {
             self.repo_watch.notice = None;
             if snapshot.ref_labels != self.ref_labels {
@@ -234,7 +253,22 @@ impl App {
             }
         }
         self.repo_watch.branch = Some(snapshot.branch);
+        self.repo_watch.last_head = Some(snapshot.head);
         self.push_perf_metric("watch.apply", started.elapsed());
+    }
+
+    /// The commit list is on screen with nothing over it and nothing
+    /// running: `r` could be pressed, so the watch may reload too.
+    fn list_idle(&self) -> bool {
+        matches!(self.mode(), Mode::Normal)
+            && !self.history_loading
+            && self.context_menu.is_none()
+            && self.diff_look.go.is_none()
+            && !self.diff_find_typing()
+            && !self.file_find_typing()
+            && self.net_job.is_none()
+            && self.staging_job.is_none()
+            && self.file_search_job.is_none()
     }
 
     /// `r` in the commit list: load the history again, in the background.
@@ -274,6 +308,7 @@ mod tests {
             stamp,
             head: Some(head.into()),
             branch: Some(branch.into()),
+            busy: false,
             ref_labels: HashMap::new(),
             took: Duration::from_millis(1),
             stats: None,
@@ -358,6 +393,39 @@ mod tests {
         assert!(app.repo_watch.notice.is_none(), "HEAD back: notice gone");
     }
 
+    /// `watch_reload`: the list loads again once two readings show the
+    /// same new HEAD and nothing is under way; until then, and over a
+    /// popup, the notice stands. One reload per HEAD.
+    #[test]
+    fn watch_reload_reloads_once_head_stands_still() {
+        let mut app = app("reload");
+        app.repo_watch.reload = true;
+        app.apply_repo_snapshot(snapshot(Vec::new(), 1, "head1", "main"));
+
+        app.apply_repo_snapshot(snapshot(Vec::new(), 1, "head2", "main"));
+        assert!(app.repo_watch.notice.is_some(), "first sight: HEAD may move on");
+        assert!(!app.history_loading);
+
+        let mut rebasing = snapshot(Vec::new(), 1, "head2", "main");
+        rebasing.busy = true;
+        app.apply_repo_snapshot(rebasing);
+        assert!(!app.history_loading, "not under a rebase");
+
+        app.nav.push(Mode::Staging);
+        app.apply_repo_snapshot(snapshot(Vec::new(), 1, "head2", "main"));
+        assert!(!app.history_loading, "not behind another screen");
+        app.nav.pop();
+
+        app.apply_repo_snapshot(snapshot(Vec::new(), 1, "head2", "main"));
+        assert!(app.history_loading && app.repo_watch.notice.is_none());
+
+        // The reload did not get the list to this HEAD: say so, once is enough.
+        app.history_loading = false;
+        app.head_hash = Some("head1".into());
+        app.apply_repo_snapshot(snapshot(Vec::new(), 1, "head2", "main"));
+        assert!(!app.history_loading && app.repo_watch.notice.is_some());
+    }
+
     /// Another branch on the same commit (switched to outside ghh): the
     /// labels are applied at once and no reload is asked for.
     #[test]
@@ -427,13 +495,13 @@ mod tests {
 
     #[test]
     fn watch_secs_zero_turns_watching_off() {
-        assert!(RepoWatchState::new(Some(0)).interval.is_none());
+        assert!(RepoWatchState::new(Some(0), false).interval.is_none());
         assert_eq!(
-            RepoWatchState::new(None).interval,
+            RepoWatchState::new(None, false).interval,
             Some(Duration::from_secs(DEFAULT_WATCH_SECS))
         );
         assert_eq!(
-            RepoWatchState::new(Some(999)).interval,
+            RepoWatchState::new(Some(999), false).interval,
             Some(Duration::from_secs(60))
         );
     }

@@ -32,6 +32,9 @@ pub struct RepoSnapshot {
     pub head: Option<String>,
     /// Checked-out branch; `None` on a detached HEAD.
     pub branch: Option<String>,
+    /// HEAD may move again soon: a rebase, merge, cherry-pick, revert or
+    /// bisect is under way, or a git command holds `index.lock`.
+    pub busy: bool,
     /// Branch and tag labels by full commit hash, as `load_ref_labels`
     /// gives them.
     pub ref_labels: HashMap<String, Vec<RefLabel>>,
@@ -75,6 +78,8 @@ fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
         .filter(|head| head.is_branch())
         .and_then(|head| head.shorthand().map(String::from));
     let stamp = content_stamp(&repo, &files);
+    let busy = repo.state() != git2::RepositoryState::Clean
+        || repo.path().join("index.lock").exists();
     Ok(RepoSnapshot {
         untracked_folders: super::untracked_folders(repo_path, &files),
         files,
@@ -87,6 +92,7 @@ fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
         stats,
         head,
         branch,
+        busy,
         ref_labels: load_ref_labels(repo_path),
         took: started.elapsed(),
     })
@@ -148,6 +154,10 @@ mod tests {
 
         let clean = repo_snapshot(&dir).unwrap();
         assert!(clean.files.is_empty());
+        assert!(!clean.busy);
+        std::fs::write(dir.join(".git/index.lock"), "").unwrap();
+        assert!(repo_snapshot(&dir).unwrap().busy, "a git command is writing");
+        std::fs::remove_file(dir.join(".git/index.lock")).unwrap();
         assert_eq!(clean.branch.as_deref(), Some("main"));
         assert_eq!(clean.head.as_ref().map(String::len), Some(40));
         let again = repo_snapshot(&dir).unwrap();

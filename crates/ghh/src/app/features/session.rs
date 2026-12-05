@@ -1236,6 +1236,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// A file search started in the `:` bar (`features::go`): the list
+    /// stays on its row while git reads, and the first matches known
+    /// stand on the one nearest to that row, not on the first.
+    #[test]
+    fn a_file_search_of_the_go_bar_stands_on_the_nearest_match() {
+        let dir = repo("file-search-go");
+        for n in 1..=3 {
+            std::fs::write(dir.join("found.txt"), format!("{n}\n")).unwrap();
+            run(&dir, &["add", "found.txt"]);
+            run(&dir, &["commit", "-q", "-m", &format!("found {n}")]);
+        }
+        let mut app = started(&dir);
+        app.open_search();
+        app.search.values[SearchField::File.index()] = "found.txt".into();
+        app.execute_search();
+        let all = app.search.matches.clone();
+        assert!(all.len() >= 3, "{all:?}");
+        let hashes: Vec<String> = all.iter().map(|&idx| app.commits[idx].hash.clone()).collect();
+        let last = *all.last().unwrap();
+
+        app.clear_search_results();
+        app.file_search_background_from = 0;
+        app.select_commit_idx(last);
+        for letter in ":f found.txt".chars() {
+            press(&mut app, letter);
+        }
+        app.process_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.diff_look.go.is_none() && app.file_search_job.is_some());
+        assert_eq!(app.selected_commit_index(), Some(last), "the list stays where it was");
+        app.file_search_job.as_mut().unwrap().hold(&dir);
+        app.file_search_job.as_mut().unwrap().found(&hashes);
+        app.maybe_finish_file_search();
+        assert_eq!(app.search.matches, all);
+        assert_eq!((app.search.match_pos, app.selected_commit_index()), (all.len() - 1, Some(last)));
+        app.file_search_job = None;
+
+        // What the bar went to is kept for `↑`, newest first; a row
+        // number and a text that found nothing are not.
+        use crate::app::editor::history::{InputHistory, InputKind};
+        app.input_history = InputHistory::load(&dir, true, None);
+        for text in [":m found 1\n", ":2\n", ":author nobody\n", "\u{1b}", ":found 2\n"] {
+            for letter in text.chars() {
+                let code = match letter {
+                    '\n' => KeyCode::Enter,
+                    '\u{1b}' => KeyCode::Esc,
+                    letter => KeyCode::Char(letter),
+                };
+                app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+        }
+        assert_eq!(app.input_history.entries(InputKind::Go), ["found 2", "m found 1"]);
+        press(&mut app, ':');
+        app.process_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(app.diff_look.go.as_ref().unwrap().text, "found 2");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     fn press(app: &mut App, c: char) {
         app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }

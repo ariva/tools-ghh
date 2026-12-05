@@ -64,6 +64,7 @@ impl App {
         vec![
             "h/?: help".into(),
             "/: search".into(),
+            ":: go".into(),
             "v: diff".into(),
             "e: edit".into(),
             "C: squash".into(),

@@ -11,6 +11,9 @@ impl App {
     /// Puts pasted text into the text field of the current mode. Does
     /// nothing where no text is typed.
     pub fn handle_paste(&mut self, text: String) {
+        if self.go_typing() {
+            return self.paste_go(&text);
+        }
         if self.diff_find_typing() {
             return self.paste_diff_find(&text);
         }
@@ -49,7 +52,7 @@ impl App {
     /// Asked before the clipboard is read, so Ctrl+V elsewhere costs nothing
     /// and says nothing.
     pub fn can_paste_here(&self) -> bool {
-        if self.diff_find_typing() || self.file_find_typing() {
+        if self.go_typing() || self.diff_find_typing() || self.file_find_typing() {
             return true;
         }
         match self.mode() {

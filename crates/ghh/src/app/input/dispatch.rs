@@ -244,6 +244,14 @@ impl App {
             }
             return false;
         }
+        // The `:` bar: every key is text there or ends the typing. One
+        // left behind by the mouse (another view, another pane) is gone.
+        if self.diff_look.go.is_some() {
+            if self.go_typing() {
+                return self.handle_go_input(key);
+            }
+            self.diff_look.go = None;
+        }
         // The find bar of the diff: every key is text there or ends the
         // typing, `h`, `?` and `q` included.
         if self.diff_find_typing() {
@@ -311,6 +319,10 @@ impl App {
             || self.options_typing();
         if key.code == KeyCode::Char('D') && !typing {
             self.toggle_debugger();
+            return false;
+        }
+        // `:` in the commit list and in every diff pane: the go bar.
+        if !typing && key.code == KeyCode::Char(':') && self.open_go() {
             return false;
         }
         // How the diff on screen is shown: the same keys in every view
@@ -384,6 +396,9 @@ impl App {
             }
             // A file search git is still working on: Esc stops it first.
             KeyCode::Esc if self.stop_file_search() => {}
+            // A search that is kept: Esc drops it first, as in the files
+            // and the diff pane; the next one is the list's own.
+            KeyCode::Esc if self.search_kept() => self.clear_search_results(),
             // On the list, inside a merge: one level out, like Backspace.
             KeyCode::Esc if !self.drill_stack.is_empty() => {
                 self.mark_perf_action("commit_list.action.drill_back");
@@ -2709,6 +2724,7 @@ mod commit_list_tests {
                 PushUpToHere,
                 Pull,
                 SearchCommits,
+                GoTo,
                 EditCommit,
                 SquashFromHere,
                 ResetSoftHere,
@@ -2748,7 +2764,7 @@ mod commit_list_tests {
             let menu = app.context_menu.as_ref().unwrap();
             let mut actions = App::commit_copy_context_actions();
             if focus == CommitListFocus::Diff {
-                actions.insert(0, ContextMenuAction::FindInDiff);
+                actions.splice(0..0, [ContextMenuAction::FindInDiff, ContextMenuAction::GoToLine]);
             }
             assert_eq!(menu.actions, actions);
             assert_eq!((menu.x, menu.y), (pane.x + 1, pane.y + 1), "{focus:?}");
@@ -2795,7 +2811,7 @@ mod commit_list_tests {
     fn menu_page_and_end_keys_stop_at_the_ends() {
         let mut app = menu(3, "keys-menu-pages");
         let last = app.context_menu.as_ref().unwrap().actions.len() - 1;
-        assert_eq!(last, 17);
+        assert_eq!(last, 18);
         press(&mut app, KeyCode::PageDown);
         assert_eq!(menu_selected(&app), 5);
         press(&mut app, KeyCode::Char('p'));
@@ -2803,9 +2819,9 @@ mod commit_list_tests {
         press_all(&mut app, &[KeyCode::PageDown, KeyCode::PageDown]);
         assert_eq!(menu_selected(&app), last, "stops at the last item");
         press(&mut app, KeyCode::PageUp);
-        assert_eq!(menu_selected(&app), 12);
+        assert_eq!(menu_selected(&app), 13);
         press(&mut app, KeyCode::Char('P'));
-        assert_eq!(menu_selected(&app), 7);
+        assert_eq!(menu_selected(&app), 8);
         press_all(&mut app, &[KeyCode::PageUp, KeyCode::PageUp]);
         assert_eq!(menu_selected(&app), 0, "stops at the first item");
         for (end, home) in [

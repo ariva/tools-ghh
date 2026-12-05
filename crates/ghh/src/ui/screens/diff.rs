@@ -324,7 +324,11 @@ pub fn render_diff_pane(
         0 => block,
         shift => block.title_bottom(Line::from(format!(" \u{2039} col {} ", shift + 1)).right_aligned()),
     };
-    let block = find_bar(block, look, usize::from(width), folded.is_some());
+    // The `:` bar is typed over the search that is kept.
+    let block = match look.go.as_ref().filter(|bar| bar.in_diff) {
+        Some(bar) => crate::ui::helpers::go_bar(block, bar, usize::from(width)),
+        None => find_bar(block, look, usize::from(width), folded.is_some()),
+    };
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(drawn.rows).block(block), area);
     overlay_pictures(frame, lines, scroll, area, &drawn.first_row_of);
@@ -986,6 +990,26 @@ mod look_tests {
         // A pane too narrow for all of it still shows the text typed.
         let rows = drawn(&lines, 0, 24, 8, &mut look);
         assert!(rows[7].contains("find: zz"), "{}", rows[7]);
+    }
+
+    /// The `:` bar of a diff pane is on its lower border, in place of
+    /// the search while it is typed; the one of the commit list is not
+    /// drawn here.
+    #[test]
+    fn the_border_has_the_go_bar_while_a_line_is_typed() {
+        use crate::app::features::go::GoBar;
+        let lines = two_hunks();
+        let mut look = DiffLook::default();
+        look.find.text = "eleven".into();
+        look.go = Some(GoBar { in_diff: true, ..Default::default() });
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(rows[7].starts_with("\u{2514} go:   line number  Enter: go  Esc: back "), "{}", rows[7]);
+        look.go = Some(GoBar { text: "x".into(), cursor: 1, notice: Some("a line number".into()), in_diff: true, walk: None });
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(rows[7].contains("go: x  \u{b7} a line number  Enter: go"), "{}", rows[7]);
+        look.go = Some(GoBar::default());
+        let rows = drawn(&lines, 0, 60, 8, &mut look);
+        assert!(rows[7].contains("find: eleven") && !rows[7].contains("go:"), "{}", rows[7]);
     }
 
     /// Old and new numbers follow the hunk headers: context lines have

@@ -320,6 +320,7 @@ the diff:
   | `n` / `N` with the focus in the diff pane, or `]` / `[` from any pane | to the next / the previous match, around the ends (the bar says "went on from the top"). A match past the right border moves the diff sideways |
   | `z` with the focus in the diff pane | only the lines with a match, two lines around each, the header of their file before them and `⋯ 164 lines` where lines are left out; the line numbers stay those of the file. `z` again: all lines, at the line the pane was at. As `z` in the commit list shows only the commits found |
   | `Z` or `Esc` with the focus in the diff pane | drops the search; the bar goes. The next `Esc` is the view's own (the focus back to the list) |
+  | `:` with the focus in the diff pane | the go bar on the lower border: type a line number, `Enter` shows that line of the file under the top of the pane (the new side; a removed line by its old number). A line the diff does not show: the last shown line before it, and the status line says which. `Esc` closes the bar |
   | `.` in the diff pane, or a right click on it | the menu, with the search first (see the menus below) |
 
   Small letters find either case; a capital letter in the text makes
@@ -982,6 +983,44 @@ you back there on the next start:
   (Yes is preselected, so `q` `q` or `q` `Enter` quits; `Ctrl+C` never
   asks). Off by default.
 
+## Quick go (`:`)
+
+`:` in the commit list opens a one-line bar on the lower border of the
+list. Type where to go, `Enter` goes there, `Esc` closes the bar.
+
+| Typed | Goes to |
+|---|---|
+| `42` | the row with that number (the number in front of each row; under the `z` filter, of the rows shown). A number no row has is looked for as a hash |
+| `abc123` | the nearest commit with that text in its hash, message, author or date |
+| `author bob`, `a bob` | the nearest commit by that author |
+| `file main.rs`, `f main.rs` | the nearest commit that changed that file |
+| `msg fix typo`, `m fix typo` | the nearest commit with that text in its message |
+
+- Nearest: the match with the fewest commits between it and the selected
+  one, above or below; of two equally near the lower one.
+- It is the search of `/` with one field filled and the others empty:
+  `n` / `N` go on from the match, the matches are marked, `z` shows only
+  them, and `/` opens with what was typed. ` OR ` and `*` work as they
+  do there.
+- Dropping the search: `Esc` in the list (any search that is kept, also
+  one of `/`; inside a merge view the next `Esc` leaves the view), `Z`,
+  or `:` and `Enter` with nothing typed. `Esc` in the bar closes only
+  the bar.
+- Nothing found: the bar says `no match` and stays open; the search of
+  before is kept as it was.
+- `↑` / `↓` in the bar bring back what it went to before, newest first
+  (`history 2 / 7` beside the text); `↓` past the newest: what was typed.
+  Kept per repository with the other earlier inputs (`input_history`);
+  row numbers and texts that found nothing are not kept.
+- A file search on a large repository runs beside ghh, as from the
+  popup: the list stays where it is and goes to the nearest match when
+  git names the first ones.
+- Inside a merge view the commits of that view are searched.
+- With the focus in a diff pane (any view) the bar takes a line number:
+  see the keys of the diff above.
+- Also in the menus: "Go to row, hash, author, file…" on a commit,
+  "Go to line…" in a diff.
+
 ## Search inside a merge view
 
 After `Enter` on a merge (or `\`) the list shows only what that merge
@@ -1238,7 +1277,7 @@ Script syntax:
 |---|---|
 | Navigation | `ARROW_UP` `ARROW_DOWN` `ARROW_LEFT` `ARROW_RIGHT` `HOME` `END` `PAGE_UP` `PAGE_DOWN` |
 | Control | `ENTER` `ESC` `BACKSPACE` `DELETE` `TAB` `SPACE` |
-| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
+| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `COLON` (`:` go bar) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
 | Function | `F1` … `F12` |
 | Letters | `UPPER_A` … `UPPER_Z` &nbsp; `LOWER_A` … `LOWER_Z` |
 | Digits | `DIGIT_0` … `DIGIT_9` |

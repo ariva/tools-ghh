@@ -114,8 +114,14 @@ impl App {
                     "── Search ──".into(),
                     "/          search commits".into(),
                     "n / N      next / previous search match".into(),
+                    ":          go: a row number, or the nearest commit that matches a".into(),
+                    "           hash, author X, file X or msg X (a X, f X, m X); Enter".into(),
+                    "           goes, n / N go on from there, Esc closes the bar;".into(),
+                    "           Up / Down in the bar: what it went to before".into(),
                     "z          show only the search matches (again: all commits)".into(),
-                    "Z          clear search (matches + filter)".into(),
+                    "Z          clear search (matches + filter). So does Esc on the list".into(),
+                    "           (Esc again: out of a merge view) and Enter in an empty".into(),
+                    "           : bar".into(),
                     "── View ──".into(),
                     "v          toggle diff pane".into(),
                 ];
@@ -135,6 +141,7 @@ impl App {
                     lines.push("           n / N, z (only the files found) and Z. . or a right click on".into());
                     lines.push("           a file or in the diff: its menu (copy the path, the file's".into());
                     lines.push("           history, open in $EDITOR, the search)".into());
+                    lines.push(":          in the diff pane: go to a line of the file shown".into());
                     lines.push("~          diff: wrap long lines, or cut them at the border".into());
                     lines.push("#          diff: hide / show the line numbers (before, after)".into());
                     lines.push("Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into());
@@ -233,6 +240,7 @@ impl App {
                 "           n / N, z (only the files found) and Z. . or a right click on".into(),
                 "           a file or in the diff: its menu (copy the path, the file's".into(),
                 "           history, open in $EDITOR, the search)".into(),
+                ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -394,6 +402,7 @@ impl App {
                 "           n / N, z (only the files found) and Z. . or a right click on".into(),
                 "           a file or in the diff: its menu (copy the path, the file's".into(),
                 "           history, open in $EDITOR, the search)".into(),
+                ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -494,6 +503,7 @@ impl App {
                 "           n / N, z (only the files found) and Z. . or a right click on".into(),
                 "           a file or in the diff: its menu (copy the path, the file's".into(),
                 "           history, open in $EDITOR, the search)".into(),
+                ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -532,6 +542,7 @@ impl App {
                 "           n / N, z (only the files found) and Z. . or a right click on".into(),
                 "           a file or in the diff: its menu (copy the path, the file's".into(),
                 "           history, open in $EDITOR, the search)".into(),
+                ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
@@ -1087,9 +1098,9 @@ mod content_tests {
         app.show_commit_diff = true;
         let with = app.help_lines();
         // Five lines about the panes, nine about finding a text in the
-        // diff, a file in the files and their menus, four about how the
-        // diff is shown.
-        assert_eq!(with.len(), without.len() + 18);
+        // diff, a file in the files and their menus, one about going
+        // to a line, four about how the diff is shown.
+        assert_eq!(with.len(), without.len() + 19);
         assert!(with.iter().any(|line| line.contains("find a text in the diff (Ctrl+F")));
         assert!(line_of(&with, "Tab").contains("switch focus"));
         assert!(line_of(&with, "~").contains("wrap long lines"));

@@ -393,7 +393,7 @@ fn status_line_messages(app: &App, commit_list: bool) -> Line<'static> {
             ));
         }
         spans.push(Span::styled(
-            "  n/N: next/prev match  z: only matches  Z: clear search",
+            "  n/N: next/prev match  z: only matches  Z/Esc: clear search",
             Style::default().fg(crate::ui::helpers::MUTED),
         ));
     }
@@ -670,10 +670,10 @@ mod tests {
         app.search.match_pos = 1;
         assert_eq!(
             status_text(&app),
-            "Search 2/3  n/N: next/prev match  z: only matches  Z: clear search"
+            "Search 2/3  n/N: next/prev match  z: only matches  Z/Esc: clear search"
         );
         app.status_message = Some("Branch expanded.".into());
-        assert!(status_text(&app).ends_with("Z: clear search  |  Branch expanded."));
+        assert!(status_text(&app).ends_with("Z/Esc: clear search  |  Branch expanded."));
         app.search.filter_active = true;
         assert!(status_text(&app).starts_with("Search 2/3 [filtered]  n/N:"));
     }

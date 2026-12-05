@@ -710,6 +710,10 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
             // still be valid UTF-8).
             Ok(content) if !content.contains('\0') => {
                 let mut out = format!("+++ new file: {}\n", file.path);
+                if let Some(size) = super::binary::untracked_size_line(workdir, &file.path) {
+                    out.push_str(&size);
+                    out.push('\n');
+                }
                 for line in content.lines() {
                     out.push('+');
                     out.push_str(line);
@@ -747,7 +751,7 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
         StageState::Staged => super::binary::BinarySides::Staged,
         _ => super::binary::BinarySides::Unstaged,
     };
-    Ok(super::binary::describe_binaries(repo_path, output, &sides))
+    Ok(super::binary::describe_files(repo_path, output, &sides))
 }
 
 /// A libgit2 diff as patch text, one line per line (`diff --git` headers
@@ -817,11 +821,11 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
         }
     };
 
-    use super::binary::{BinarySides, describe_binaries};
-    let staged = describe_binaries(repo_path, diff(true)?, &BinarySides::Staged);
+    use super::binary::{BinarySides, describe_files};
+    let staged = describe_files(repo_path, diff(true)?, &BinarySides::Staged);
     section(&mut lines, "Staged", &staged);
     let unstaged_from = lines.len();
-    let unstaged = describe_binaries(repo_path, diff(false)?, &BinarySides::Unstaged);
+    let unstaged = describe_files(repo_path, diff(false)?, &BinarySides::Unstaged);
     section(&mut lines, "Unstaged", &unstaged);
     let untracked_from = lines.len();
 
@@ -846,6 +850,10 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
         } else {
             match std::fs::read_to_string(&full_path) {
                 Ok(content) if !content.contains('\0') => {
+                    if let Some(size) = super::binary::untracked_size_line(workdir, &file.path) {
+                        untracked.push_str(&size);
+                        untracked.push('\n');
+                    }
                     for line in content.lines() {
                         untracked.push('+');
                         untracked.push_str(line);
@@ -1426,7 +1434,13 @@ mod tests {
         let unstaged = diff(StageState::Unstaged, "a.txt");
         assert!(unstaged.contains("-staged") && unstaged.contains("+edited again"), "{unstaged}");
         assert!(!unstaged.contains("root"), "{unstaged}");
-        assert_eq!(diff(StageState::Untracked, "n.txt"), "+++ new file: n.txt\n+fresh\n+file\n");
+        // Its size and when it was written, then its lines.
+        let untracked = diff(StageState::Untracked, "n.txt");
+        let mut lines = untracked.lines();
+        assert_eq!(lines.next(), Some("+++ new file: n.txt"));
+        let size = lines.next().unwrap();
+        assert!(size.starts_with("size 11 B (new)   on disk 20"), "{size}");
+        assert_eq!(lines.collect::<Vec<_>>(), ["+fresh", "+file"]);
         // An entry of the list that is no longer true: said, not an error.
         let stale = FileStatus {
             path: "b.txt".into(),

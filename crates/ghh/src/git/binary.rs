@@ -305,7 +305,13 @@ pub fn human_size(bytes: u64) -> String {
 /// the top of the working tree; `None` when the file is not there.
 fn disk_meta(repo: &Path, path: &str) -> Option<(u64, Option<String>)> {
     let root = git(repo, &["rev-parse", "--show-toplevel"])?;
-    let meta = std::fs::metadata(Path::new(&root).join(path)).ok()?;
+    file_meta(&Path::new(&root).join(path))
+}
+
+/// Size and modification time (local, to the minute) of the file at
+/// `path`; `None` when it is not there.
+fn file_meta(path: &Path) -> Option<(u64, Option<String>)> {
+    let meta = std::fs::metadata(path).ok()?;
     let when = meta.modified().ok().map(|time| {
         chrono::DateTime::<chrono::Local>::from(time)
             .format("%Y-%m-%d %H:%M")
@@ -360,6 +366,150 @@ fn disk_picture(repo: &Path, path: &str, size: u64, fit: (u32, u32)) -> Option<P
     Some(picture)
 }
 
+/// `patch` as the diff panes show it: every text file with a line about
+/// its size ([`add_sizes`]), every binary file described
+/// ([`describe_binaries`]).
+pub fn describe_files(repo: &Path, patch: String, sides: &BinarySides) -> String {
+    describe_binaries(repo, add_sizes(repo, patch, matches!(sides, BinarySides::Unstaged)), sides)
+}
+
+/// First word of the line [`add_sizes`] puts under the header of a file.
+/// No line of a patch starts with it: those of a file's text start with
+/// a space, `+`, `-` or `\`.
+pub const SIZE_LINE: &str = "size ";
+
+/// "+512 B", "-1.2 KB": how much larger or smaller.
+fn size_change(old: u64, new: u64) -> String {
+    match new >= old {
+        true => format!("+{}", human_size(new - old)),
+        false => format!("-{}", human_size(old - new)),
+    }
+}
+
+/// The size line of a file: `size 12.4 KB → 12.9 KB (+512 B)`, for a
+/// new or a deleted file its one size and which it is, and for a file
+/// on disk when it was last written. `None`: no size is known.
+fn size_line(old: Option<u64>, new: Option<u64>, on_disk: Option<&str>) -> Option<String> {
+    let mut line = match (old, new) {
+        (Some(old), Some(new)) if old == new => format!("{SIZE_LINE}{} (same)", human_size(old)),
+        (Some(old), Some(new)) => {
+            format!("{SIZE_LINE}{} \u{2192} {} ({})", human_size(old), human_size(new), size_change(old, new))
+        }
+        (None, Some(new)) => format!("{SIZE_LINE}{} (new)", human_size(new)),
+        (Some(old), None) => format!("{SIZE_LINE}{} (deleted)", human_size(old)),
+        (None, None) => return None,
+    };
+    if let Some(when) = on_disk {
+        line.push_str(&format!("   on disk {when}"));
+    }
+    Some(line)
+}
+
+/// The size line of a new file that is only on disk (untracked), as
+/// [`add_sizes`] writes it for the others; `None` when it is gone.
+pub fn untracked_size_line(root: &Path, path: &str) -> Option<String> {
+    let (size, when) = file_meta(&root.join(path))?;
+    size_line(None, Some(size), when.as_deref())
+}
+
+/// `patch` with a line under the `index` line of every text file:
+///
+/// ```text
+/// diff --git a/src/app.rs b/src/app.rs
+/// index d8649da..3e75765 100644
+/// size 12.4 KB → 12.9 KB (+512 B)
+/// ```
+///
+/// The sizes are those of the two blobs the `index` line names, read
+/// from the headers of the objects in this process: no content is read
+/// and no `git` is started. `after_on_disk`: the version after is the
+/// file in the working tree (its blob is in no object store); its size
+/// and its modification time come from the file. git keeps no time of a
+/// file, so a committed version has none to show.
+///
+/// A binary file gets no such line (`describe_binaries` says more about
+/// it), nor does a file of a merge shown against several parents.
+pub fn add_sizes(repo: &Path, patch: String, after_on_disk: bool) -> String {
+    if !patch.contains("\nindex ") {
+        return patch;
+    }
+    match git2::Repository::discover(repo) {
+        Ok(repo) => add_sizes_in(&repo, patch, after_on_disk, &[]),
+        Err(_) => patch,
+    }
+}
+
+/// [`add_sizes`] for a caller that has the repository open already:
+/// opening it costs as much as the sizes of a small commit.
+///
+/// `known`: full ids of blobs of the patch, when the caller has them (the
+/// deltas of a diff). A short id of an `index` line that is among them
+/// needs no search for its prefix through every pack.
+pub fn add_sizes_in(repo: &git2::Repository, patch: String, after_on_disk: bool, known: &[git2::Oid]) -> String {
+    if !patch.contains("\nindex ") {
+        return patch;
+    }
+    // By the seven characters every short id starts with.
+    let known: std::collections::HashMap<String, git2::Oid> =
+        known.iter().map(|id| (id.to_string()[..7].to_string(), *id)).collect();
+    let Ok(odb) = repo.odb() else {
+        return patch;
+    };
+    // Size of a blob, by the (short) id of an `index` line. All zeros:
+    // the file is not there on that side.
+    let blob_size = |id: &str| -> Option<u64> {
+        if id.is_empty() || id.bytes().all(|c| c == b'0') {
+            return None;
+        }
+        // The object store is asked for the prefix itself: a name
+        // lookup (`revparse`) would try the refs first, on disk.
+        let id = match id.get(..7).and_then(|start| known.get(start)).filter(|full| full.to_string().starts_with(id)) {
+            Some(full) => *full,
+            None => odb.exists_prefix(git2::Oid::from_str(id).ok()?, id.len()).ok()?,
+        };
+        Some(odb.read_header(id).ok()?.0 as u64)
+    };
+    let mut out = String::with_capacity(patch.len() + patch.len() / 16);
+    // The file the lines belong to, and its size line while it waits for
+    // the line after `index`: "Binary files …" there means none.
+    let mut path = String::new();
+    let mut waiting: Option<String> = None;
+    for line in patch.lines() {
+        if let Some(size) = waiting.take()
+            && !line.starts_with("Binary file")
+            && !line.starts_with("GIT binary patch")
+        {
+            out.push_str(&size);
+            out.push('\n');
+        }
+        out.push_str(line);
+        out.push('\n');
+        if let Some(names) = line.strip_prefix("diff --git a/") {
+            // "x b/x": no renames in these patches, both names are one.
+            path = names.get(..names.len().saturating_sub(3) / 2).unwrap_or("").to_string();
+        } else if let Some(ids) = line.strip_prefix("index ") {
+            let ids = ids.split(' ').next().unwrap_or("");
+            let Some((old, new)) = ids.split_once("..") else {
+                continue;
+            };
+            let on_disk = match after_on_disk && !new.bytes().all(|c| c == b'0') {
+                true => repo.workdir().and_then(|root| file_meta(&root.join(&path))),
+                false => None,
+            };
+            waiting = match (after_on_disk, on_disk) {
+                (true, Some((size, when))) => size_line(blob_size(old), Some(size), when.as_deref()),
+                (true, None) => size_line(blob_size(old), None, None),
+                (false, _) => size_line(blob_size(old), blob_size(new), None),
+            };
+        }
+    }
+    if let Some(size) = waiting {
+        out.push_str(&size);
+        out.push('\n');
+    }
+    out
+}
+
 /// A patch as git prints it has a binary file in it: `describe_binaries`
 /// has work to do on it.
 pub fn has_binaries(patch: &str) -> bool {
@@ -376,7 +526,7 @@ pub fn has_binaries(patch: &str) -> bool {
 ///
 /// An added file has no `before`, a deleted one no `after`. A patch
 /// without a binary file comes back as it is, and costs nothing.
-pub fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> String {
+pub(super) fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides) -> String {
     if !has_binaries(&patch) {
         return patch;
     }
@@ -597,6 +747,56 @@ mod tests {
     /// A binary file added, changed and deleted in commits; staged, not
     /// staged and untracked: each time the name, the sizes, a date and
     /// where the version is from — and nothing else of the patch changes.
+    #[test]
+    fn text_files_get_a_line_with_their_sizes() {
+        let dir = repo("sizes");
+        // The line under the header of `path`.
+        let size_of = |patch: &str, path: &str| -> Option<String> {
+            let mut lines = patch.lines().skip_while(|line| *line != format!("diff --git a/{path} b/{path}"));
+            lines.find(|line| line.starts_with("index ")).and(lines.next()).map(String::from)
+        };
+        std::fs::write(dir.join("words.txt"), "a".repeat(1536)).unwrap();
+        std::fs::write(dir.join("logo.bin"), vec![0u8; 64]).unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "add"]);
+        let added = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        assert_eq!(size_of(&added, "words.txt").as_deref(), Some("size 1.5 KB (new)"), "{added}");
+        // A binary file has its own description, and no such line.
+        assert_eq!(added.matches(SIZE_LINE).count(), 1, "{added}");
+
+        std::fs::write(dir.join("words.txt"), "a".repeat(2048)).unwrap();
+        run(&dir, &["commit", "-qam", "longer"]);
+        let changed = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        assert_eq!(
+            size_of(&changed, "words.txt").as_deref(),
+            Some("size 1.5 KB \u{2192} 2.0 KB (+512 B)"),
+            "{changed}"
+        );
+        // The line is no line of the file: the text follows it untouched.
+        assert!(changed.contains("\n--- a/words.txt\n+++ b/words.txt\n@@ "), "{changed}");
+
+        // Staged: two blobs. Not staged: the file on disk, with its time.
+        std::fs::write(dir.join("words.txt"), "b".repeat(2048)).unwrap();
+        run(&dir, &["add", "words.txt"]);
+        std::fs::write(dir.join("words.txt"), "b".repeat(100)).unwrap();
+        let patch = crate::git::working_tree_patch(&dir, &crate::git::load_status(&dir).unwrap()).unwrap();
+        let text = patch.lines.join("\n");
+        assert!(text.contains("\nsize 2.0 KB (same)\n"), "{text}");
+        let on_disk = (patch.lines.iter()).find(|line| line.starts_with("size 2.0 KB \u{2192} 100 B (-1.9 KB)")).unwrap();
+        assert!(on_disk.contains("   on disk 20") && on_disk.contains(':'), "{on_disk}");
+
+        // Deleted in a commit, and deleted on disk only.
+        run(&dir, &["rm", "-qf", "words.txt"]);
+        run(&dir, &["commit", "-qm", "gone"]);
+        let deleted = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
+        assert_eq!(size_of(&deleted, "words.txt").as_deref(), Some("size 2.0 KB (deleted)"), "{deleted}");
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        let patch = crate::git::working_tree_patch(&dir, &crate::git::load_status(&dir).unwrap()).unwrap();
+        let line = patch.lines.iter().find(|line| line.starts_with(SIZE_LINE)).unwrap();
+        assert!(line.ends_with("(deleted)") && !line.contains("on disk"), "{line}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     #[test]
     fn binary_files_get_size_date_and_origin() {
         let dir = repo("binary");

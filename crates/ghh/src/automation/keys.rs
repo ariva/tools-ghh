@@ -12,6 +12,7 @@ use std::str::FromStr;
 ///              HOME  END  PAGE_UP  PAGE_DOWN
 /// Control    : ENTER  ESC / ESCAPE  BACKSPACE  DELETE / DEL  TAB  SPACE
 /// Symbols    : SLASH (/)  DOT (.)  QUESTION (?)  — search, context menu, help
+///              BACKSLASH (\)  COLON (:)
 /// Function   : F1 … F12
 /// Letters    : UPPER_A … UPPER_Z   (Shift + letter)
 ///              LOWER_A … LOWER_Z   (plain letter)
@@ -38,6 +39,7 @@ pub enum Key {
     // ── symbols used by app shortcuts ──────────────────────────────────────
     Slash,    // opens search
     Backslash, // untracked folders folded or not
+    Colon,    // opens the go bar
     Dot,      // opens context menu
     Question, // opens help
     // ── function keys ──────────────────────────────────────────────────────
@@ -74,6 +76,7 @@ impl Key {
             Key::Space => KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             Key::Slash => KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
             Key::Backslash => KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE),
+            Key::Colon => KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
             Key::Dot => KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE),
             Key::Question => KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
             Key::F(n) => KeyEvent::new(KeyCode::F(n), KeyModifiers::NONE),
@@ -119,6 +122,7 @@ impl FromStr for Key {
             "SPACE" => return Ok(Key::Space),
             "SLASH" => return Ok(Key::Slash),
             "BACKSLASH" => return Ok(Key::Backslash),
+            "COLON" => return Ok(Key::Colon),
             "DOT" => return Ok(Key::Dot),
             "QUESTION" => return Ok(Key::Question),
             "F1" => return Ok(Key::F(1)),
@@ -228,6 +232,7 @@ mod tests {
             "SLASH".parse::<Key>().unwrap().to_key_event().code,
             KeyCode::Char('/')
         );
+        assert_eq!("COLON".parse::<Key>().unwrap().to_key_event().code, KeyCode::Char(':'));
         assert_eq!(
             "DOT".parse::<Key>().unwrap().to_key_event().code,
             KeyCode::Char('.')

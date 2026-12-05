@@ -75,7 +75,7 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `views`, `stash`, `context_menu`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `views`, `stash`, `context_menu`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
 | `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `debugger` |

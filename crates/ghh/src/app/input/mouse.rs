@@ -2044,7 +2044,7 @@ mod tests {
             let menu = app.context_menu.take().expect("a menu");
             let mut actions = App::commit_copy_context_actions();
             if rect == patch {
-                actions.insert(0, ContextMenuAction::FindInDiff);
+                actions.splice(0..0, [ContextMenuAction::FindInDiff, ContextMenuAction::GoToLine]);
             }
             assert_eq!(menu.actions, actions);
             assert_eq!((menu.x, menu.y), (column, row));
@@ -2288,15 +2288,15 @@ mod tests {
         let file = app.menu_file.clone().unwrap();
         assert_eq!((file.path.as_str(), file.line), ("two.rs", Some(1)));
         let actions = app.context_menu.take().unwrap().actions;
-        assert_eq!(actions[..2], [FindInDiff, CopyFilePathLine], "{actions:?}");
+        assert_eq!(actions[..3], [FindInDiff, GoToLine, CopyFilePathLine], "{actions:?}");
         assert!(actions.contains(&CopyHash));
         // A header is no line of the file; a search that is kept can hop.
         app.diff_look.find.text = "line".into();
         right_click(&mut app, patch.x + 2, patch.y + 1);
         let actions = app.context_menu.take().unwrap().actions;
         assert_eq!(
-            actions[..6],
-            [FindInDiff, DiffFindNext, DiffFindPrevious, DiffFindOnly, DiffFindDrop, CopyHash],
+            actions[..7],
+            [FindInDiff, GoToLine, DiffFindNext, DiffFindPrevious, DiffFindOnly, DiffFindDrop, CopyHash],
             "{actions:?}"
         );
     }
@@ -2309,7 +2309,7 @@ mod tests {
         right_click(&mut app, 99, 2 + 17);
         let rect = app.context_menu_rect().unwrap();
         assert!(rect.right() <= 100 && rect.bottom() <= 30, "{rect:?}");
-        assert_eq!(usize::from(rect.height), 18 + 3 + 2, "items, separators, border");
+        assert_eq!(usize::from(rect.height), 19 + 3 + 2, "items, separators, border");
         let rows = screen(&mut app, 100, 30);
         assert!(rows.join("\n").contains("Reset branch to here"));
     }

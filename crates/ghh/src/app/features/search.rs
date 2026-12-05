@@ -666,6 +666,24 @@ impl SearchState {
         self.executed_terms = result.executed_terms;
     }
 
+    /// Put `n`/`N` on the match nearest to commit `near` in the list (the
+    /// first match without one) and give its commit index. Of two
+    /// equally near the lower one. `None` without matches.
+    pub fn stand_near(&mut self, near: Option<usize>) -> Option<usize> {
+        // ponytail: near by index in the whole list. In a list with
+        // collapsed branches or a filter the nearest row on screen can
+        // be another match; count rows of `visible` if that is missed.
+        let near = near.unwrap_or(0);
+        let below = self.matches.partition_point(|&idx| idx < near);
+        let above = below.checked_sub(1);
+        self.match_pos = match (above, self.matches.get(below)) {
+            (Some(above), Some(&idx)) if idx - near > near - self.matches[above] => above,
+            (Some(above), None) => above,
+            _ => below,
+        };
+        self.matches.get(self.match_pos).copied()
+    }
+
     /// Step to the next (or previous) match, wrapping around; returns its
     /// commit index. `None` without matches.
     pub fn next_match(&mut self, forward: bool) -> Option<usize> {
@@ -1442,6 +1460,9 @@ pub struct FileSearchJob {
     /// Started by the session restore: the filter and the `n`/`N`
     /// position to put back. The selection is then left where it is.
     restore: Option<(bool, usize)>,
+    /// Started by the `:` bar: the commit that was selected then. The
+    /// first matches known stand on the one nearest to it.
+    pub(crate) near: Option<usize>,
 }
 
 impl FileSearchJob {
@@ -1983,6 +2004,7 @@ impl App {
             branch_hashes,
             tag_hashes,
             restore,
+            near: None,
         });
         self.status_message = None;
         if matches!(self.mode(), Mode::Search) {
@@ -2095,8 +2117,8 @@ impl App {
             self.search.matches.sort_unstable();
             self.search.matches.dedup();
             if first {
-                self.search.match_pos = 0;
-                self.select_commit_idx(self.search.matches[0]);
+                let commit_idx = self.search.stand_near(job.near).unwrap_or(self.search.matches[0]);
+                self.select_commit_idx(commit_idx);
                 self.commit_diff_scroll = 0;
                 self.commit_diff_info_scroll = 0;
                 self.schedule_selected_stats_load();
@@ -2200,7 +2222,8 @@ impl App {
                 self.search.match_pos = match_pos.min(found - 1);
             }
             None => {
-                self.select_commit_idx(self.search.matches[0]);
+                let commit_idx = self.search.stand_near(job.near).unwrap_or(self.search.matches[0]);
+                self.select_commit_idx(commit_idx);
                 self.commit_diff_scroll = 0;
                 self.commit_diff_info_scroll = 0;
                 self.schedule_selected_stats_load();
@@ -2297,7 +2320,10 @@ impl App {
             self.search.matches.len()
         ));
         self.search.open_backup = None; // search accepted: keep the edits
-        self.nav.pop();
+        // The `:` bar runs a search with no popup to leave.
+        if matches!(self.mode(), Mode::Search) {
+            self.nav.pop();
+        }
         if self.search.filter_active {
             // A live filter follows the new result set.
             self.rebuild_visible();
@@ -2357,6 +2383,11 @@ impl App {
 
     /// Clear the whole search from the list (key: Z): matches, filter, done.
     /// Popup inputs stay put — Undo Reset in the popup brings them back.
+    /// The list has the result of a search: matches, or the `z` filter.
+    pub(crate) fn search_kept(&self) -> bool {
+        !self.search.matches.is_empty() || self.search.filter_active
+    }
+
     pub(crate) fn clear_search_results(&mut self) {
         self.file_search_job = None;
         let had_anything = !self.search.matches.is_empty() || self.search.filter_active;

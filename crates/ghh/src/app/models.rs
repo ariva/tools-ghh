@@ -437,6 +437,10 @@ pub enum ContextMenuAction {
     DiffFindOnly,
     DiffFindAll,
     DiffFindDrop,
+    /// Open the `:` bar of the diff pane: go to a line.
+    GoToLine,
+    /// Open the `:` bar of the commit list: go to a row or a commit.
+    GoTo,
     /// Open the find bar of the files pane (`/` there).
     FindFile,
     // The search for a file that is kept, as for the diff.
@@ -498,6 +502,7 @@ impl ContextMenuAction {
     pub fn block(self) -> u8 {
         match self {
             Self::FindInDiff
+            | Self::GoToLine
             | Self::DiffFindNext
             | Self::DiffFindPrevious
             | Self::DiffFindOnly
@@ -510,6 +515,7 @@ impl ContextMenuAction {
             | Self::FileFindAll
             | Self::FileFindDrop => 2,
             Self::SearchCommits
+            | Self::GoTo
             | Self::SearchNext
             | Self::SearchPrevious
             | Self::SearchOnly
@@ -537,6 +543,8 @@ impl ContextMenuAction {
         match self {
             Self::CopySelection => "Copy selection  Ctrl+C",
             Self::FindInDiff => "Find in diff\u{2026}  /",
+            Self::GoToLine => "Go to line\u{2026}  :",
+            Self::GoTo => "Go to row, hash, author, file\u{2026}  :",
             Self::DiffFindNext => "Next match  n",
             Self::DiffFindPrevious => "Previous match  N",
             Self::DiffFindOnly => "Only lines with matches  z",
@@ -1076,4 +1084,7 @@ pub struct DiffLook {
     /// The search for a file in the files pane on screen
     /// (`features::file_find`).
     pub file_find: crate::app::features::file_find::FileFind,
+    /// The `:` bar while it is typed into (`features::go`): on the lower
+    /// border of the diff pane, or of the commit list.
+    pub go: Option<crate::app::features::go::GoBar>,
 }

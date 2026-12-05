@@ -400,17 +400,21 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             app.list_title_suffix()
         )
     };
+    let list_block = Block::default()
+        .title(list_title)
+        .borders(Borders::ALL)
+        .border_style(if app.commit_list_focus == CommitListFocus::List {
+            Style::default().fg(Color::Yellow)
+        } else {
+            Style::default().fg(crate::ui::helpers::MUTED)
+        });
+    // The `:` bar of the list; the one of a diff pane is drawn there.
+    let list_block = match app.diff_look.go.as_ref().filter(|bar| !bar.in_diff) {
+        Some(bar) => crate::ui::helpers::go_bar(list_block, bar, usize::from(rect.width)),
+        None => list_block,
+    };
     let list = List::new(items)
-        .block(
-            Block::default()
-                .title(list_title)
-                .borders(Borders::ALL)
-                .border_style(if app.commit_list_focus == CommitListFocus::List {
-                    Style::default().fg(Color::Yellow)
-                } else {
-                    Style::default().fg(crate::ui::helpers::MUTED)
-                }),
-        )
+        .block(list_block)
         .highlight_style(
             Style::default()
                 .add_modifier(Modifier::REVERSED)
@@ -1604,7 +1608,7 @@ mod screen_tests {
         let buffer = draw(&mut app, 110, 22);
         let rows = rows_of(&buffer);
         assert!(rows[1].starts_with("┌ Commits ─"), "not filtered yet");
-        assert!(rows[21].starts_with("Search 1/2  n/N: next/prev match  z: only matches  Z: clear search"));
+        assert!(rows[21].starts_with("Search 1/2  n/N: next/prev match  z: only matches  Z/Esc: clear search"));
         // A match in the full list: its number is cyan and bold.
         let (x, y) = at(&buffer, "hash1");
         let number = (0..x).rev().find(|&x| buffer[(x, y)].symbol() == "2").unwrap();
@@ -1782,6 +1786,41 @@ mod screen_tests {
         let rows = screen(&mut app, 110, 22);
         assert!(rows[2].starts_with("│>       4 ● hash3"), "{:?}", rows[2]);
         assert_eq!(app.list_state.offset(), 3);
+    }
+
+    /// The `:` bar is on the lower border of the list: what can be
+    /// typed while it is empty, the text, and why `Enter` went nowhere.
+    #[test]
+    fn the_go_bar_is_on_the_lower_border_of_the_list() {
+        use crate::app::features::go::GoBar;
+        let mut app = app_with(linear(3), "draw-go-bar");
+        // The lower border of the list: the first one from the top.
+        let border = |app: &mut App| {
+            let rows = screen(app, 110, 22);
+            rows.into_iter().find(|row| row.starts_with('\u{2514}')).unwrap()
+        };
+        assert!(!border(&mut app).contains("go:"));
+        app.diff_look.go = Some(GoBar::default());
+        let row = border(&mut app);
+        assert!(row.contains(" go:   row, hash, author X, file X, msg X  Enter: go  Esc: back "), "{row}");
+        app.diff_look.go = Some(GoBar { text: "a bob".into(), cursor: 5, notice: Some("no match".into()), ..Default::default() });
+        let row = border(&mut app);
+        assert!(row.contains(" go: a bob  \u{b7} no match  Enter: go  Esc: back "), "{row}");
+        // An earlier text brought back with `↑`: which one it is.
+        let mut walk = crate::app::editor::history::Walk::new(String::new(), vec!["a bob".into(), "hash3".into()]);
+        walk.step(true);
+        app.diff_look.go = Some(GoBar { text: "a bob".into(), cursor: 5, walk: Some(walk), ..Default::default() });
+        let row = border(&mut app);
+        assert!(row.contains(" go: a bob  \u{b7} history 1 / 2  Enter: go  Esc: back "), "{row}");
+        // A narrow list: the keys are left out, not cut.
+        app.diff_look.go = Some(GoBar::default());
+        app.show_commit_diff = true;
+        let row = border(&mut app);
+        assert!(row.contains(" go:   row, hash, author X, file X, msg X ") && !row.contains("Enter"), "{row}");
+        app.show_commit_diff = false;
+        // The bar of a diff pane is not the list's.
+        app.diff_look.go = Some(GoBar { in_diff: true, ..Default::default() });
+        assert!(!border(&mut app).contains("go:"));
     }
 
     /// The number column is as wide as the count of commits needs, seven

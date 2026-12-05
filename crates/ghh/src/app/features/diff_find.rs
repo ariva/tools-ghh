@@ -357,7 +357,7 @@ impl App {
     }
 
     /// Give the keys of the view to its diff pane.
-    fn focus_diff_pane(&mut self) {
+    pub(crate) fn focus_diff_pane(&mut self) {
         match self.mode() {
             Mode::Normal => self.commit_list_focus = CommitListFocus::Diff,
             Mode::Staging => {
@@ -443,7 +443,7 @@ impl App {
 
     /// The whole text again, at the line the folded pane was at; the
     /// current match stays the current one.
-    fn unfold_diff(&mut self) {
+    pub(crate) fn unfold_diff(&mut self) {
         let Some(scroll) = self.diff_on_screen_scroll().map(|scroll| *scroll) else {
             return;
         };
@@ -679,7 +679,8 @@ impl App {
             // pane and opens it itself, with the entries of the commit.
             KeyCode::Char('.') if in_pane && !matches!(self.mode(), Mode::Normal) => {
                 if let Some(pane) = self.diff_pane_rect() {
-                    let menu = vec![crate::app::models::ContextMenuAction::FindInDiff];
+                    use crate::app::models::ContextMenuAction::{FindInDiff, GoToLine};
+                    let menu = vec![FindInDiff, GoToLine];
                     self.open_context_menu(pane.x.saturating_add(1), pane.y.saturating_add(1), menu);
                 }
             }
@@ -1007,7 +1008,8 @@ mod tests {
         // `.` in the diff pane of a view without a menu of its own.
         press(&mut app, KeyCode::Char('.'));
         let menu = app.context_menu.as_ref().expect("the menu of the diff pane");
-        assert_eq!(menu.actions, [crate::app::models::ContextMenuAction::FindInDiff]);
+        use crate::app::models::ContextMenuAction::{FindInDiff, GoToLine};
+        assert_eq!(menu.actions, [FindInDiff, GoToLine]);
         press(&mut app, KeyCode::Enter);
         assert!(app.context_menu.is_none() && app.diff_find_typing());
 

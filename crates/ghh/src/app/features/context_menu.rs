@@ -99,7 +99,7 @@ impl App {
     /// search that is kept what `n`, `N`, `z` and `Z` do.
     pub(crate) fn diff_search_actions(&self) -> Vec<ContextMenuAction> {
         let find = &self.diff_look.find;
-        let mut actions = vec![ContextMenuAction::FindInDiff];
+        let mut actions = vec![ContextMenuAction::FindInDiff, ContextMenuAction::GoToLine];
         if !find.text.is_empty() {
             actions.extend([
                 ContextMenuAction::DiffFindNext,
@@ -131,7 +131,7 @@ impl App {
 
     /// The search block of the commit list's menu.
     fn commit_search_actions(&self) -> Vec<ContextMenuAction> {
-        let mut actions = vec![ContextMenuAction::SearchCommits];
+        let mut actions = vec![ContextMenuAction::SearchCommits, ContextMenuAction::GoTo];
         if !self.search.matches.is_empty() || self.search.filter_active {
             actions.extend([
                 ContextMenuAction::SearchNext,
@@ -319,6 +319,12 @@ impl App {
         match action {
             ContextMenuAction::CopySelection => self.copy_selected_text(),
             ContextMenuAction::FindInDiff => self.open_diff_find(),
+            ContextMenuAction::GoToLine => self.open_go_to_line(),
+            ContextMenuAction::GoTo => {
+                // The menu of a commit row, whichever pane has the keys.
+                self.commit_list_focus = CommitListFocus::List;
+                self.open_go();
+            }
             ContextMenuAction::DiffFindNext => self.hop_diff_match(true),
             ContextMenuAction::DiffFindPrevious => self.hop_diff_match(false),
             ContextMenuAction::DiffFindOnly | ContextMenuAction::DiffFindAll => self.toggle_diff_fold(),

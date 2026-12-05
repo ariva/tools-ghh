@@ -247,6 +247,40 @@ pub fn highlight_spans(
     spans
 }
 
+/// The `:` bar (`features::go`) on the lower border of `block`, a pane
+/// `width` cells wide: the text with its cursor, in red why `Enter` went
+/// nowhere, which of the earlier texts it is (`↑` / `↓`), and what can
+/// be typed while nothing is.
+pub fn go_bar<'a>(
+    block: ratatui::widgets::Block<'a>,
+    bar: &crate::app::features::go::GoBar,
+    width: usize,
+) -> ratatui::widgets::Block<'a> {
+    const LABEL: &str = " go: ";
+    const HINT: &str = " Enter: go  Esc: back ";
+    let muted = Style::default().fg(MUTED);
+    let walked = bar.walk.as_ref().and_then(|walk| walk.label());
+    let said = match (&bar.notice, walked, bar.text.is_empty(), bar.in_diff) {
+        (Some(notice), ..) => Span::styled(format!(" \u{b7} {notice} "), Style::default().fg(Color::Red)),
+        // Which of the earlier texts this is.
+        (None, Some(label), ..) => Span::styled(format!(" \u{b7} {label} "), muted),
+        (None, None, true, true) => Span::styled(" line number ", muted),
+        (None, None, true, false) => Span::styled(" row, hash, author X, file X, msg X ", muted),
+        (None, None, false, _) => Span::raw(" "),
+    };
+    // A narrow pane has no room for the keys: the text typed and what
+    // is said about it come first.
+    let fixed = LABEL.len() + said.content.chars().count();
+    let hint = if fixed + bar.text.chars().count() + 1 + HINT.len() + 2 <= width { HINT } else { "" };
+    // What the border leaves for the text; a long one scrolls.
+    let room = width.saturating_sub(fixed + hint.len() + 2).max(4);
+    let mut spans = vec![Span::styled(LABEL, Style::default().fg(Color::Yellow))];
+    spans.extend(cursor_spans(&bar.text, bar.cursor, room, Style::default()));
+    spans.push(said);
+    spans.push(Span::styled(hint, muted));
+    block.title_bottom(Line::from(spans))
+}
+
 #[cfg(test)]
 mod highlight_tests {
     use super::{fit_path, highlight_spans, truncate_keeping_match};

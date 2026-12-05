@@ -1,5 +1,6 @@
 //! What was typed before, where text is typed: commit messages, branch
-//! names, tag names (ticket G-0021). Kept per repository in
+//! names, tag names (ticket G-0021), searches of the find bars and of
+//! the `:` bar. Kept per repository in
 //! `.git/ghh/inputs.json`; `↑` / `↓` walk it, filtered by what is typed.
 //! With `complete_from_repo` the repository's own messages and names are
 //! offered after it.
@@ -15,6 +16,8 @@ pub enum InputKind {
     Tag,
     /// What was searched for inside a diff (the find bar).
     Find,
+    /// What the `:` bar of the commit list went to.
+    Go,
 }
 
 /// One remembered text, as it is written to the file.
@@ -35,6 +38,7 @@ struct Lists {
     branches: Vec<Entry>,
     tags: Vec<Entry>,
     finds: Vec<Entry>,
+    gos: Vec<Entry>,
 }
 
 impl Lists {
@@ -45,13 +49,14 @@ impl Lists {
             InputKind::Branch => &mut self.branches,
             InputKind::Tag => &mut self.tags,
             InputKind::Find => &mut self.finds,
+            InputKind::Go => &mut self.gos,
         }
     }
 
-    /// The three lists, for what counts across them: the newest use and
+    /// Every list, for what counts across them: the newest use and
     /// the limit.
-    fn all(&mut self) -> [&mut Vec<Entry>; 4] {
-        [&mut self.messages, &mut self.branches, &mut self.tags, &mut self.finds]
+    fn all(&mut self) -> [&mut Vec<Entry>; 5] {
+        [&mut self.messages, &mut self.branches, &mut self.tags, &mut self.finds, &mut self.gos]
     }
 }
 
@@ -121,6 +126,7 @@ impl InputHistory {
             InputKind::Branch => &self.lists.branches,
             InputKind::Tag => &self.lists.tags,
             InputKind::Find => &self.lists.finds,
+            InputKind::Go => &self.lists.gos,
         };
         let mut sorted: Vec<&Entry> = list.iter().collect();
         sorted.sort_by_key(|entry| std::cmp::Reverse(entry.used));

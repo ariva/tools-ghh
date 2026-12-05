@@ -359,6 +359,11 @@ pub struct RepoSettings {
     /// or "fixup" (the staged changes go into the last commit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_mode: Option<String>,
+    /// How the lists of uncommitted files show untracked files: "folders"
+    /// (default: a folder git knows no file of is one row, as `git status`
+    /// prints it) or "files" (each on its own row).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staging_untracked: Option<String>,
     /// When a refused push offers a force-push.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force_push: Option<ForcePush>,
@@ -436,6 +441,7 @@ impl RepoSettings {
         take!(undo_keep);
         take!(menu);
         take!(commit_mode);
+        take!(staging_untracked);
         take!(force_push);
         take!(image_preview);
         take!(diff_wrap);
@@ -752,6 +758,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.commit_mode, &defaults.commit_mode, "new".into()) {
         entry.commit_mode = None;
+    }
+    if same(&entry.staging_untracked, &defaults.staging_untracked, "folders".into()) {
+        entry.staging_untracked = None;
     }
     if entry.force_push == Some(defaults.force_push.unwrap_or_default()) {
         entry.force_push = None;
@@ -1228,6 +1237,12 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // commit instead (git commit --amend --no-edit), after asking. With
       // either, m does the fixup and c the new commit.
       commit_mode: "new",
+
+      // Untracked files in staging and in the "Uncommitted changes" row:
+      // "folders" (default) shows a folder git knows no file of as one
+      // row, as `git status` does; Enter on that row in staging goes into
+      // the folder. "files" lists each one. \ in those views changes it.
+      staging_untracked: "folders",
 
       // A push git refuses because the remote has commits your branch
       // does not build on. offer: ask whether to force-push (DANGER,

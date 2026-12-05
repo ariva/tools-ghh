@@ -60,7 +60,7 @@ layers, each knowing only the ones below it:
 | `git/commit_reader.rs` | the list row of a commit when the history is loaded: the object through gitoxide, parsed as libgit2 parses it; libgit2 as the fallback |
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
-| `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage / unstage as an `IndexJob` beside the caller (`git add`, `git reset`; one file unstaged by libgit2), commit, per-file diff (libgit2) |
+| `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage / unstage as an `IndexJob` beside the caller (`git add`, `git reset`; one file unstaged by libgit2; all of the tree or of one folder), commit, per-file diff (libgit2); the untracked folders of a status (`untracked_folders`: no index entry below them) and the status with them folded (`fold_untracked`) |
 | `git/refs.rs` | branches and tags as a list (`for-each-ref`), merged / ahead-behind against the main branch, the last commits of a ref, checkout history; switch, create, rename, delete, upstream, stash and snapshot for a switch (`git` command) |
 | `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
@@ -227,6 +227,14 @@ what the reading took, so a large working tree is polled less often.
 An in-app change starts its own reading, which replaces a pending one;
 the staging keys that change the index discard a pending reading, so an
 older picture never lands on top of a newer one.
+The status is always read whole (`--untracked-files=all`). With the
+setting `staging_untracked: "folders"` (the default) the lists fold it themselves: a
+reading carries the folders git knows no file of
+(`RepoSnapshot::untracked_folders`), `StagingState::show_rows` makes the
+rows from `all_files` (the tree, which the commit and stash checks ask)
+for the folder the list stands in (`inside`), and row 0 keeps its folded
+list in `WorkingTreeState::folded`. git cannot list one level of an
+untracked folder, so there is no second reading for a folder gone into.
 The staging screen reads nothing itself: it opens from the list of the
 last reading (`StagingState::from_files`), `App::refresh_staging` starts a
 reading with the counters (`git::repo_snapshot_with_stats`) and

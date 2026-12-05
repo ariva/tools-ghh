@@ -32,18 +32,25 @@ pub fn render_working_tree_details(
             Style::default().fg(crate::ui::helpers::MUTED),
         ),
     ])];
-    lines.extend(working_tree.files.iter().map(|file| {
+    lines.extend(working_tree.rows().iter().map(|file| {
         let (state, color) = match file.stage_state {
             StageState::Staged => ("staged", Color::Green),
             StageState::Unstaged => ("unstaged", Color::Red),
-            StageState::Untracked => ("untracked", crate::ui::helpers::MUTED),
+            StageState::Untracked | StageState::UntrackedDir => ("untracked", crate::ui::helpers::MUTED),
             // Not in the list of row 0 (`WorkingTreeState::files`).
             StageState::NestedRepo => ("git repo", Color::Cyan),
+        };
+        // A folded folder: how many files the one line stands for.
+        let files = match (&file.stage_state, working_tree.files_in(&file.path)) {
+            (StageState::UntrackedDir, 1) => " (1 file)".to_string(),
+            (StageState::UntrackedDir, files) => format!(" ({files} files)"),
+            _ => String::new(),
         };
         Line::from(vec![
             Span::styled(format!("{} ", file.status_char), Style::default().fg(color)),
             Span::styled(format!("{state:<9} "), Style::default().fg(color)),
             Span::raw(file.path.clone()),
+            Span::styled(files, Style::default().fg(crate::ui::helpers::MUTED)),
         ])
     }));
     let position = crate::ui::screens::diff::scroll_label(

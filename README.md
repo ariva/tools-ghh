@@ -489,6 +489,38 @@ numbered 0, above the newest commit:
   while it runs asks once (`q again to quit, the file stays unstaged`); the
   second `q` stops it and quits. Staging is done by `git add`, so the
   filters of a shell (git-lfs) apply.
+- Many new files in one folder do not fill the list: a folder git knows
+  no file of is one row, `[?] new/ untracked folder, 5000 files`, the
+  folder `git status` prints as one line. `\` in staging (and on row 0 of
+  the commit list) switches to every untracked file on its own row, and
+  back. A folder that holds a tracked file is not folded; its new
+  files are listed alone, the folders in it that have none still fold. The
+  choice is the setting `staging_untracked` (`"folders"`, the default, or
+  `"files"`), kept for the next start; the Options view has it too.
+  - `Enter` on a folder row (or a double click, or "Open folder" of its
+    menu) goes into the folder: the list shows only what is in it, files of
+    any state and the folders below, named from that folder on, and the
+    title says where: `Files in new/sub/ (3)`. `Esc` or `Backspace` (or "Up
+    one folder" of the menu) come back one level, with the cursor on the
+    folder left; from the top level they leave staging as always. `Esc`
+    first stops a staging that runs and drops a search, as everywhere.
+  - `Space` on a folder row stages everything in it (a repository of its
+    own inside stays out). Its diff pane names the files: the number, then
+    up to 500 names.
+  - Inside a folder `a` and `A` are for that folder alone: nothing outside
+    is staged or unstaged, and the status line says `Staged all in new/.`
+    A commit (`Enter` on a file, `c`, `m`) takes everything that is staged,
+    inside the folder or not, as git does.
+  - One file staged inside a folder makes git know a file of it: at the top
+    level that folder is then no single row, its other new files are listed
+    alone. Inside the folder nothing changes: the staged file stays in
+    sight there and `Space` takes it back.
+  - Row 0 of the commit list folds the same way, at the top level only: one
+    line in Details (`? untracked new/ (5000 files)`), one row in the Files
+    column and one section in the diff that names the files instead of
+    showing them, so nothing of the folder is read. The counts (`5002
+    untracked`) are always files; the line sum of the info pane says what it
+    leaves out (`without 5000 files in untracked folders`).
 - A folder inside the working tree that is a git repository of its own and
   not a submodule is the last row of staging, `[R] libs/tool/ git repository`.
   It is no change: it makes no row 0 and is not counted, and `a` (stage all)
@@ -536,8 +568,9 @@ numbered 0, above the newest commit:
   shows the stash, `p` there puts it back. Refused while a merge or a
   rebase is in progress. The key is also the last entry of the line
   under the panes: `… │ Enter: commit │ m: fixup │ W: stash`.
-- It is not a commit: edit, squash, move, `m`, `\`, `b` and `t` do nothing on it, and
-  search does not match it.
+- It is not a commit: edit, squash, move, `m`, `b` and `t` do nothing on it, and
+  search does not match it. `\` there does not open a merge: it folds the
+  untracked folders of the row, or lists every file again (see above).
 - Shown in the top-level list only, not inside a drill view or a filtered list.
 - It follows the working tree by itself: a file edited, staged or created in
   another terminal or an editor shows within a few seconds, see
@@ -570,7 +603,8 @@ for it.
   file update by themselves. The cursor stays on its file, not on its row; when
   that file is gone (reverted or committed outside) the cursor stays on the row
   and the diff shows the file now there — look before pressing `Space`
-  (a double click on a file is `Space` too: it stages or unstages it). `r`
+  (a double click on a file is `Space` too: it stages or unstages it; on a
+  folder row it is `Enter` and goes into the folder). `r`
   there reads the status at once. A moved HEAD is not reported in staging; the
   notice is on the commit list when you go back.
 - Staging never waits for the working tree: it opens with the file list of
@@ -1204,7 +1238,7 @@ Script syntax:
 |---|---|
 | Navigation | `ARROW_UP` `ARROW_DOWN` `ARROW_LEFT` `ARROW_RIGHT` `HOME` `END` `PAGE_UP` `PAGE_DOWN` |
 | Control | `ENTER` `ESC` `BACKSPACE` `DELETE` `TAB` `SPACE` |
-| Symbols | `SLASH` (`/` search) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
+| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
 | Function | `F1` … `F12` |
 | Letters | `UPPER_A` … `UPPER_Z` &nbsp; `LOWER_A` … `LOWER_Z` |
 | Digits | `DIGIT_0` … `DIGIT_9` |

@@ -4,6 +4,10 @@
 //! message; `c` always makes a new commit; which of the two Enter does
 //! is the `commit_mode` setting. `W` stashes what a plain `git stash`
 //! takes, or only what is staged.
+//!
+//! With the setting `staging_untracked: "folders"` (the default) a folder git knows no
+//! file of is one row. Enter on it shows only that folder, Esc and
+//! Backspace come back up; `a` and `A` then work on that folder alone.
 
 use crate::app::App;
 use crate::app::editor::MultilineEditor;
@@ -39,11 +43,29 @@ const NOTHING_STAGED_TO_STASH: &str = "Nothing stashed: no staged changes.";
 /// The staging screen: the files with uncommitted changes and the diff
 /// of the selected one.
 pub struct StagingState {
-    /// The uncommitted files, in the order of the list (`git::status_rank`).
-    /// A path with staged and with unstaged changes is listed twice.
-    /// After them the nested repositories (`StageState::NestedRepo`):
-    /// rows to look at, not changes ([`Self::changes`] is without them).
+    /// The rows of the list, in its order (`git::status_rank`). A path
+    /// with staged and with unstaged changes is listed twice. After the
+    /// files the nested repositories (`StageState::NestedRepo`): rows to
+    /// look at, not changes.
+    ///
+    /// Made from `all_files`: the same list, or, with `fold`, the one
+    /// with each untracked folder as one row
+    /// (`StageState::UntrackedDir`) and only what is below `inside`.
     pub files: Vec<git::FileStatus>,
+    /// Every uncommitted file as the status names it, and the nested
+    /// repositories: the whole working tree, whatever the list shows.
+    /// What is asked of the tree (is anything staged?) is asked here.
+    pub all_files: Vec<git::FileStatus>,
+    /// Folders git knows no file of, as the last reading found them
+    /// (`git::untracked_folders`).
+    pub untracked_folders: std::collections::HashSet<String>,
+    /// The setting `staging_untracked` is "folders".
+    pub fold: bool,
+    /// The folders gone into, the last one is where the list stands
+    /// (paths with their `/`). Empty: the top level.
+    pub inside: Vec<String>,
+    /// Untracked files below each folder row of `files`, by its path.
+    pub files_in: std::collections::HashMap<String, usize>,
     pub list_state: ListState,
     /// The diff of the selected file, or one line with the error.
     pub diff_lines: Vec<String>,
@@ -78,10 +100,10 @@ pub(crate) enum StagingWork {
     /// `below`: the row under it when the key was pressed; the cursor
     /// goes there when the file has moved to its other group.
     Toggle { file: git::FileStatus, below: Option<git::FileStatus> },
-    /// `a`.
-    StageAll,
-    /// `A`.
-    UnstageAll,
+    /// `a`. With a folder (its path, with `/`): only what is below it.
+    StageAll(Option<String>),
+    /// `A`. With a folder: only what is staged below it.
+    UnstageAll(Option<String>),
 }
 
 impl StagingWork {
@@ -92,8 +114,10 @@ impl StagingWork {
                 format!("Unstaging {}", file.path)
             }
             Self::Toggle { file, .. } => format!("Staging {}", file.path),
-            Self::StageAll => "Staging all".into(),
-            Self::UnstageAll => "Unstaging all".into(),
+            Self::StageAll(None) => "Staging all".into(),
+            Self::StageAll(Some(folder)) => format!("Staging all in {folder}"),
+            Self::UnstageAll(None) => "Unstaging all".into(),
+            Self::UnstageAll(Some(folder)) => format!("Unstaging all in {folder}"),
         }
     }
 
@@ -104,8 +128,10 @@ impl StagingWork {
                 format!("Unstaged {}", file.path)
             }
             Self::Toggle { file, .. } => format!("Staged {}", file.path),
-            Self::StageAll => "Staged all files".into(),
-            Self::UnstageAll => "Unstaged everything".into(),
+            Self::StageAll(None) => "Staged all files".into(),
+            Self::StageAll(Some(folder)) => format!("Staged all in {folder}"),
+            Self::UnstageAll(None) => "Unstaged everything".into(),
+            Self::UnstageAll(Some(folder)) => format!("Unstaged all in {folder}"),
         }
     }
 }
@@ -146,7 +172,12 @@ impl StagingState {
             list_state.select(Some(0));
         }
         let mut state = Self {
+            all_files: files.clone(),
             files,
+            untracked_folders: Default::default(),
+            fold: false,
+            inside: Vec::new(),
+            files_in: Default::default(),
             list_state,
             diff_lines: Vec::new(),
             diff_scroll: 0,
@@ -199,47 +230,150 @@ impl StagingState {
     /// left as it is.
     fn toggle_landed(&mut self, repo_path: &std::path::Path, file: &git::FileStatus) {
         if self.files.contains(file) {
-            self.set_files(files_after_toggle(&self.files, file));
+            // What is staged is tracked: its folder, the ones above it
+            // and (for a folder row) the ones in it are folded no longer.
+            if file.stage_state != git::StageState::Staged {
+                self.untracked_folders
+                    .retain(|folder| !file.path.starts_with(folder.as_str()) && !folder.starts_with(&file.path));
+            }
+            self.set_files(files_after_toggle(&self.all_files, file));
             self.refresh_diff(repo_path);
         }
     }
 
     /// Load the diff of the selected file, from its top; empty when no
-    /// file is selected.
+    /// file is selected. A folder row: how many files, and their names.
     pub fn refresh_diff(&mut self, repo_path: &std::path::Path) {
         self.diff_scroll = 0;
-        if let Some(file) = self.selected_file() {
-            self.diff_lines = match git::get_file_diff(repo_path, file) {
-                Ok(diff) => diff.lines().map(String::from).collect(),
-                Err(e) => vec![format!("Error loading diff: {e}")],
-            };
-        } else {
-            self.diff_lines = Vec::new();
-        }
+        let diff = match self.selected_file() {
+            Some(file) if file.stage_state == git::StageState::UntrackedDir => {
+                Ok(git::untracked_folder_note(&file.path, &self.all_files))
+            }
+            Some(file) => git::get_file_diff(repo_path, file),
+            None => Ok(String::new()),
+        };
+        self.diff_lines = match diff {
+            Ok(diff) => diff.lines().map(String::from).collect(),
+            Err(e) => vec![format!("Error loading diff: {e}")],
+        };
     }
 
-    /// Replace the list. The selection goes with the file, not with the
-    /// row: staging a file moves it to another group. A file that is gone
-    /// leaves the selection on its row.
+    /// Replace the files of the working tree; the rows follow
+    /// ([`Self::show_rows`]).
     fn set_files(&mut self, files: Vec<git::FileStatus>) {
+        self.all_files = files;
+        self.show_rows();
+    }
+
+    /// Make the rows of the list from `all_files`. The selection goes
+    /// with the file, not with the row: staging a file moves it to
+    /// another group, folding puts it into the row of its folder. A file
+    /// that is gone leaves the selection on its row.
+    ///
+    /// A folder the list stands in with nothing left below it (staged
+    /// and committed, or deleted) is left for the one above.
+    fn show_rows(&mut self) {
         let prev = self.list_state.selected();
         let was = self.selected_file().cloned();
-        // The file in the group it was in; else in the other one.
+        if !self.fold {
+            self.inside.clear();
+        }
+        let folded = loop {
+            if !self.fold {
+                break git::FoldedStatus { rows: self.all_files.clone(), files_in: Default::default() };
+            }
+            let inside = self.inside.last().map(String::as_str);
+            let folded = git::fold_untracked(&self.all_files, &self.untracked_folders, inside);
+            if !folded.rows.is_empty() || self.inside.pop().is_none() {
+                break folded;
+            }
+        };
+        self.files = folded.rows;
+        self.files_in = folded.files_in;
+        let files = &self.files;
+        let folder = git::StageState::UntrackedDir;
         let same_file = was.and_then(|was| {
+            // The file in the group it was in; else in the other one.
             let at = |same_state: bool| {
                 files.iter().position(|file| {
                     file.path == was.path && (file.stage_state == was.stage_state) == same_state
                 })
             };
-            at(true).or_else(|| at(false))
+            at(true)
+                .or_else(|| at(false))
+                // Folded: the row of the folder it is in now.
+                .or_else(|| {
+                    files.iter().position(|file| file.stage_state == folder && was.path.starts_with(&file.path))
+                })
+                // A folder row that is no row any more: its first file.
+                .or_else(|| {
+                    (was.stage_state == folder)
+                        .then(|| files.iter().position(|file| file.path.starts_with(&was.path)))
+                        .flatten()
+                })
         });
-        self.files = files;
         let new_sel = if self.files.is_empty() {
             None
         } else {
             Some(same_file.unwrap_or(prev.unwrap_or(0).min(self.files.len() - 1)))
         };
         self.list_state.select(new_sel);
+    }
+
+    /// The setting, and the folders of the last reading, as the view
+    /// opens: the rows are made again, and the diff when another row is
+    /// under the cursor now.
+    pub(crate) fn fold_untracked(
+        &mut self,
+        repo_path: &std::path::Path,
+        fold: bool,
+        folders: std::collections::HashSet<String>,
+    ) {
+        let was = self.selected_file().cloned();
+        self.fold = fold;
+        self.untracked_folders = folders;
+        self.show_rows();
+        if self.selected_file() != was.as_ref() {
+            self.refresh_diff(repo_path);
+        }
+    }
+
+    /// Enter on the row of a folder: the list shows what is in it.
+    /// `false`: the row under the cursor is no folder.
+    pub(crate) fn enter_folder(&mut self, repo_path: &std::path::Path) -> bool {
+        let Some(folder) = (self.selected_file())
+            .filter(|file| file.stage_state == git::StageState::UntrackedDir)
+            .map(|file| file.path.clone())
+        else {
+            return false;
+        };
+        self.inside.push(folder);
+        // No row of the folder is the one that was selected: the first.
+        self.list_state.select(None);
+        self.show_rows();
+        self.refresh_diff(repo_path);
+        true
+    }
+
+    /// Esc / Backspace inside a folder: back to where it was entered
+    /// from, with the cursor on its row (on its first file when the
+    /// folder is no row any more: something of it was staged). `false`:
+    /// the list is at the top level.
+    pub(crate) fn leave_folder(&mut self, repo_path: &std::path::Path) -> bool {
+        let Some(left) = self.inside.pop() else {
+            return false;
+        };
+        self.list_state.select(None);
+        self.show_rows();
+        let row = (self.files.iter()).position(|file| file.path.starts_with(&left)).unwrap_or(0);
+        self.list_state.select((!self.files.is_empty()).then_some(row));
+        self.refresh_diff(repo_path);
+        true
+    }
+
+    /// The folder the list stands in, with its `/`; `None` at the top.
+    pub fn folder(&self) -> Option<&str> {
+        self.inside.last().map(String::as_str)
     }
 
     /// A background reading (`repo_watch.rs`) found the working tree
@@ -250,15 +384,17 @@ impl StagingState {
         &mut self,
         repo_path: &std::path::Path,
         files: Vec<git::FileStatus>,
+        folders: std::collections::HashSet<String>,
         content_changed: bool,
     ) {
-        let files_changed = files != self.files;
+        let files_changed = files != self.all_files || folders != self.untracked_folders;
         if !files_changed && !content_changed {
             return;
         }
         let was = self.selected_file().cloned();
         let scroll = self.diff_scroll;
         if files_changed {
+            self.untracked_folders = folders;
             self.set_files(files);
         }
         self.refresh_diff(repo_path);
@@ -273,33 +409,40 @@ impl StagingState {
         self.list_state.selected().and_then(|i| self.files.get(i))
     }
 
-    /// The rows that are uncommitted changes: all but the nested
-    /// repositories.
+    /// The uncommitted changes of the whole working tree: all but the
+    /// nested repositories.
     pub fn changes(&self) -> impl Iterator<Item = &git::FileStatus> {
-        (self.files.iter()).filter(|file| file.stage_state != git::StageState::NestedRepo)
+        (self.all_files.iter()).filter(|file| file.stage_state != git::StageState::NestedRepo)
     }
 
     /// After `a`: the nested repositories it left out, for the status
-    /// line; `None` when there is none.
-    fn left_out_by_stage_all(&self) -> Option<String> {
-        let nested: Vec<&str> = (self.files.iter())
+    /// line; `None` when there is none and all of the tree was staged.
+    /// `below`: the folder `a` was for, which the line then names.
+    fn left_out_by_stage_all(&self, below: Option<&str>) -> Option<String> {
+        let nested: Vec<&str> = (self.all_files.iter())
             .filter(|file| file.stage_state == git::StageState::NestedRepo)
+            .filter(|file| file.path.starts_with(below.unwrap_or("")))
             .map(|file| file.path.as_str())
             .collect();
+        let staged = match below {
+            Some(folder) => format!("Staged all in {folder}"),
+            None => "Staged all files".into(),
+        };
         match nested[..] {
-            [] => None,
-            [one] => Some(format!("Staged all files. Left out, a git repository of its own: {one}")),
+            [] => below.map(|_| format!("{staged}.")),
+            [one] => Some(format!("{staged}. Left out, a git repository of its own: {one}")),
             _ => Some(format!(
-                "Staged all files. Left out, git repositories of their own: {}",
+                "{staged}. Left out, git repositories of their own: {}",
                 nested.join(", ")
             )),
         }
     }
 
-    /// Something is staged, by the list on screen. The list may be a
-    /// reading old: `execute_commit` asks the index itself.
+    /// Something is staged, anywhere in the working tree, by the last
+    /// reading. It may be a reading old: `execute_commit` asks the index
+    /// itself.
     pub fn has_staged(&self) -> bool {
-        self.files
+        self.all_files
             .iter()
             .any(|f| f.stage_state == git::StageState::Staged)
     }
@@ -343,7 +486,7 @@ impl StagingState {
 /// file leaves its group for the other one. Where the same path is in
 /// both groups the two entries become one.
 fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<git::FileStatus> {
-    use git::StageState::{NestedRepo, Staged, Unstaged, Untracked};
+    use git::StageState::{NestedRepo, Staged, Unstaged, Untracked, UntrackedDir};
     let same_path = |other: &&git::FileStatus| other.path == file.path;
     // Everything but the toggled entry; the arms below add what it
     // becomes in the other group.
@@ -374,6 +517,13 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
         // A conflict marked resolved: the file is staged as changed.
         (Unstaged, 'U') => out.push(entry(Staged, 'M')),
         (Untracked, _) => out.push(entry(Staged, 'A')),
+        // The row of a folder: every untracked file below it is staged.
+        (UntrackedDir, _) => {
+            for other in out.iter_mut().filter(|f| f.stage_state == Untracked && f.path.starts_with(&file.path)) {
+                other.stage_state = Staged;
+                other.status_char = 'A';
+            }
+        }
         // Never toggled (`toggle_file` refuses): the row stays.
         (NestedRepo, _) => out.push(file.clone()),
         (Unstaged, status) => match files.iter().filter(same_path).find(|f| f.stage_state == Staged) {
@@ -431,6 +581,11 @@ impl App {
         let mut files = self.working_tree.files.clone();
         files.extend(self.working_tree.nested_repos.iter().cloned());
         let mut staging = StagingState::from_files(&self.repo_path, files);
+        staging.fold_untracked(
+            &self.repo_path,
+            self.folds_untracked(),
+            self.working_tree.untracked_folders.clone(),
+        );
         // A message typed and not committed, also in the session before.
         staging.commit_msg = std::mem::take(&mut self.commit_draft_memo);
         self.staging = Some(staging);
@@ -511,9 +666,15 @@ impl App {
         if key.code == KeyCode::Esc && self.stop_staging_job() {
             return false;
         }
+        // Enter on the row of a folder goes into it; everywhere else it
+        // is the commit.
+        let on_folder = self.staging.as_ref().is_some_and(|staging| {
+            staging.focus == StagingFocus::FileList
+                && staging.selected_file().is_some_and(|file| file.stage_state == git::StageState::UntrackedDir)
+        });
         let writes = match key.code {
             KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W') => plain,
-            KeyCode::Enter => true,
+            KeyCode::Enter => !on_folder,
             _ => false,
         };
         if writes && self.index_busy() {
@@ -521,6 +682,17 @@ impl App {
         }
         let fixup_mode = self.settings.resolved.commit_mode.as_deref() == Some("fixup");
         match key.code {
+            KeyCode::Enter if on_folder => {
+                if let Some(staging) = self.staging.as_mut() {
+                    staging.status_msg = None;
+                    staging.enter_folder(&repo_path);
+                }
+                return false;
+            }
+            KeyCode::Char('\\') if plain => {
+                self.toggle_untracked_folders();
+                return false;
+            }
             KeyCode::Char('m') if plain => {
                 self.request_fixup();
                 return false;
@@ -567,11 +739,17 @@ impl App {
                         staging.status_msg = Some(NOTHING_STAGED.into());
                     }
                 }
+                // Out of the folder the list stands in; from the top
+                // level out of the view.
                 KeyCode::Esc | KeyCode::Backspace => {
-                    self.keep_commit_draft();
-                    self.staging = None;
-                    self.nav.pop();
-                    self.refresh_working_tree();
+                    if staging.leave_folder(&repo_path) {
+                        staging.status_msg = None;
+                    } else {
+                        self.keep_commit_draft();
+                        self.staging = None;
+                        self.nav.pop();
+                        self.refresh_working_tree();
+                    }
                 }
                 KeyCode::Down | KeyCode::Char('j') => staging.select_by(&repo_path, 1),
                 KeyCode::Up | KeyCode::Char('k') => staging.select_by(&repo_path, -1),
@@ -590,10 +768,17 @@ impl App {
                         self.start_staging_job(StagingWork::Toggle { file, below });
                     }
                 }
-                KeyCode::Char('a') => self.start_staging_job(StagingWork::StageAll),
+                // Inside a folder both are for that folder alone.
+                KeyCode::Char('a') => {
+                    let below = staging.folder().map(String::from);
+                    self.start_staging_job(StagingWork::StageAll(below))
+                }
                 // u goes to the Undo view from every view; unstage all is
                 // the capital of stage all.
-                KeyCode::Char('A') => self.start_staging_job(StagingWork::UnstageAll),
+                KeyCode::Char('A') => {
+                    let below = staging.folder().map(String::from);
+                    self.start_staging_job(StagingWork::UnstageAll(below))
+                }
                 KeyCode::Char('r') => {
                     staging.status_msg = None;
                     refresh = true;
@@ -653,8 +838,8 @@ impl App {
                 Ok(git::IndexJob::unstage_file(&repo, file))
             }
             StagingWork::Toggle { file, .. } => git::IndexJob::stage_file(&repo, file),
-            StagingWork::StageAll => Ok(git::IndexJob::stage_all(&repo)),
-            StagingWork::UnstageAll => Ok(git::IndexJob::unstage_all(&repo)),
+            StagingWork::StageAll(below) => Ok(git::IndexJob::stage_all(&repo, below.as_deref())),
+            StagingWork::UnstageAll(below) => Ok(git::IndexJob::unstage_all(&repo, below.as_deref())),
         };
         let job = match job {
             Ok(job) => job,
@@ -732,7 +917,8 @@ impl App {
             Some(staging) => {
                 staging.status_msg = match work {
                     _ if !done => error,
-                    StagingWork::StageAll => staging.left_out_by_stage_all(),
+                    StagingWork::StageAll(below) => staging.left_out_by_stage_all(below.as_deref()),
+                    StagingWork::UnstageAll(Some(folder)) => Some(format!("Unstaged all in {folder}.")),
                     _ => None,
                 };
                 if let (StagingWork::Toggle { file, below }, true) = (work, done) {
@@ -824,8 +1010,8 @@ impl App {
             // git writes the index last: stopped before, nothing of
             // the job is in it.
             (Ok(false), StagingWork::Toggle { file, .. }) => format!("Staging stopped: {} is not staged.", file.path),
-            (Ok(false), StagingWork::StageAll) => "Staging stopped: nothing was staged.".into(),
-            (Ok(false), StagingWork::UnstageAll) => "Unstaging stopped: everything is still staged.".into(),
+            (Ok(false), StagingWork::StageAll(_)) => "Staging stopped: nothing was staged.".into(),
+            (Ok(false), StagingWork::UnstageAll(_)) => "Unstaging stopped: everything is still staged.".into(),
             (Err(e), _) => format!("Error: {e}"),
         };
         self.say_in_staging(said);
@@ -847,8 +1033,8 @@ impl App {
             let then = match (&job.work, job.job.can_stop()) {
                 (_, false) => "q again waits for it and quits.",
                 (StagingWork::Toggle { .. }, true) => "q again to quit, the file stays unstaged.",
-                (StagingWork::StageAll, true) => "q again to quit, nothing is staged then.",
-                (StagingWork::UnstageAll, true) => "q again to quit, everything stays staged.",
+                (StagingWork::StageAll(_), true) => "q again to quit, nothing is staged then.",
+                (StagingWork::UnstageAll(_), true) => "q again to quit, everything stays staged.",
             };
             let said = format!("{}: {then}", job.work.doing());
             self.warn_in_staging(said);
@@ -2290,13 +2476,13 @@ mod tests {
         // Nothing changed: nothing moves, the diff is not loaded again.
         let same = staging.files.clone();
         staging.diff_lines = vec!["kept".into()];
-        staging.apply_outside_change(&dir, same, false);
+        staging.apply_outside_change(&dir, same, Default::default(), false);
         assert_eq!((staging.diff_lines.len(), staging.diff_scroll), (1, 4));
 
         // A file appears above the cursor: the cursor goes down with c.txt.
         std::fs::write(dir.join("a.txt"), "x\n").unwrap();
         let files = git::load_status(&dir).unwrap();
-        staging.apply_outside_change(&dir, files, true);
+        staging.apply_outside_change(&dir, files, Default::default(), true);
         assert_eq!(staging.files.len(), 3);
         assert_eq!(path(&staging).as_deref(), Some("c.txt"));
         assert_eq!(staging.diff_scroll, 4, "same file: scroll kept");
@@ -2310,12 +2496,12 @@ mod tests {
         // the scroll starts over for the other file.
         std::fs::remove_file(dir.join("c.txt")).unwrap();
         let files = git::load_status(&dir).unwrap();
-        staging.apply_outside_change(&dir, files, true);
+        staging.apply_outside_change(&dir, files, Default::default(), true);
         assert_eq!(path(&staging).as_deref(), Some("b.txt"));
         assert_eq!(staging.diff_scroll, 0);
 
         // Everything gone: empty list, no selection.
-        staging.apply_outside_change(&dir, Vec::new(), true);
+        staging.apply_outside_change(&dir, Vec::new(), Default::default(), true);
         assert!(staging.selected_file().is_none() && staging.diff_lines.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2868,6 +3054,268 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode(), Mode::Staging));
         assert_eq!(said(&app), "Error: not stashed, nothing changed.");
+        cleanup(&dir);
+    }
+
+    // ── Untracked folders: one row, gone into, left again ───────────────
+
+    /// A repository with new files in a folder git knows nothing of
+    /// (`new/`, four files, two levels of folders in it), in a folder
+    /// with a tracked file (`lib/`), and one beside them. Staging open,
+    /// nothing set: the folders folded, as the default is.
+    fn with_folders(name: &str) -> (App, PathBuf) {
+        let dir = repo(name);
+        std::fs::create_dir_all(dir.join("new/sub/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("lib/gen")).unwrap();
+        commit(&dir, "lib/t.txt", "tracked in lib");
+        for file in ["new/a.txt", "new/b.txt", "new/sub/c.txt", "new/sub/deep/d.txt", "lib/n.txt", "lib/gen/x.txt", "loose.txt"] {
+            std::fs::write(dir.join(file), format!("{file}\n")).unwrap();
+        }
+        let app = open(&dir);
+        (app, dir)
+    }
+
+    /// The paths of the rows.
+    fn paths(app: &App) -> Vec<String> {
+        states(app).into_iter().map(|(path, _)| path).collect()
+    }
+
+    fn picked(app: &App) -> (String, git::StageState) {
+        let file = app.staging.as_ref().unwrap().selected_file().unwrap();
+        (file.path.clone(), file.stage_state.clone())
+    }
+
+    fn folder(app: &App) -> Option<String> {
+        app.staging.as_ref().unwrap().folder().map(String::from)
+    }
+
+    /// Put the cursor on the row of `path`.
+    fn pick(app: &mut App, path: &str) {
+        let row = paths(app).iter().position(|listed| listed == path).unwrap_or_else(|| panic!("no row {path}"));
+        let staging = app.staging.as_mut().unwrap();
+        let from = staging.list_state.selected().unwrap_or(0);
+        let repo_path = app.repo_path.clone();
+        staging.select_by(&repo_path, row as isize - from as isize);
+    }
+
+    /// Nothing set: the folders git knows no file of are one row each, as
+    /// `git status` names them. `\` lists every file, and folds again; it
+    /// is the setting. The cursor stays with its file: on the first file
+    /// of its folder, then on the row of that folder.
+    #[test]
+    fn untracked_folders_are_one_row_until_backslash_lists_every_file() {
+        use git::StageState::{Untracked, UntrackedDir};
+        let (mut app, dir) = with_folders("staging-fold");
+        assert_eq!(app.settings.resolved.staging_untracked, None, "the default");
+        // `lib/` has a tracked file: its new file is listed alone, the
+        // folder in it that has none is one row.
+        assert_eq!(paths(&app), ["lib/gen/", "lib/n.txt", "loose.txt", "new/"]);
+        pick(&mut app, "new/");
+        let staging = app.staging.as_ref().unwrap();
+        assert_eq!(staging.files_in.get("new/"), Some(&4));
+        let shown = staging.diff_lines.join("\n");
+        assert!(shown.starts_with("Untracked folder new/: 4 files"), "{shown}");
+        assert!(shown.contains("  sub/deep/d.txt"), "{shown}");
+        // The tree is still seven files: only the list folds.
+        assert_eq!(staging.changes().count(), 7);
+
+        key(&mut app, KeyCode::Char('\\'));
+        assert_eq!(app.settings.resolved.staging_untracked.as_deref(), Some("files"));
+        assert_eq!(paths(&app).len(), 7, "every file: {:?}", paths(&app));
+        assert_eq!(picked(&app), ("new/a.txt".to_string(), Untracked));
+        pick(&mut app, "new/b.txt");
+
+        key(&mut app, KeyCode::Char('\\'));
+        assert!(app.folds_untracked());
+        assert_eq!(paths(&app), ["lib/gen/", "lib/n.txt", "loose.txt", "new/"]);
+        assert_eq!(picked(&app), ("new/".to_string(), UntrackedDir));
+        cleanup(&dir);
+    }
+
+    /// Enter on the row of a folder shows only that folder; Esc and
+    /// Backspace come back one level, with the cursor on the folder
+    /// left; from the top level they leave the view.
+    #[test]
+    fn enter_goes_into_a_folder_and_esc_comes_back_up() {
+        use git::StageState::UntrackedDir;
+        let (mut app, dir) = with_folders("staging-folder-in");
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+        assert_eq!(paths(&app), ["new/a.txt", "new/b.txt", "new/sub/"]);
+        assert_eq!(picked(&app).0, "new/a.txt", "the first row");
+        assert!(app.staging.as_ref().unwrap().diff_lines.join("\n").contains("new/a.txt"));
+
+        pick(&mut app, "new/sub/");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(folder(&app).as_deref(), Some("new/sub/"));
+        assert_eq!(paths(&app), ["new/sub/c.txt", "new/sub/deep/"]);
+
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+        assert_eq!(picked(&app), ("new/sub/".to_string(), UntrackedDir));
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(folder(&app), None);
+        assert_eq!(picked(&app), ("new/".to_string(), UntrackedDir));
+        assert!(matches!(app.mode(), Mode::Staging));
+        key(&mut app, KeyCode::Esc);
+        assert!(!matches!(app.mode(), Mode::Staging), "from the top level Esc leaves");
+        cleanup(&dir);
+    }
+
+    /// A file staged inside a folder stays in sight there, staged. Git
+    /// then knows a file of the folder: at the top level its other
+    /// files are rows of their own, the folders in it still fold. Enter
+    /// on a file is the commit, inside a folder too.
+    #[test]
+    fn a_file_staged_inside_a_folder_stays_listed_there() {
+        use git::StageState::{Staged, Untracked, UntrackedDir};
+        let (mut app, dir) = with_folders("staging-folder-stage");
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char(' '));
+        let inside = [
+            ("new/a.txt".to_string(), Staged),
+            ("new/b.txt".to_string(), Untracked),
+            ("new/sub/".to_string(), UntrackedDir),
+        ];
+        assert_eq!(states(&app), inside, "known at once");
+        app.finish_staging_reading();
+        assert_eq!(states(&app), inside, "and by the reading");
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitMessage), "Enter on a file commits");
+        app.discard_commit_message_editor();
+        assert!(matches!(app.mode(), Mode::Staging));
+
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(folder(&app), None);
+        assert_eq!(paths(&app), ["new/a.txt", "lib/gen/", "lib/n.txt", "loose.txt", "new/b.txt", "new/sub/"]);
+        assert_eq!(picked(&app).0, "new/a.txt", "the folder is no row: its first file");
+        cleanup(&dir);
+    }
+
+    /// Space on the row of a folder stages everything in it.
+    #[test]
+    fn space_on_a_folder_row_stages_the_folder() {
+        use git::StageState::Staged;
+        let (mut app, dir) = with_folders("staging-folder-space");
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Char(' '));
+        let staged = |app: &App| -> Vec<String> {
+            (states(app).into_iter()).filter(|(_, state)| *state == Staged).map(|(path, _)| path).collect()
+        };
+        let all = ["new/a.txt", "new/b.txt", "new/sub/c.txt", "new/sub/deep/d.txt"];
+        assert_eq!(staged(&app), all, "known at once");
+        app.finish_staging_reading();
+        assert_eq!(staged(&app), all);
+        assert_eq!(paths(&app)[4..], ["lib/gen/", "lib/n.txt", "loose.txt"], "the rest as it was");
+        cleanup(&dir);
+    }
+
+    /// Inside a folder `a` and `A` are for that folder alone: what is
+    /// outside stays as it is, staged or not.
+    #[test]
+    fn stage_all_inside_a_folder_is_for_that_folder_only() {
+        use git::StageState::{Staged, Untracked};
+        let (mut app, dir) = with_folders("staging-folder-all");
+        let state_of = |app: &App, path: &str| {
+            let staging = app.staging.as_ref().unwrap();
+            staging.all_files.iter().find(|file| file.path == path).map(|file| file.stage_state.clone())
+        };
+        pick(&mut app, "lib/n.txt");
+        key(&mut app, KeyCode::Char(' '));
+        app.finish_staging_reading();
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Enter);
+
+        key(&mut app, KeyCode::Char('a'));
+        assert_eq!(said(&app), "Staged all in new/.");
+        app.finish_staging_reading();
+        assert_eq!(folder(&app).as_deref(), Some("new/"), "still in the folder");
+        assert!(states(&app).iter().all(|(_, state)| *state == Staged), "{:?}", states(&app));
+        assert_eq!(paths(&app).len(), 4);
+        assert_eq!(state_of(&app, "loose.txt"), Some(Untracked), "outside: not staged");
+
+        key(&mut app, KeyCode::Char('A'));
+        assert_eq!(said(&app), "Unstaged all in new/.");
+        app.finish_staging_reading();
+        assert_eq!(state_of(&app, "lib/n.txt"), Some(Staged), "outside: still staged");
+        assert_eq!(state_of(&app, "new/a.txt"), Some(Untracked));
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+        cleanup(&dir);
+    }
+
+    /// The folder the list stands in is gone at the next reading: the
+    /// list is in the one above. A job that runs is stopped by Esc
+    /// before Esc leaves a folder.
+    #[test]
+    fn a_folder_that_is_gone_is_left_and_esc_stops_a_job_first() {
+        let (mut app, dir) = with_folders("staging-folder-gone");
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Enter);
+        pick(&mut app, "new/sub/");
+        key(&mut app, KeyCode::Enter);
+
+        app.hold_staging_job(StagingWork::StageAll(None), std::time::Duration::from_secs(1));
+        key(&mut app, KeyCode::Esc);
+        assert!(app.staging_job.is_none(), "stopped");
+        assert_eq!(folder(&app).as_deref(), Some("new/sub/"), "and nothing else");
+        app.finish_staging_reading();
+
+        std::fs::remove_dir_all(dir.join("new/sub")).unwrap();
+        key(&mut app, KeyCode::Char('r'));
+        app.finish_staging_reading();
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+        assert_eq!(paths(&app), ["new/a.txt", "new/b.txt"]);
+        cleanup(&dir);
+    }
+
+    /// A double click on the row of a folder goes into it, as Enter
+    /// does. The menu of the row has the same two ways and none that
+    /// needs a file; inside a folder every menu has the way back up.
+    #[test]
+    fn a_folder_row_is_opened_by_a_double_click_and_from_its_menu() {
+        use crate::app::models::ContextMenuAction::{
+            CopyFileName, CopyFilePath, FindFileInHistory, FolderUp, OpenFolder, OpenInEditor, StageFile,
+        };
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::layout::Rect;
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 120, 20))));
+        let (mut app, dir) = with_folders("staging-folder-click");
+        let (files, ..) = app.staging_regions().unwrap();
+        let click = |app: &mut App, row: u16| {
+            let kind = MouseEventKind::Down(MouseButton::Left);
+            app.handle_mouse(MouseEvent { kind, column: files.x + 5, row: files.y + 1 + row, modifiers: KeyModifiers::NONE });
+        };
+        // `new/` is the fourth row.
+        click(&mut app, 3);
+        assert_eq!(picked(&app).0, "new/");
+        click(&mut app, 3);
+        assert_eq!(folder(&app).as_deref(), Some("new/"), "the double click went in");
+        assert!(!app.staging.as_ref().unwrap().has_staged(), "and staged nothing");
+
+        pick(&mut app, "new/sub/");
+        key(&mut app, KeyCode::Char('.'));
+        let menu = app.context_menu.as_mut().unwrap();
+        for entry in [CopyFilePath, OpenFolder, StageFile, FolderUp] {
+            assert!(menu.actions.contains(&entry), "{entry:?} in {:?}", menu.actions);
+        }
+        for entry in [CopyFileName, FindFileInHistory, OpenInEditor] {
+            assert!(!menu.actions.contains(&entry), "{entry:?}: a folder is no file");
+        }
+        menu.selected = menu.actions.iter().position(|entry| *entry == OpenFolder).unwrap();
+        app.execute_context_menu_action();
+        assert_eq!(folder(&app).as_deref(), Some("new/sub/"));
+
+        key(&mut app, KeyCode::Char('.'));
+        let menu = app.context_menu.as_mut().unwrap();
+        assert!(!menu.actions.contains(&OpenFolder), "a file: nothing to open");
+        menu.selected = menu.actions.iter().position(|entry| *entry == FolderUp).unwrap();
+        app.execute_context_menu_action();
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
         cleanup(&dir);
     }
 }

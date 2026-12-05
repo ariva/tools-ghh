@@ -185,6 +185,10 @@ impl App {
             self.commit_diff_file_cache.remove(WORKING_TREE_KEY);
         }
         self.working_tree.nested_repos = snapshot.nested_repos;
+        let folders_changed = snapshot.untracked_folders != self.working_tree.untracked_folders;
+        if folders_changed {
+            self.working_tree.untracked_folders = snapshot.untracked_folders;
+        }
         if matches!(self.mode(), Mode::Staging) {
             // Row 0 of the commit list is read again on the way back.
             let repo_path = self.repo_path.clone();
@@ -192,10 +196,11 @@ impl App {
             files.extend(self.working_tree.nested_repos.iter().cloned());
             if let Some(staging) = self.staging.as_mut() {
                 staging.added_submodules = snapshot.added_submodules;
-                staging.apply_outside_change(&repo_path, files, content_changed);
+                let folders = self.working_tree.untracked_folders.clone();
+                staging.apply_outside_change(&repo_path, files, folders, content_changed);
                 staging.reading_landed(snapshot.stats);
             }
-        } else if snapshot.files != self.working_tree.files {
+        } else if snapshot.files != self.working_tree.files || folders_changed {
             self.set_working_tree(snapshot.files);
         } else if content_changed && self.working_tree_selected() {
             // Same files, other content: the row and the scroll positions
@@ -262,6 +267,7 @@ mod tests {
 
     fn snapshot(files: Vec<FileStatus>, stamp: u64, head: &str, branch: &str) -> git::RepoSnapshot {
         git::RepoSnapshot {
+            untracked_folders: Default::default(),
             files,
             nested_repos: Vec::new(),
             added_submodules: Vec::new(),

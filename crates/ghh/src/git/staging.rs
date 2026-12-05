@@ -5,6 +5,7 @@
 use crate::git::error::{Error, Result};
 use crate::git::models::{CommitStats, FileStatus, StageState};
 use git2::Repository;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -127,6 +128,114 @@ fn change_stats(repo_path: &Path) -> Result<(CommitStats, CommitStats)> {
     change_stats_of(repo_path, &load_status(repo_path)?)
 }
 
+/// The folders above the untracked files of `files` that hold no tracked
+/// file, each with its closing `/`: what `git status` prints as one line
+/// when it is the topmost such folder. "No tracked file" is asked of the
+/// index, one lookup per folder; a folder inside one that has none is
+/// not looked up.
+pub fn untracked_folders(repo_path: &Path, files: &[FileStatus]) -> HashSet<String> {
+    let mut folders = HashSet::new();
+    let Ok(index) = Repository::discover(repo_path).and_then(|repo| repo.index()) else {
+        return folders;
+    };
+    // Folders that do hold a tracked file: asked once.
+    let mut tracked: HashSet<&str> = HashSet::new();
+    for file in files.iter().filter(|file| file.stage_state == StageState::Untracked) {
+        let mut inside_untracked = false;
+        for (slash, _) in file.path.match_indices('/') {
+            let folder = &file.path[..=slash];
+            if inside_untracked || folders.contains(folder) {
+                inside_untracked = true;
+                folders.insert(folder.to_string());
+            } else if !tracked.contains(folder) {
+                match index.find_prefix(folder) {
+                    Ok(_) => {
+                        tracked.insert(folder);
+                    }
+                    Err(_) => {
+                        inside_untracked = true;
+                        folders.insert(folder.to_string());
+                    }
+                }
+            }
+        }
+    }
+    folders
+}
+
+/// A status list as rows, with the untracked folders folded.
+#[derive(Debug, Default, PartialEq)]
+pub struct FoldedStatus {
+    pub rows: Vec<FileStatus>,
+    /// Untracked files below each folder row, by its path.
+    pub files_in: HashMap<String, usize>,
+}
+
+/// `files` as the rows of a list that folds: the untracked files below a
+/// folder of `folders` are one row (`StageState::UntrackedDir`), the
+/// topmost such folder as `git status` has it. Everything else stays a
+/// row of its own, in the order it has.
+///
+/// `inside`: a folder (with its `/`) the list stands in. Only what is
+/// below it is listed, and it is not a row itself: its files and the
+/// folders right below it are.
+pub fn fold_untracked(files: &[FileStatus], folders: &HashSet<String>, inside: Option<&str>) -> FoldedStatus {
+    let base = inside.unwrap_or("");
+    let mut folded = FoldedStatus::default();
+    for file in files.iter().filter(|file| file.path.starts_with(base)) {
+        let folder = (file.stage_state == StageState::Untracked)
+            .then(|| {
+                file.path[base.len()..]
+                    .match_indices('/')
+                    .map(|(slash, _)| &file.path[..=base.len() + slash])
+                    .find(|folder| folders.contains(*folder))
+            })
+            .flatten();
+        let Some(folder) = folder else {
+            folded.rows.push(file.clone());
+            continue;
+        };
+        // The files of one folder follow each other: the list is by path.
+        if folded.rows.last().is_none_or(|row| row.path != folder || row.stage_state != StageState::UntrackedDir) {
+            folded.rows.push(FileStatus {
+                path: folder.to_string(),
+                stage_state: StageState::UntrackedDir,
+                status_char: '?',
+            });
+        }
+        *folded.files_in.entry(folder.to_string()).or_default() += 1;
+    }
+    folded
+}
+
+/// What a diff pane says about an untracked folder: how many files, and
+/// their names from the folder on. `files`: the status list the folder
+/// row was folded from.
+pub fn untracked_folder_note(folder: &str, files: &[FileStatus]) -> String {
+    // A folder of thousands of files is not a text to read.
+    const MAX_NAMES: usize = 500;
+    let inside = || {
+        files
+            .iter()
+            .filter(|file| file.stage_state == StageState::Untracked)
+            .filter_map(|file| file.path.strip_prefix(folder))
+    };
+    let count = inside().count();
+    let mut note = format!(
+        "Untracked folder {folder}: {count} {}\n\n",
+        if count == 1 { "file" } else { "files" }
+    );
+    for name in inside().take(MAX_NAMES) {
+        note.push_str("  ");
+        note.push_str(name);
+        note.push('\n');
+    }
+    if count > MAX_NAMES {
+        note.push_str(&format!("  \u{2026} and {} more\n", count - MAX_NAMES));
+    }
+    note
+}
+
 /// Order of the groups in every list of uncommitted files: files in
 /// conflict, staged, unstaged, untracked; nested repositories after them.
 pub fn status_rank(file: &FileStatus) -> u8 {
@@ -134,7 +243,7 @@ pub fn status_rank(file: &FileStatus) -> u8 {
         (StageState::Unstaged, 'U') => 0,
         (StageState::Staged, _) => 1,
         (StageState::Unstaged, _) => 2,
-        (StageState::Untracked, _) => 3,
+        (StageState::Untracked | StageState::UntrackedDir, _) => 3,
         (StageState::NestedRepo, _) => 4,
     }
 }
@@ -262,13 +371,14 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
 /// that is not a submodule).
 #[cfg(test)]
 pub fn stage_all(repo_path: &Path) -> Result<()> {
-    IndexJob::stage_all(repo_path).wait()
+    IndexJob::stage_all(repo_path, None).wait()
 }
 
 /// Unstage everything: the index goes back to what HEAD has, the working
 /// tree is not touched. Nothing staged: nothing is done.
+#[cfg(test)]
 pub fn unstage_all(repo_path: &Path) -> Result<()> {
-    IndexJob::unstage_all(repo_path).wait()
+    IndexJob::unstage_all(repo_path, None).wait()
 }
 
 /// A change of the index that runs beside the caller: staging one file
@@ -319,6 +429,11 @@ impl IndexJob {
         if file.stage_state == StageState::NestedRepo {
             return Err(Error::NestedRepo(file.path.clone()));
         }
+        // A folder is staged as stage all does it: a repository of its
+        // own inside it stays out.
+        if file.stage_state == StageState::UntrackedDir {
+            return Ok(Self::stage_all(repo_path, Some(&file.path)));
+        }
         let mut command = Command::new("git");
         // `top`: the paths of the status are counted from the root of
         // the working tree, wherever ghh was started. `literal`: a `*`
@@ -330,12 +445,18 @@ impl IndexJob {
     /// `git add -A` without the nested repositories. They are asked of
     /// the working tree here, not taken from a list that may be old: one
     /// that is missed would be staged as a gitlink nobody can follow.
-    pub fn stage_all(repo_path: &Path) -> Self {
+    /// `below`: only what is in that folder (a path of the status).
+    pub fn stage_all(repo_path: &Path, below: Option<&str>) -> Self {
         let repo_path = repo_path.to_path_buf();
+        let below = below.map(|folder| folder.trim_end_matches('/').to_string());
         Self::start(true, move |running, tx| {
             let nested = load_status_with_nested_repos(&repo_path)?.1;
             let mut command = Command::new("git");
-            command.arg("-C").arg(&repo_path).args(["add", "-A", "--verbose", "--", ":(top)"]);
+            command.arg("-C").arg(&repo_path).args(["add", "-A", "--verbose", "--"]);
+            command.arg(match &below {
+                Some(folder) => format!(":(top,literal){folder}"),
+                None => ":(top)".into(),
+            });
             for repo in nested {
                 command.arg(format!(":(top,exclude,literal){}", repo.path.trim_end_matches('/')));
             }
@@ -357,13 +478,20 @@ impl IndexJob {
     /// paths are reset, so those entries stay. That way is slow over
     /// tens of thousands of paths (git matches every path against every
     /// name), and rare.
-    pub fn unstage_all(repo_path: &Path) -> Self {
+    ///
+    /// `below`: only what is staged in that folder (a path of the status
+    /// with its `/`); the rest of the index stays.
+    pub fn unstage_all(repo_path: &Path, below: Option<&str>) -> Self {
         let repo_path = repo_path.to_path_buf();
+        let below = below.map(String::from);
         Self::start(true, move |running, tx| {
             let status = cli(&repo_path, &["status", "--porcelain=v2", "-z", "--untracked-files=no", "--no-renames"])?;
             let files = parse_status(&status);
+            let folder = below.as_deref().unwrap_or("");
             let mut paths = Vec::new();
-            for file in files.iter().filter(|file| file.stage_state == StageState::Staged) {
+            for file in (files.iter())
+                .filter(|file| file.stage_state == StageState::Staged && file.path.starts_with(folder))
+            {
                 paths.extend_from_slice(file.path.as_bytes());
                 paths.push(0);
             }
@@ -377,6 +505,9 @@ impl IndexJob {
             let mut command = Command::new("git");
             if !more_than_staged {
                 command.arg("-C").arg(&repo_path).args(["reset", "-q"]);
+                if let Some(folder) = &below {
+                    command.arg("--").arg(format!(":(top,literal){}", folder.trim_end_matches('/')));
+                }
                 return run_git(running, tx, command, None);
             }
             // The paths of the status are counted from the root of the
@@ -692,6 +823,10 @@ pub fn get_file_diff(repo_path: &Path, file: &FileStatus) -> Result<String> {
             None => nested_repo_note(&file.path),
         });
     }
+    // The caller that folded the row has the files for the full text.
+    if file.stage_state == StageState::UntrackedDir {
+        return Ok(untracked_folder_note(&file.path, &[]));
+    }
     // A file in conflict: git's combined diff, with the conflict markers —
     // what has to be resolved. (libgit2's diff of it is two mode lines.)
     if file.status_char == 'U' {
@@ -787,7 +922,15 @@ pub struct WorkingTreePatch {
 
 /// `files` is the status list from [`load_status`]; only its untracked
 /// entries are read here, the tracked changes come from the two diffs.
-pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<WorkingTreePatch> {
+///
+/// `folders`: the untracked folders to fold ([`untracked_folders`]); each
+/// is one section that names its files, and none of them is read.
+/// `None`: every untracked file has its own section.
+pub fn working_tree_patch(
+    repo_path: &Path,
+    files: &[FileStatus],
+    folders: Option<&HashSet<String>>,
+) -> Result<WorkingTreePatch> {
     // ponytail: the patch is built in one go on the UI thread and kept in
     // memory; untracked content stops at these limits. Move to a loader
     // thread if a huge uncommitted diff ever stalls the list.
@@ -833,10 +976,25 @@ pub fn working_tree_patch(repo_path: &Path, files: &[FileStatus]) -> Result<Work
     // like git's and its content as added lines.
     let workdir = repo.workdir().ok_or(Error::NoWorkdir)?;
     let mut untracked = String::new();
-    for file in files
-        .iter()
-        .filter(|f| f.stage_state == StageState::Untracked)
-    {
+    let rows = match folders {
+        Some(folders) => fold_untracked(files, folders, None).rows,
+        None => files.to_vec(),
+    };
+    for file in &rows {
+        match file.stage_state {
+            StageState::Untracked => {}
+            // The header of a file, so the Files column lists the folder;
+            // under it the names, which are no added lines.
+            StageState::UntrackedDir => {
+                untracked.push_str(&format!(
+                    "diff --git a/{0} b/{0}\n--- /dev/null\n+++ b/{0}\n{1}",
+                    file.path,
+                    untracked_folder_note(&file.path, files)
+                ));
+                continue;
+            }
+            _ => continue,
+        }
         untracked.push_str(&format!(
             "diff --git a/{0} b/{0}\nnew file mode 100644\n--- /dev/null\n+++ b/{0}\n",
             file.path
@@ -1108,7 +1266,7 @@ mod tests {
             change_stats_of(repo, &files).unwrap();
             let stats = started.elapsed();
             let started = std::time::Instant::now();
-            working_tree_patch(repo, &files).unwrap();
+            working_tree_patch(repo, &files, None).unwrap();
             let patch = started.elapsed();
             let started = std::time::Instant::now();
             crate::git::repo_snapshot(repo).unwrap();
@@ -1151,7 +1309,7 @@ mod tests {
         // Grouped by state, not by path: "new.txt" sorts first by name.
         let order: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(order, ["staged.txt", "unstaged.txt", "new.txt"]);
-        let patch = working_tree_patch(&dir, &files).unwrap();
+        let patch = working_tree_patch(&dir, &files, None).unwrap();
         let header = |name: &str| {
             patch
                 .lines
@@ -1459,7 +1617,7 @@ mod tests {
         for name in ["one.txt", "two.txt", "three.txt"] {
             std::fs::write(dir.join(name), "new\n").unwrap();
         }
-        let job = IndexJob::stage_all(&dir);
+        let job = IndexJob::stage_all(&dir, None);
         assert!(job.can_stop());
         let mut counted = 0;
         let ended = loop {
@@ -1482,14 +1640,14 @@ mod tests {
         let job = IndexJob::unstage_file(&dir, &staged);
         assert!(!job.can_stop());
         job.wait().unwrap();
-        IndexJob::unstage_all(&dir).wait().unwrap();
+        IndexJob::unstage_all(&dir, None).wait().unwrap();
         assert!(!has_staged_changes(&dir));
 
         // A file the index only knows of (`git add -N`) is no staged
         // change: unstage all leaves its entry where it is.
         crate::git::refs::testing::run(&dir, &["add", "-N", "one.txt"]);
         crate::git::refs::testing::run(&dir, &["add", "two.txt"]);
-        IndexJob::unstage_all(&dir).wait().unwrap();
+        IndexJob::unstage_all(&dir, None).wait().unwrap();
         let files = load_status(&dir).unwrap();
         let state = |path: &str| files.iter().find(|f| f.path == path).map(|f| (f.stage_state.clone(), f.status_char));
         // The list does not show it: neither as new nor as staged.
@@ -1526,5 +1684,146 @@ mod tests {
         let small = FileStatus { path: "small.txt".into(), stage_state: StageState::Untracked, status_char: '?' };
         stage_file(&dir, &small).unwrap();
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The untracked folders of a working tree: `new/` (nothing tracked
+    /// in it, with folders and a repository of its own inside) and
+    /// `lib/gen/` (inside a folder with a tracked file).
+    fn tree_with_folders(name: &str) -> (std::path::PathBuf, Vec<FileStatus>) {
+        use crate::git::refs::testing::{commit, repo, run};
+        let dir = repo(name);
+        std::fs::create_dir_all(dir.join("new/sub/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("new/inner")).unwrap();
+        std::fs::create_dir_all(dir.join("lib/gen")).unwrap();
+        commit(&dir, "lib/t.txt", "tracked in lib");
+        run(&dir.join("new/inner"), &["init", "-q"]);
+        for file in ["new/a.txt", "new/sub/c.txt", "new/sub/deep/d.txt", "new/inner/i.txt", "lib/n.txt", "lib/gen/x.txt", "loose.txt"] {
+            std::fs::write(dir.join(file), format!("{file}\n")).unwrap();
+        }
+        let (mut files, nested) = load_status_with_nested_repos(&dir).unwrap();
+        files.extend(nested);
+        (dir, files)
+    }
+
+    fn rows(folded: &FoldedStatus) -> Vec<(&str, StageState)> {
+        folded.rows.iter().map(|file| (file.path.as_str(), file.stage_state.clone())).collect()
+    }
+
+    /// The fold is `git status` without `--untracked-files=all`: the
+    /// topmost folder git knows no file of is one row. Inside a folder
+    /// the same, one level down. A repository of its own stays its own
+    /// row; a file staged in a folder ends the fold of that folder.
+    #[test]
+    fn untracked_folders_fold_as_git_status_names_them() {
+        use StageState::{NestedRepo, Staged, Untracked, UntrackedDir};
+        let (dir, files) = tree_with_folders("fold");
+        let folders = untracked_folders(&dir, &files);
+        let mut named: Vec<&str> = folders.iter().map(String::as_str).collect();
+        named.sort_unstable();
+        assert_eq!(named, ["lib/gen/", "new/", "new/sub/", "new/sub/deep/"]);
+
+        let top = fold_untracked(&files, &folders, None);
+        assert_eq!(
+            rows(&top),
+            [
+                ("lib/gen/", UntrackedDir),
+                ("lib/n.txt", Untracked),
+                ("loose.txt", Untracked),
+                ("new/", UntrackedDir),
+                ("new/inner/", NestedRepo),
+            ]
+        );
+        assert_eq!((top.files_in["new/"], top.files_in["lib/gen/"]), (3, 1));
+        // What git itself prints.
+        let git = cli(&dir, &["status", "--porcelain", "--untracked-files=normal"]).unwrap();
+        for folder in ["?? lib/gen/", "?? new/"] {
+            assert!(git.lines().any(|line| line == folder), "{folder} in:\n{git}");
+        }
+
+        let inside = fold_untracked(&files, &folders, Some("new/"));
+        assert_eq!(
+            rows(&inside),
+            [("new/a.txt", Untracked), ("new/sub/", UntrackedDir), ("new/inner/", NestedRepo)]
+        );
+        assert_eq!(inside.files_in["new/sub/"], 2);
+        let deeper = fold_untracked(&files, &folders, Some("new/sub/"));
+        assert_eq!(rows(&deeper), [("new/sub/c.txt", Untracked), ("new/sub/deep/", UntrackedDir)]);
+
+        // No folders known: nothing folds.
+        assert_eq!(fold_untracked(&files, &HashSet::new(), None).rows, files);
+
+        let a = files.iter().find(|file| file.path == "new/a.txt").unwrap();
+        stage_file(&dir, a).unwrap();
+        let (mut files, nested) = load_status_with_nested_repos(&dir).unwrap();
+        files.extend(nested);
+        let folders = untracked_folders(&dir, &files);
+        assert!(!folders.contains("new/") && folders.contains("new/sub/"));
+        let top = fold_untracked(&files, &folders, None);
+        assert_eq!(rows(&top)[0], ("new/a.txt", Staged));
+        assert!(rows(&top).contains(&("new/sub/", UntrackedDir)), "{:?}", rows(&top));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Stage all and unstage all for one folder touch nothing outside
+    /// it; the row of a folder is staged the same way, without the
+    /// repository inside it.
+    #[test]
+    fn a_folder_is_staged_and_unstaged_alone() {
+        let (dir, files) = tree_with_folders("fold-stage");
+        let staged = |dir: &Path| -> Vec<String> {
+            (load_status(dir).unwrap().into_iter())
+                .filter(|file| file.stage_state == StageState::Staged)
+                .map(|file| file.path)
+                .collect()
+        };
+        let loose = files.iter().find(|file| file.path == "loose.txt").unwrap();
+        stage_file(&dir, loose).unwrap();
+
+        let row = FileStatus { path: "new/".into(), stage_state: StageState::UntrackedDir, status_char: '?' };
+        stage_file(&dir, &row).unwrap();
+        assert_eq!(staged(&dir), ["loose.txt", "new/a.txt", "new/sub/c.txt", "new/sub/deep/d.txt"]);
+
+        IndexJob::unstage_all(&dir, Some("new/sub/")).wait().unwrap();
+        assert_eq!(staged(&dir), ["loose.txt", "new/a.txt"]);
+        IndexJob::stage_all(&dir, Some("new/sub/")).wait().unwrap();
+        IndexJob::unstage_all(&dir, Some("new/")).wait().unwrap();
+        assert_eq!(staged(&dir), ["loose.txt"], "outside the folder: still staged");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The patch of row 0 with the folders folded: one section a folder,
+    /// which names its files and holds none of their lines.
+    #[test]
+    fn the_working_tree_patch_names_the_files_of_a_folded_folder() {
+        let (dir, files) = tree_with_folders("fold-patch");
+        let folders = untracked_folders(&dir, &files);
+        let patch = working_tree_patch(&dir, &files, Some(&folders)).unwrap().lines;
+        let at = patch.iter().position(|line| line == "diff --git a/new/ b/new/").expect("a section for new/");
+        assert_eq!(patch[at + 1..at + 4], ["--- /dev/null", "+++ b/new/", "Untracked folder new/: 3 files"]);
+        assert!(patch.iter().any(|line| line == "  sub/deep/d.txt"));
+        assert!(patch.iter().any(|line| line == "diff --git a/lib/n.txt b/lib/n.txt"), "a file alone keeps its own");
+        assert!(!patch.iter().any(|line| line.contains("b/new/a.txt") || line == "+new/a.txt"));
+        let sections = crate::app::models::parse_diff_files(&patch);
+        let paths: Vec<&str> = sections.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["lib/gen/", "lib/n.txt", "loose.txt", "new/"]);
+        assert_eq!((sections[3].additions, sections[3].deletions), (0, 0));
+
+        // Not folded: every file has its section, as before.
+        let all = working_tree_patch(&dir, &files, None).unwrap().lines;
+        assert!(all.iter().any(|line| line == "diff --git a/new/a.txt b/new/a.txt"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The names of a folder with more files than a pane is good for
+    /// stop, and say how many are left out.
+    #[test]
+    fn a_folder_note_stops_after_500_names() {
+        let files: Vec<FileStatus> = (0..600)
+            .map(|n| FileStatus { path: format!("big/f{n:03}"), stage_state: StageState::Untracked, status_char: '?' })
+            .collect();
+        let note = untracked_folder_note("big/", &files);
+        assert!(note.starts_with("Untracked folder big/: 600 files\n\n  f000\n"), "{note}");
+        assert!(note.ends_with("  f499\n  \u{2026} and 100 more\n"), "{note}");
+        assert_eq!(untracked_folder_note("one/", &files[..0]).lines().next(), Some("Untracked folder one/: 0 files"));
     }
 }

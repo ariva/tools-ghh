@@ -37,6 +37,7 @@ pub enum Key {
     Space,
     // ── symbols used by app shortcuts ──────────────────────────────────────
     Slash,    // opens search
+    Backslash, // untracked folders folded or not
     Dot,      // opens context menu
     Question, // opens help
     // ── function keys ──────────────────────────────────────────────────────
@@ -72,6 +73,7 @@ impl Key {
             Key::Tab => KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
             Key::Space => KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             Key::Slash => KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            Key::Backslash => KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE),
             Key::Dot => KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE),
             Key::Question => KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
             Key::F(n) => KeyEvent::new(KeyCode::F(n), KeyModifiers::NONE),
@@ -116,6 +118,7 @@ impl FromStr for Key {
             "TAB" => return Ok(Key::Tab),
             "SPACE" => return Ok(Key::Space),
             "SLASH" => return Ok(Key::Slash),
+            "BACKSLASH" => return Ok(Key::Backslash),
             "DOT" => return Ok(Key::Dot),
             "QUESTION" => return Ok(Key::Question),
             "F1" => return Ok(Key::F(1)),

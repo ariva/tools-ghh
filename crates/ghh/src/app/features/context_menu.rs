@@ -152,6 +152,13 @@ impl App {
             return;
         };
         let file = row.and_then(|row| pane.file_of(row));
+        // Staging: the row of an untracked folder, and the folder the
+        // list stands in.
+        let staging = self.staging.as_ref().filter(|_| matches!(self.mode(), Mode::Staging));
+        let folder_row = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
+            file.stage_state == git::StageState::UntrackedDir
+        });
+        let inside = staging.is_some_and(|staging| staging.folder().is_some());
         let mut actions = Vec::new();
         if let Some(file) = file {
             let path = pane.paths[file].clone();
@@ -160,7 +167,14 @@ impl App {
             if root.is_some() {
                 actions.push(ContextMenuAction::CopyFileFullPath);
             }
-            actions.extend([ContextMenuAction::CopyFileName, ContextMenuAction::FindFileInHistory]);
+            // A folder (`dir/`) has no name of a file and no history of
+            // its own.
+            if !path.ends_with('/') {
+                actions.extend([ContextMenuAction::CopyFileName, ContextMenuAction::FindFileInHistory]);
+            }
+            if folder_row {
+                actions.push(ContextMenuAction::OpenFolder);
+            }
             if matches!(self.mode(), Mode::Staging) {
                 actions.push(ContextMenuAction::StageFile);
             } else if pane.all_row {
@@ -174,6 +188,10 @@ impl App {
             self.menu_file = Some(MenuFile { path, line: None });
         } else {
             self.menu_file = None;
+        }
+        // The way back up, for the pointer: on every row and under them.
+        if inside {
+            actions.push(ContextMenuAction::FolderUp);
         }
         actions.extend(self.file_search_actions());
         self.open_context_menu(x, y, actions);
@@ -323,7 +341,16 @@ impl App {
             | ContextMenuAction::ShowOnlyFile
             | ContextMenuAction::ShowAllFiles
             | ContextMenuAction::StageFile
+            | ContextMenuAction::OpenFolder
             | ContextMenuAction::OpenInEditor => self.run_file_menu_action(action),
+            // What Esc does in the folder the list stands in. Not the key
+            // itself: Esc first drops a search, and the entry says "up".
+            ContextMenuAction::FolderUp => {
+                let repo = self.repo_path.clone();
+                if let Some(staging) = self.staging.as_mut() {
+                    staging.leave_folder(&repo);
+                }
+            }
             ContextMenuAction::ViewDetails | ContextMenuAction::HideDetails => {
                 self.toggle_commit_diff();
             }
@@ -392,6 +419,14 @@ impl App {
                 if let Some(row) = row {
                     self.pick_files_row(row);
                     self.process_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+                }
+            }
+            // What Enter does on the row of a folder.
+            ContextMenuAction::OpenFolder => {
+                let repo = self.repo_path.clone();
+                if let (Some(row), Some(staging)) = (row, self.staging.as_mut()) {
+                    staging.select_by(&repo, row as isize - staging.list_state.selected().unwrap_or(0) as isize);
+                    staging.enter_folder(&repo);
                 }
             }
             ContextMenuAction::FindFileInHistory => self.find_file_in_history(&path),

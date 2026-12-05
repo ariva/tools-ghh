@@ -19,6 +19,9 @@ pub struct RepoSnapshot {
     /// Not part of `files`: they are no changes. The staging screen
     /// lists them under the files.
     pub nested_repos: Vec<FileStatus>,
+    /// The folders above the untracked files that hold no tracked file
+    /// (`untracked_folders`): what a list that folds makes one row of.
+    pub untracked_folders: std::collections::HashSet<String>,
     /// Paths of the submodules that are staged and not committed yet.
     /// Read only for the staging screen, like `stats`.
     pub added_submodules: Vec<String>,
@@ -73,6 +76,7 @@ fn read_snapshot(repo_path: &Path, with_stats: bool) -> Result<RepoSnapshot> {
         .and_then(|head| head.shorthand().map(String::from));
     let stamp = content_stamp(&repo, &files);
     Ok(RepoSnapshot {
+        untracked_folders: super::untracked_folders(repo_path, &files),
         files,
         nested_repos,
         added_submodules: match with_stats {

@@ -51,6 +51,8 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
             None => return,
         };
         let count = staging.files.len();
+        // Inside a folder the rows are named from that folder on.
+        let folder = staging.folder().unwrap_or("");
         let found = staging.files.iter().filter(|f| !find.text.is_empty() && find.finds(&f.path)).count();
         // The pick as a row of what is listed; none when `z` hides it.
         let listed = || staging.files.iter().enumerate().filter(|(_, f)| find.lists(&f.path));
@@ -58,18 +60,27 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         let items: Vec<ListItem<'static>> = listed()
             .map(|(_, f)| {
                 // A conflict is an unstaged file with status `U`.
-                let (ch_color, label) = match f.stage_state {
-                    StageState::Staged if in_job == Some(f) => (Color::Yellow, " unstaging\u{2026}"),
-                    _ if in_job == Some(f) => (Color::Yellow, " staging\u{2026}"),
+                let (ch_color, label): (Color, std::borrow::Cow<'static, str>) = match f.stage_state {
+                    StageState::Staged if in_job == Some(f) => (Color::Yellow, " unstaging\u{2026}".into()),
+                    _ if in_job == Some(f) => (Color::Yellow, " staging\u{2026}".into()),
                     StageState::Staged if staging.added_submodules.contains(&f.path) => {
-                        (Color::Green, " submodule, staged")
+                        (Color::Green, " submodule, staged".into())
                     }
-                    StageState::Staged => (Color::Green, " staged"),
-                    StageState::Unstaged if f.status_char == 'U' => (Color::Magenta, " conflict"),
-                    StageState::Unstaged => (Color::Red, " unstaged"),
-                    StageState::Untracked => (crate::ui::helpers::MUTED, " untracked"),
-                    StageState::NestedRepo => (Color::Cyan, " git repository"),
+                    StageState::Staged => (Color::Green, " staged".into()),
+                    StageState::Unstaged if f.status_char == 'U' => (Color::Magenta, " conflict".into()),
+                    StageState::Unstaged => (Color::Red, " unstaged".into()),
+                    StageState::Untracked => (crate::ui::helpers::MUTED, " untracked".into()),
+                    StageState::UntrackedDir => {
+                        let files = staging.files_in.get(&f.path).copied().unwrap_or(0);
+                        let label = match files {
+                            1 => " untracked folder, 1 file".to_string(),
+                            files => format!(" untracked folder, {files} files"),
+                        };
+                        (crate::ui::helpers::MUTED, label.into())
+                    }
+                    StageState::NestedRepo => (Color::Cyan, " git repository".into()),
                 };
+                let name = f.path.strip_prefix(folder).unwrap_or(&f.path);
                 let mut spans = vec![
                     Span::styled(
                         format!("[{}] ", f.status_char),
@@ -77,8 +88,8 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
                     ),
                 ];
                 spans.extend(super::files_column::found_path_spans(
-                    fit_path(&f.path, row_room.saturating_sub(label.len())),
-                    &f.path,
+                    fit_path(name, row_room.saturating_sub(label.chars().count())),
+                    name,
                     Style::default(),
                     find,
                 ));
@@ -89,9 +100,16 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         (items, count, found, picked)
     };
 
+    // Inside a folder the title says which: the rows are only its own.
+    let folder = (app.staging.as_ref()).and_then(|staging| staging.folder());
+    let files = match folder {
+        // Its end stays when the pane is narrow: the folder itself.
+        Some(folder) => format!("Files in {}", fit_path(folder, usize::from(rect.width).saturating_sub(24))),
+        None => "Files".into(),
+    };
     let title = match find.only {
-        true => format!(" Files ({found} / {file_count}) "),
-        false => format!(" Files ({file_count}) "),
+        true => format!(" {files} ({found} / {file_count}) "),
+        false => format!(" {files} ({file_count}) "),
     };
     let file_block = Block::default()
         .title(title)
@@ -279,7 +297,15 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
             }
             room = usize::from(rect.width).saturating_sub(width_of(&spans));
         }
+        // On the row of a folder Enter goes into it.
+        let on_folder = staging.focus == StagingFocus::FileList
+            && staging.selected_file().is_some_and(|file| file.stage_state == StageState::UntrackedDir);
         let forms: [(&str, &str); 3] = match fixup {
+            _ if on_folder => [
+                ("Enter: open folder", "c: new commit"),
+                ("Enter: open folder", "c: commit"),
+                ("Enter: open", "c: commit"),
+            ],
             true => [
                 ("Enter: into the last commit", "c: new commit"),
                 ("Enter: into last commit", "c: new commit"),
@@ -365,6 +391,11 @@ mod tests {
         let mut list_state = ratatui::widgets::ListState::default();
         list_state.select(Some(0));
         app.staging = Some(crate::app::features::staging::StagingState {
+            all_files: Vec::new(),
+            untracked_folders: Default::default(),
+            fold: false,
+            inside: Vec::new(),
+            files_in: Default::default(),
             files: vec![
                 crate::git::FileStatus {
                     path: "src/lib.rs".into(),
@@ -407,6 +438,10 @@ mod tests {
             added_submodules: Vec::new(),
             refusal: None,
         });
+        // The whole tree is what the list shows.
+        if let Some(staging) = app.staging.as_mut() {
+            staging.all_files = staging.files.clone();
+        }
         let backend = TestBackend::new(120, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
@@ -439,6 +474,7 @@ mod tests {
 
         // Nothing staged: no commit hint.
         app.staging.as_mut().unwrap().files.remove(0);
+        app.staging.as_mut().unwrap().all_files.remove(0);
         terminal
             .draw(|frame| super::render_staging(frame, &mut app))
             .unwrap();
@@ -502,6 +538,11 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
         app.nav.push(crate::app::models::Mode::Staging);
         app.staging = Some(crate::app::features::staging::StagingState {
+            all_files: Vec::new(),
+            untracked_folders: Default::default(),
+            fold: false,
+            inside: Vec::new(),
+            files_in: Default::default(),
             files: vec![crate::git::FileStatus {
                 path: "crates/ghh/src/app/features/some/deeper/place/staging.rs".into(),
                 stage_state: crate::git::StageState::Unstaged,
@@ -520,6 +561,10 @@ mod tests {
             added_submodules: Vec::new(),
             refusal: None,
         });
+        // The whole tree is what the list shows.
+        if let Some(staging) = app.staging.as_mut() {
+            staging.all_files = staging.files.clone();
+        }
         let draw = |app: &mut crate::app::App, width: u16| -> String {
             let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
             terminal

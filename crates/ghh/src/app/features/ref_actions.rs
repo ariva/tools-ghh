@@ -95,6 +95,8 @@ pub enum RefOp {
     Forget {
         id: String,
     },
+    /// Drop every journal entry without undoing any (DANGER).
+    ForgetAll,
     /// A push that is not forced.
     Push(crate::app::features::remote_actions::PushWhat),
     /// Force `full_ref` on `remote` from `expect` to `source` (DANGER);
@@ -954,6 +956,7 @@ impl App {
             RefOp::DeleteTag { name, object } => self.execute_delete_tag(name, object),
             RefOp::Undo { id } => self.execute_undo(&id),
             RefOp::Forget { id } => self.forget_undo_entry(&id),
+            RefOp::ForgetAll => self.forget_all_undo_entries(),
             RefOp::Push(what) => self.execute_push(what),
             RefOp::ForcePush {
                 remote,

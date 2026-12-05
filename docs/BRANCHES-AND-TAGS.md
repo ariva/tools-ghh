@@ -652,7 +652,7 @@ View `0` (key `u`, from every view) shows everything that is recorded, newest fi
 can be undone on its own, in any order:
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: undo the selected change  U: undo the newest  d: forget
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: undo the selected change  U: undo the newest  x: forget  X: forget all
 ┌ Undo (4 of at most 20 kept) ───────────────────────────────────────────────────────────────────────┐
 │> 2 min ago   Deleted branch feature/search    can undo: Recreates feature/search at 7c1d2aa.      │
 │  10 min ago  Renamed done to finished         can undo: Renames it back to done.                  │
@@ -665,7 +665,8 @@ can be undone on its own, in any order:
 |---|---|
 | `Enter` | undo the selected change, after the confirm; the other lines stay |
 | `U` | undo the newest |
-| `d` | forget the line without undoing anything (asks, default No) |
+| `x` | forget the line without undoing anything (asks, default No) |
+| `X` | forget every line without undoing anything (DANGER question, default No); what only an entry kept (discarded changes, the commits of a deleted branch) is then lost |
 | `r` | check every line against the repository again |
 | `v` | hide / show the Changes pane |
 | `Tab` | focus: list / files / changes; `j`/`k`, `PgUp`/`PgDn`, `p`/`P`, `g`/`G` drive the focused one. On the files: pick one to see only its changes |

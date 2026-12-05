@@ -812,6 +812,13 @@ pub enum ChangesOf {
     Stash(String),
     /// Everything that differs between two revisions.
     Between(String, String),
+    /// What differs between two revisions in these files only (names
+    /// counted from the root of the working tree, not patterns).
+    Paths {
+        from: String,
+        to: String,
+        paths: Vec<String>,
+    },
 }
 
 /// The text of `what`, patch included; an error when an object it names
@@ -846,6 +853,24 @@ pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
                 after: to.clone(),
             },
         ),
+        ChangesOf::Paths { from, to, paths } => {
+            let root = super::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+            let mut args = vec!["--literal-pathspecs", "diff", "--stat", "--patch", from, to, "--"];
+            // ponytail: the names go as arguments (`git diff` reads none
+            // from its input). Past this many the diff is not narrowed,
+            // so that the command line cannot grow too long: write a
+            // pathspec file if that ever shows the wrong files.
+            if paths.len() <= 1000 {
+                args.extend(paths.iter().map(String::as_str));
+            }
+            (
+                git(&root, &args)?,
+                BinarySides::Revs {
+                    before: Some(from.clone()),
+                    after: to.clone(),
+                },
+            )
+        }
     };
     Ok(describe_files(repo_path, patch, &sides))
 }

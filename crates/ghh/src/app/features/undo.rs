@@ -130,6 +130,23 @@ pub enum UndoAction {
         /// What it held there; pushed back by the undo.
         object: String,
     },
+    /// Staging: the unstaged changes of `paths` were thrown away.
+    Discarded {
+        /// The uncommitted changes of every tracked file as they were
+        /// before (`git::snapshot_changes`): more than was discarded.
+        /// The undo takes only `paths` out of it.
+        snapshot: String,
+        /// As the status names them, from the root of the working tree.
+        paths: Vec<String>,
+    },
+}
+
+/// "a.txt" for one path, "3 files" for more.
+pub(crate) fn files_words(paths: &[String]) -> String {
+    match paths {
+        [one] => one.clone(),
+        _ => format!("{} files", paths.len()),
+    }
 }
 
 /// `refs/heads/x` → "branch x", `refs/tags/v1` → "tag v1".
@@ -189,6 +206,7 @@ impl UndoAction {
             Self::ForcePushed {
                 remote, full_ref, ..
             } => format!("Force-pushed {} to {remote}", ref_words(full_ref)),
+            Self::Discarded { paths, .. } => format!("Discarded changes of {}", files_words(paths)),
         }
     }
 
@@ -237,6 +255,15 @@ impl UndoAction {
                 Some(ChangesOf::Between(before.clone(), after.clone()))
             }
             Self::StashDropped { hash, .. } => Some(ChangesOf::Stash(hash.clone())),
+            // What the discard threw away, and no more: of these files,
+            // what the working tree had over the index (the second parent
+            // of a snapshot is the index of that moment). The snapshot
+            // itself holds every changed file and what was staged too.
+            Self::Discarded { snapshot, paths } => Some(ChangesOf::Paths {
+                from: format!("{snapshot}^2"),
+                to: snapshot.clone(),
+                paths: paths.clone(),
+            }),
             Self::BranchRenamed { .. } | Self::UpstreamSet { .. } | Self::TagRenamed { .. } => None,
         }
     }
@@ -288,6 +315,9 @@ impl UndoAction {
                 short(before)
             ),
             Self::StashDropped { .. } => "Puts it back into the stash list.".into(),
+            Self::Discarded { paths, .. } => {
+                format!("Puts the changes of {} back, not staged.", files_words(paths))
+            }
         }
     }
 
@@ -409,6 +439,17 @@ impl UndoAction {
                     short(before)
                 ),
             )],
+            Self::Discarded { snapshot, paths } => vec![step(
+                format!("write {} as before the discard; the index stays", files_words(paths)),
+                format!(
+                    "git restore --source={} --worktree -- {}",
+                    short(snapshot),
+                    match &paths[..] {
+                        [one] => one.as_str(),
+                        _ => "<the files>",
+                    }
+                ),
+            )],
             Self::TagRenamed { old, new } => vec![
                 step(
                     format!("point tag {old} at what {new} holds"),
@@ -443,6 +484,7 @@ impl UndoAction {
                 "nothing here; a remote that got the rewritten history keeps it (a push then asks about a force-push)",
             ),
             Self::StashDropped { .. } => Some("its place in the list: it comes back as the newest stash"),
+            Self::Discarded { .. } => Some("nothing; staged changes and new files were never touched by the discard"),
             _ => None,
         }
     }
@@ -522,6 +564,15 @@ impl UndoAction {
                 short(after)
             ),
             Self::StashDropped { hash, .. } => format!("Was {}", commit(hash)),
+            Self::Discarded { paths, .. } => {
+                // A long list is not a line: the first few name it.
+                const NAMED: usize = 3;
+                let named = paths.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+                match paths.len().saturating_sub(NAMED) {
+                    0 => format!("Changes that were not staged, in {named}"),
+                    more => format!("Changes that were not staged, in {named} and {more} more"),
+                }
+            }
         }
     }
 
@@ -538,6 +589,8 @@ impl UndoAction {
             | Self::ForcePushed { before, .. } => Some(before),
             // A dropped stash is on no ref at all.
             Self::StashDropped { hash, .. } => Some(hash),
+            // A snapshot is on no ref either.
+            Self::Discarded { snapshot, .. } => Some(snapshot),
             Self::TagDeleted { object, .. } | Self::RemoteDeleted { object, .. } => Some(object),
             Self::Switched {
                 snapshot: Some(snapshot),
@@ -684,6 +737,24 @@ impl UndoAction {
                     None
                 }
             }
+            Self::Discarded { snapshot, paths } => {
+                if let Some(operation) = git::operation_in_progress(repo) {
+                    return Some(format!("a {operation} is in progress"));
+                }
+                if git::commit_summary(repo, snapshot).is_none() {
+                    return Some(format!("its snapshot {} is no longer in the repository", short(snapshot)));
+                }
+                // The undo writes the files as they were: what was
+                // changed in them since would be gone, with no snapshot.
+                let discarded: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+                let changed = git::load_status(repo).ok()?.into_iter().find(|file| {
+                    file.stage_state == git::StageState::Unstaged && discarded.contains(file.path.as_str())
+                })?;
+                Some(format!(
+                    "{} has changes that are not staged: the undo would overwrite them",
+                    changed.path
+                ))
+            }
             Self::TagRenamed { old, new } => {
                 if git::tag_object(repo, new).is_none() {
                     Some(format!("tag {new} does not exist any more"))
@@ -791,6 +862,10 @@ impl UndoAction {
             Self::StashDropped { hash, message } => {
                 git::stash_store(repo, hash, message)?;
                 Ok(format!("Stash {} is in the stash list again (S).", short(hash)))
+            }
+            Self::Discarded { snapshot, paths } => {
+                git::restore_worktree(repo, Some(snapshot), paths)?;
+                Ok(format!("The changes of {} are back, not staged (s).", files_words(paths)))
             }
             Self::Amended { branch, before, .. } => {
                 git::reset_soft(repo, before)?;

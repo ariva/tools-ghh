@@ -158,6 +158,10 @@ impl App {
         let folder_row = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
             file.stage_state == git::StageState::UntrackedDir
         });
+        // What `x` throws away: unstaged changes, not those of a conflict.
+        let discardable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
+            file.stage_state == git::StageState::Unstaged && file.status_char != 'U'
+        });
         let inside = staging.is_some_and(|staging| staging.folder().is_some());
         let mut actions = Vec::new();
         if let Some(file) = file {
@@ -177,6 +181,9 @@ impl App {
             }
             if matches!(self.mode(), Mode::Staging) {
                 actions.push(ContextMenuAction::StageFile);
+                if discardable {
+                    actions.push(ContextMenuAction::DiscardFile);
+                }
             } else if pane.all_row {
                 // The file that is shown alone: back to all of them.
                 let alone = pane.file_of(pane.row) == Some(file);
@@ -347,6 +354,7 @@ impl App {
             | ContextMenuAction::ShowOnlyFile
             | ContextMenuAction::ShowAllFiles
             | ContextMenuAction::StageFile
+            | ContextMenuAction::DiscardFile
             | ContextMenuAction::OpenFolder
             | ContextMenuAction::OpenInEditor => self.run_file_menu_action(action),
             // What Esc does in the folder the list stands in. Not the key
@@ -421,10 +429,11 @@ impl App {
                     self.pick_files_row(row);
                 }
             }
-            ContextMenuAction::StageFile => {
+            ContextMenuAction::StageFile | ContextMenuAction::DiscardFile => {
                 if let Some(row) = row {
+                    let key = if action == ContextMenuAction::StageFile { ' ' } else { 'x' };
                     self.pick_files_row(row);
-                    self.process_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+                    self.process_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
                 }
             }
             // What Enter does on the row of a folder.

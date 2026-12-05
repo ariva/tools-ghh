@@ -366,6 +366,39 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
     Ok(())
 }
 
+/// Write `paths` (as the status names them) into the working tree again,
+/// as the index has them: their unstaged changes are gone, a deleted file
+/// is back. With `source` (a commit) as that commit has them: a file it
+/// does not have is deleted. The index is not touched either way.
+///
+/// The caller keeps what is overwritten (`snapshot_changes`): nothing
+/// here can bring it back.
+pub fn restore_worktree(repo_path: &Path, source: Option<&str>, paths: &[String]) -> Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    // The paths of the status are counted from the root of the working
+    // tree, and are names, not patterns.
+    let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+    let mut command = Command::new("git");
+    command.arg("--literal-pathspecs").arg("-C").arg(root).args(["restore", "--worktree"]);
+    if let Some(source) = source {
+        command.arg(format!("--source={source}"));
+    }
+    // On its input, not as arguments: every file of a large tree may be named.
+    command.args(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A git that has failed already closes the pipe: its own message
+        // below is the error to report.
+        let _ = stdin.write_all(paths.join("\0").as_bytes());
+    }
+    let output = child.wait_with_output()?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(Error::Cli(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
 /// Stage every changed, deleted and new file (`git add -A`; ignored
 /// files stay out, and so does a repository inside the working tree
 /// that is not a submodule).
@@ -1037,6 +1070,42 @@ pub fn working_tree_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A discard takes the unstaged changes only: what is staged, other
+    /// files and new files stay. The snapshot made before it puts them
+    /// back, a deleted file deleted again.
+    #[test]
+    fn unstaged_changes_are_discarded_and_come_back_from_a_snapshot() {
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("discard");
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "staged\nnot staged\n").unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+        let states = || -> Vec<(String, StageState)> {
+            load_status(&dir).unwrap().into_iter().map(|file| (file.path, file.stage_state)).collect()
+        };
+        let before = states();
+        let snapshot = crate::git::snapshot_changes(&dir).unwrap().unwrap();
+
+        restore_worktree(&dir, None, &["a.txt".into(), "b.txt".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "staged\n");
+        assert!(dir.join("b.txt").exists(), "the deleted file is back");
+        assert_eq!(
+            states(),
+            [("a.txt".to_string(), StageState::Staged), ("n.txt".to_string(), StageState::Untracked)]
+        );
+
+        restore_worktree(&dir, Some(&snapshot), &["a.txt".into(), "b.txt".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "staged\nnot staged\n");
+        assert!(!dir.join("b.txt").exists());
+        assert_eq!(states(), before);
+
+        // A path git does not know: an error, not a silent nothing.
+        assert!(restore_worktree(&dir, None, &["no-such.txt".into()]).is_err());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     /// The staged changes go into the last commit: message and author
     /// stay, the hash is new, nothing else is touched. A hook that

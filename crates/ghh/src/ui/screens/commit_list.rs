@@ -669,6 +669,14 @@ fn working_tree_info_lines(
     let (staged, unstaged, untracked) = working_tree.counts();
     let additions: usize = files.iter().map(|f| f.additions).sum();
     let deletions: usize = files.iter().map(|f| f.deletions).sum();
+    // The lines of the files in a folded folder are not in the patch
+    // (they are not read): said, so the sum is not taken for all of it.
+    let folded: usize = (working_tree.folded.as_ref()).map_or(0, |folded| folded.files_in.values().sum());
+    let not_counted = match folded {
+        0 => String::new(),
+        1 => "   without 1 file in an untracked folder".into(),
+        files => format!("   without {files} files in untracked folders"),
+    };
     vec![
         Line::from(Span::styled(
             "Uncommitted changes (not a commit yet)",
@@ -687,6 +695,7 @@ fn working_tree_info_lines(
             Span::styled(format!("+{additions}"), Style::default().fg(Color::Green)),
             Span::raw(" "),
             Span::styled(format!("-{deletions}"), Style::default().fg(Color::Red)),
+            Span::styled(not_counted, Style::default().fg(crate::ui::helpers::MUTED)),
         ]),
     ]
 }
@@ -1308,6 +1317,22 @@ mod pure_tests {
                 "Changes: +7 -1",
             ]
         );
+
+        // Folded: the files of a folder are not read, so not in the
+        // sum, and the line says so.
+        let mut working_tree = working_tree;
+        for path in ["new/a", "new/b"] {
+            working_tree.files.push(crate::git::FileStatus {
+                path: path.into(),
+                stage_state: crate::git::StageState::Untracked,
+                status_char: '?',
+            });
+        }
+        working_tree.untracked_folders = ["new/".to_string()].into();
+        working_tree.fold(true);
+        let lines = working_tree_info_lines(&working_tree, &[file(3, 1)]);
+        let last: String = lines[2].spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(last, "Changes: +3 -1   without 2 files in untracked folders");
     }
 }
 

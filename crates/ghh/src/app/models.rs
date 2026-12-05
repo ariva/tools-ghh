@@ -468,6 +468,10 @@ pub enum ContextMenuAction {
     ShowAllFiles,
     /// Staging: what `Space` does with the file.
     StageFile,
+    /// Staging, on the row of an untracked folder: what `Enter` does.
+    OpenFolder,
+    /// Staging, inside a folder: what `Esc` does.
+    FolderUp,
     /// Hand the terminal to `$VISUAL` / `$EDITOR` with the file.
     OpenInEditor,
 }
@@ -519,6 +523,8 @@ impl ContextMenuAction {
             | Self::ShowOnlyFile
             | Self::ShowAllFiles
             | Self::StageFile
+            | Self::OpenFolder
+            | Self::FolderUp
             | Self::OpenInEditor => 4,
             _ => 0,
         }
@@ -556,6 +562,8 @@ impl ContextMenuAction {
             Self::ShowOnlyFile => "Show only this file",
             Self::ShowAllFiles => "Show all files",
             Self::StageFile => "Stage / unstage  Space",
+            Self::OpenFolder => "Open folder  Enter",
+            Self::FolderUp => "Up one folder  Esc",
             Self::OpenInEditor => "Open in editor",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",

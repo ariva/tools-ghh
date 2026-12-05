@@ -779,7 +779,7 @@ mod tests {
         std::fs::write(dir.join("words.txt"), "b".repeat(2048)).unwrap();
         run(&dir, &["add", "words.txt"]);
         std::fs::write(dir.join("words.txt"), "b".repeat(100)).unwrap();
-        let patch = crate::git::working_tree_patch(&dir, &crate::git::load_status(&dir).unwrap()).unwrap();
+        let patch = crate::git::working_tree_patch(&dir, &crate::git::load_status(&dir).unwrap(), None).unwrap();
         let text = patch.lines.join("\n");
         assert!(text.contains("\nsize 2.0 KB (same)\n"), "{text}");
         let on_disk = (patch.lines.iter()).find(|line| line.starts_with("size 2.0 KB \u{2192} 100 B (-1.9 KB)")).unwrap();
@@ -791,7 +791,7 @@ mod tests {
         let deleted = crate::git::get_commit_diff(&dir, "HEAD").unwrap();
         assert_eq!(size_of(&deleted, "words.txt").as_deref(), Some("size 2.0 KB (deleted)"), "{deleted}");
         std::fs::remove_file(dir.join("a.txt")).unwrap();
-        let patch = crate::git::working_tree_patch(&dir, &crate::git::load_status(&dir).unwrap()).unwrap();
+        let patch = crate::git::working_tree_patch(&dir, &crate::git::load_status(&dir).unwrap(), None).unwrap();
         let line = patch.lines.iter().find(|line| line.starts_with(SIZE_LINE)).unwrap();
         assert!(line.ends_with("(deleted)") && !line.contains("on disk"), "{line}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -856,7 +856,7 @@ mod tests {
         assert!(!text.contains("  before  "), "{text}");
         run(&dir, &["reset", "-q", "--", "new.bin"]);
         // Row 0 of the commit list shows the three together.
-        let whole = crate::git::working_tree_patch(&dir, &files).unwrap().lines.join("\n");
+        let whole = crate::git::working_tree_patch(&dir, &files, None).unwrap().lines.join("\n");
         assert!(whole.contains("  after   100 B") && whole.contains("  after   7 B") && whole.contains("  after   4.9 KB"), "{whole}");
 
         // Deleted: no version after.

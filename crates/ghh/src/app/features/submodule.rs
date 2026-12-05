@@ -63,7 +63,10 @@ impl App {
         if !(self.staging.as_ref()).is_some_and(|staging| staging.focus == StagingFocus::FileList) {
             return false;
         }
-        let added = git::added_submodules(&self.repo_path);
+        // Inside a folder `A` is for that folder alone.
+        let below = (self.staging.as_ref()).and_then(|staging| staging.folder()).unwrap_or("").to_string();
+        let mut added = git::added_submodules(&self.repo_path);
+        added.retain(|path| path.starts_with(&below));
         if added.is_empty() {
             return false;
         }
@@ -255,13 +258,17 @@ impl App {
         }
         // Only when every submodule is out: a plain unstage would leave
         // one in `.gitmodules` without its gitlink.
+        // `A` inside a folder: only what is staged below it.
+        let below = (self.staging.as_ref()).and_then(|staging| staging.folder()).map(String::from);
         if unstage_all && failed.is_none() {
-            failed = git::unstage_all(&repo).err().map(|e| format!("Error: {e}"));
+            let unstaged = git::IndexJob::unstage_all(&repo, below.as_deref()).wait();
+            failed = unstaged.err().map(|e| format!("Error: {e}"));
         }
         let said = failed.unwrap_or_else(|| {
-            let what = match unstage_all {
-                true => "Unstaged everything. No submodule any more",
-                false => "Taken back, no submodule any more",
+            let what = match (unstage_all, &below) {
+                (true, Some(folder)) => format!("Unstaged all in {folder}. No submodule any more"),
+                (true, None) => "Unstaged everything. No submodule any more".into(),
+                (false, _) => "Taken back, no submodule any more".to_string(),
             };
             format!("{what}: {}. .gitmodules has its section no longer.", taken.join(", "))
         });

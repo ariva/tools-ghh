@@ -127,22 +127,42 @@ impl App {
                 .map(|(hint, _)| hint.to_string())
                 .collect()
             }
-            5 => [
-                "h/?: help",
-                "Space: toggle",
-                "Enter: commit",
-                "m: into the last commit",
-                "c: new commit",
-                "a: stage all",
-                "A: unstage all",
-                "W: stash",
-                "Tab: file list / diff",
-                "-: previous branch",
-                "r: reload",
-                "Esc: back",
-            ]
-            .map(String::from)
-            .to_vec(),
+            5 => {
+                // Enter and Esc are named by what they do where the
+                // cursor is: on the row of a folder, inside a folder.
+                let staging = self.staging.as_ref();
+                let inside = staging.is_some_and(|staging| staging.folder().is_some());
+                let on_folder = staging.and_then(|staging| staging.selected_file()).is_some_and(|file| {
+                    file.stage_state == crate::git::StageState::UntrackedDir
+                });
+                let folds = self.folds_untracked();
+                [
+                    // Inside a folder the way out comes first, as inside
+                    // a merge of the commit list.
+                    ("Esc/Backspace: up one folder", inside),
+                    ("h/?: help", true),
+                    ("Space: toggle", true),
+                    ("Enter: open folder", on_folder),
+                    ("Enter: commit", !on_folder),
+                    ("m: into the last commit", true),
+                    ("c: new commit", true),
+                    ("a: stage all", !inside),
+                    ("A: unstage all", !inside),
+                    ("a: stage all in folder", inside),
+                    ("A: unstage all in folder", inside),
+                    ("W: stash", true),
+                    ("\\: untracked as folders", !folds),
+                    ("\\: untracked as files", folds),
+                    ("Tab: file list / diff", true),
+                    ("-: previous branch", true),
+                    ("r: reload", true),
+                    ("Esc: back", !inside),
+                ]
+                .into_iter()
+                .filter(|(_, shown)| *shown)
+                .map(|(hint, _)| hint.to_string())
+                .collect()
+            }
             8 => [
                 "h/?: help",
                 "Space/Enter: change",

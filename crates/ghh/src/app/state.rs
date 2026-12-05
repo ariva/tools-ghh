@@ -644,6 +644,7 @@ impl App {
         self.undo.set_keep(resolved.undo_keep);
         self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
         self.apply_image_preview();
+        self.apply_untracked_fold();
         // For the next load of the history (`r`, another order).
         git::set_history_reader_libgit2(resolved.history_reader.as_deref() == Some("libgit2"));
         self.load_input_history();

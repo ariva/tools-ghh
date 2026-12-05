@@ -2,6 +2,10 @@
 //! unstaged and untracked right now. Status is read on a background thread
 //! (`repo_watch.rs`);
 //! the patch for the diff pane is built when the row is selected.
+//!
+//! With the setting `staging_untracked: "folders"` (the default) the panes of the row
+//! show a folder git knows no file of as one entry, as the staging view
+//! does; the counts stay counts of files.
 
 use crate::app::App;
 use crate::app::models::{VisibleRow, parse_diff_files};
@@ -21,6 +25,12 @@ pub struct WorkingTreeState {
     /// as the last reading found them. Not in `files`: they are no
     /// changes and make no row. The staging screen lists them.
     pub nested_repos: Vec<git::FileStatus>,
+    /// Folders git knows no file of, as the last reading found them
+    /// (`git::untracked_folders`).
+    pub untracked_folders: std::collections::HashSet<String>,
+    /// `files` with each of those folders as one row, while the setting
+    /// folds them ([`Self::fold`]); `None`: every file is listed.
+    pub folded: Option<git::FoldedStatus>,
     /// Patch line where the unstaged / untracked part starts (set when the
     /// patch is loaded).
     pub unstaged_from: usize,
@@ -40,6 +50,25 @@ impl WorkingTreeState {
             count(StageState::Unstaged),
             count(StageState::Untracked),
         )
+    }
+
+    /// What the Details pane lists: the files, or, folded, the files
+    /// with each untracked folder as one row.
+    pub fn rows(&self) -> &[git::FileStatus] {
+        match &self.folded {
+            Some(folded) => &folded.rows,
+            None => &self.files,
+        }
+    }
+
+    /// Untracked files below the folder row `folder`.
+    pub fn files_in(&self, folder: &str) -> usize {
+        (self.folded.as_ref()).and_then(|folded| folded.files_in.get(folder)).copied().unwrap_or(0)
+    }
+
+    /// Fold the untracked folders, or list every file again.
+    pub(crate) fn fold(&mut self, on: bool) {
+        self.folded = on.then(|| git::fold_untracked(&self.files, &self.untracked_folders, None));
     }
 
     /// "Uncommitted changes: 2 staged, 3 unstaged, 1 untracked"
@@ -78,6 +107,8 @@ impl App {
         let was_selected = self.working_tree_selected();
         let had_row = self.working_tree_row_shown();
         self.working_tree.files = files;
+        let fold = self.folds_untracked();
+        self.working_tree.fold(fold);
         self.working_tree.details_scroll = 0;
         // The cached patch was built from the old file list.
         self.commit_diff_cache.remove(WORKING_TREE_KEY);
@@ -115,7 +146,7 @@ impl App {
     /// last file is on its last line.
     pub(crate) fn scroll_working_tree_details(&mut self, delta: isize) {
         // One summary line, then one line per file; borders take two rows.
-        let lines = self.working_tree.files.len() + 1;
+        let lines = self.working_tree.rows().len() + 1;
         let shown = self
             .commit_details_region()
             .map_or(1, |rect| usize::from(rect.height.saturating_sub(2)).max(1));
@@ -170,6 +201,44 @@ impl App {
         }
     }
 
+    // ── App impl: untracked folders, folded or not ────────────────
+
+    /// The setting `staging_untracked` is "folders": the default, so
+    /// nothing set folds too.
+    pub(crate) fn folds_untracked(&self) -> bool {
+        self.settings.resolved.staging_untracked.as_deref() != Some("files")
+    }
+
+    /// `\` in staging and on the row: untracked folders as one row
+    /// each, or every file. It is the setting, changed as Options does.
+    pub(crate) fn toggle_untracked_folders(&mut self) {
+        if let Some(setting) = crate::settings_list::find("staging_untracked") {
+            let next = if self.folds_untracked() { "files" } else { "folders" };
+            self.set_option(setting, next);
+        }
+    }
+
+    /// The setting changed: the row and the staging view show their
+    /// lists the other way. Nothing is read again but the patch of the
+    /// row, which has other sections now.
+    pub(crate) fn apply_untracked_fold(&mut self) {
+        let fold = self.folds_untracked();
+        if fold != self.working_tree.folded.is_some() {
+            self.working_tree.fold(fold);
+            self.working_tree.details_scroll = 0;
+            self.commit_diff_cache.remove(WORKING_TREE_KEY);
+            self.commit_diff_file_cache.remove(WORKING_TREE_KEY);
+            if self.working_tree_selected() {
+                self.schedule_selected_stats_load();
+            }
+        }
+        let repo_path = self.repo_path.clone();
+        if let Some(staging) = self.staging.as_mut().filter(|staging| staging.fold != fold) {
+            let folders = std::mem::take(&mut staging.untracked_folders);
+            staging.fold_untracked(&repo_path, fold, folders);
+        }
+    }
+
     // ── App impl: the diff of the row ────────────────
 
     /// Build the patch of the uncommitted changes (staged, then unstaged,
@@ -179,7 +248,8 @@ impl App {
         if self.commit_diff_cache.contains_key(WORKING_TREE_KEY) {
             return;
         }
-        let lines = match git::working_tree_patch(&self.repo_path, &self.working_tree.files) {
+        let folders = (self.working_tree.folded.is_some()).then_some(&self.working_tree.untracked_folders);
+        let lines = match git::working_tree_patch(&self.repo_path, &self.working_tree.files, folders) {
             Ok(patch) => {
                 self.working_tree.unstaged_from = patch.unstaged_from;
                 self.working_tree.untracked_from = patch.untracked_from;
@@ -437,6 +507,51 @@ mod tests {
         assert!(shown.iter().any(|line| line == "+staged line"));
         assert!(!shown.iter().any(|line| line == "+unstaged line"));
         assert!(!shown.last().unwrap().starts_with('\u{2500}'));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The row folds the untracked folders in its panes when nothing is
+    /// set: one line in Details, one section of the patch, one row of
+    /// the Files column. The title still counts files. `\` lists every
+    /// file, and folds again.
+    #[test]
+    fn the_row_folds_untracked_folders_until_backslash_lists_every_file() {
+        use crate::git::refs::testing::repo;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = repo("row0-fold");
+        std::fs::create_dir_all(dir.join("new/sub")).unwrap();
+        for file in ["new/a.txt", "new/sub/c.txt", "loose.txt"] {
+            std::fs::write(dir.join(file), format!("{file}\n")).unwrap();
+        }
+        let mut app = crate::app::App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.apply_repo_snapshot(crate::git::repo_snapshot(&dir).unwrap());
+        app.list_state.select(Some(0));
+        assert!(app.working_tree_selected());
+        let rows = |app: &crate::app::App| -> Vec<String> {
+            app.working_tree.rows().iter().map(|file| file.path.clone()).collect()
+        };
+        let sections = |app: &mut crate::app::App| -> Vec<String> {
+            app.load_working_tree_diff();
+            app.commit_diff_file_cache[WORKING_TREE_KEY].iter().map(|file| file.path.clone()).collect()
+        };
+        assert_eq!(rows(&app), ["loose.txt", "new/"], "folded from the start");
+        assert_eq!(sections(&mut app), ["loose.txt", "new/"]);
+
+        app.process_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE));
+        assert_eq!(rows(&app), ["loose.txt", "new/a.txt", "new/sub/c.txt"]);
+        assert_eq!(sections(&mut app), ["loose.txt", "new/a.txt", "new/sub/c.txt"], "the patch is built again");
+
+        app.process_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE));
+        assert_eq!(rows(&app), ["loose.txt", "new/"]);
+        assert_eq!(app.working_tree.files_in("new/"), 2);
+        assert_eq!(app.working_tree.title(), "Uncommitted changes: 3 untracked", "files are counted");
+        assert_eq!(sections(&mut app), ["loose.txt", "new/"], "the patch is built again");
+        let patch = &app.commit_diff_cache[WORKING_TREE_KEY];
+        assert!(patch.iter().any(|line| line == "Untracked folder new/: 2 files"), "{patch:?}");
+        let untracked = patch.iter().position(|line| line == "diff --git a/new/ b/new/").unwrap();
+        assert_eq!(app.working_tree.section_of(untracked), "untracked");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

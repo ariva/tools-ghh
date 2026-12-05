@@ -150,7 +150,8 @@ impl App {
     /// A double click on a row of a list is the key of that list: `Enter`
     /// (open staging or a merge view, switch to a branch, change a
     /// setting), `p` on a stash (pop, which asks) and `Space` on a file in
-    /// staging, where `Enter` would commit. On a plain commit `Enter` does nothing, so there the
+    /// staging, where `Enter` would commit; on the row of a folder there
+    /// `Enter`, which goes into it. On a plain commit `Enter` does nothing, so there the
     /// double click is left to the text selection. `None`: not a double click on the selected row, the
     /// click goes on as a single one.
     ///
@@ -187,7 +188,11 @@ impl App {
                         row.is_some() && row == staging.list_state.selected()
                     },
                 ),
-                KeyCode::Char(' '),
+                // A folder is gone into, as Enter does; a file is staged.
+                match self.staging.as_ref().and_then(|staging| staging.selected_file()) {
+                    Some(file) if file.stage_state == crate::git::StageState::UntrackedDir => KeyCode::Enter,
+                    _ => KeyCode::Char(' '),
+                },
             ),
             Mode::Stash => (
                 self.stash.as_ref().zip(self.stash_regions()).is_some_and(

@@ -656,6 +656,9 @@ impl App {
                 self.mark_perf_action("commit_list.action.open_context_menu");
                 self.open_context_menu_for_active_pane()
             }
+            // The row of the uncommitted changes: its untracked folders
+            // as one entry each, or every file, as in staging.
+            KeyCode::Char('\\') if self.working_tree_selected() => self.toggle_untracked_folders(),
             KeyCode::Char('l') => {
                 self.mark_perf_action("commit_list.action.cycle_commit_list_view");
                 self.cycle_commit_list_view()
@@ -2260,7 +2263,10 @@ mod commit_list_tests {
             app.status_message = None;
             press(&mut app, KeyCode::Char(code));
             assert!(app.working_tree_selected() && app.drill_stack.is_empty());
-            assert_eq!(app.status_message, None, "{code:?}");
+            // `\\` there is the fold of the untracked folders, and says so.
+            if code == 'm' {
+                assert_eq!(app.status_message, None, "{code:?}");
+            }
         }
     }
 

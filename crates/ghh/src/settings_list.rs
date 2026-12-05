@@ -154,6 +154,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "new: Enter opens the message editor and makes a new commit. fixup: Enter puts the staged changes into the last commit instead, which keeps its message and gets a new hash (git commit --amend --no-edit); it asks first, as a DANGER question when that commit is already on the remote. With either, m does the fixup and c the new commit.",
     },
     Setting {
+        key: "staging_untracked",
+        group: "Commit and input",
+        label: "Untracked files in staging",
+        kind: Kind::Choice(&["files", "folders"]),
+        default: "folders",
+        at_once: true,
+        text: "files: every untracked file has its own row. folders: a folder git knows no file of is one row with the number of files in it, as git status prints it; Enter on it in staging goes into the folder, Esc or Backspace come back up, Space stages the whole folder. \\ in staging and on the Uncommitted changes row changes it too. The same for staging and for the Uncommitted changes row of the commit list (its Details, its diff and its Files column); the counts there are always files.",
+    },
+    Setting {
         key: "input_history",
         group: "Commit and input",
         label: "Remember what is typed",

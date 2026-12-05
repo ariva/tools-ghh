@@ -146,6 +146,10 @@ pub enum StageState {
     Unstaged,
     /// A new file git was not told about.
     Untracked,
+    /// A folder git knows no file of: everything below it is untracked.
+    /// One row for all of it where a list folds (`fold_untracked`); the
+    /// status itself names every file. Its path ends in `/`.
+    UntrackedDir,
     /// A folder with a `.git` of its own that is not a submodule: not a
     /// file and not a change. Only the staging screen lists it
     /// (`load_status_with_nested_repos`); it is never staged as a file.
@@ -160,6 +164,7 @@ pub struct FileStatus {
     pub path: String,
     pub stage_state: StageState,
     /// `A` added, `M` modified, `D` deleted, `U` in conflict, `?` untracked,
-    /// `R` a nested repository (its path ends in `/`).
+    /// `R` a nested repository (its path ends in `/`). An untracked folder
+    /// has `?` too.
     pub status_char: char,
 }

@@ -204,6 +204,13 @@ impl App {
                         "           HEAD, an operation in progress, changes already gone.",
                         "           A conflict: resolve, mark in staging (Space), c continues",
                         "           or cancels. U undoes a revert",
+                        "D          delete the selected commit from the branch: the commits",
+                        "           above it are applied again without it (asks first, No",
+                        "           preselected; DANGER when the commit is on the remote).",
+                        "           Only above the newest merge, with no uncommitted changes",
+                        "           of tracked files. A conflict: resolve, stage, E continues",
+                        "           or aborts. U brings the commit back. Setting",
+                        "           delete_commit: no = the key and the menu entry are off",
                         "mouse      a click on ghh in the first line: About (version,",
                         "           build, author); any key closes it",
                         "session    ghh starts where you left: view, selection, merge view,",
@@ -748,7 +755,7 @@ impl App {
                 "PgUp/PgDn  page (also P / p)".into(),
                 "g / G      oldest / latest".into(),
                 "c          clear log".into(),
-                "D, Esc, Backspace  close debugger".into(),
+                "Ctrl+J, Ctrl+Shift+J, Esc, Backspace  close debugger".into(),
                 "h / ?      open help".into(),
                 "q          quit".into(),
             ],
@@ -1093,7 +1100,7 @@ mod content_tests {
         }
     }
 
-    /// The debugger (`D`, FAQ 5.5) is a tool for diagnosing ghh itself and
+    /// The debugger (Ctrl+Shift+J, FAQ 5.5) is a tool for diagnosing ghh itself and
     /// is left out of the help of the list on purpose.
     #[test]
     fn commit_list_help_does_not_name_the_debugger_key() {
@@ -1102,8 +1109,8 @@ mod content_tests {
         assert!(
             !lines
                 .iter()
-                .any(|line| key_of(line).is_some_and(|key| key.split([',', '/', ' ']).any(|k| k == "D"))),
-            "D is listed"
+                .any(|line| line.contains("Ctrl+J") || line.contains("Ctrl+Shift+J") || line.to_lowercase().contains("debugger")),
+            "the debugger is listed"
         );
     }
 
@@ -1164,7 +1171,7 @@ mod content_tests {
             ("PgUp/PgDn", "page (also P / p)"),
             ("g / G", "oldest / latest"),
             ("c", "clear log"),
-            ("D, Esc, Backspace", "close debugger"),
+            ("Ctrl+J, Ctrl+Shift+J, Esc, Backspace", "close debugger"),
             ("h / ?", "open help"),
             ("q", "quit"),
         ] {

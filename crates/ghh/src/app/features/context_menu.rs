@@ -273,6 +273,10 @@ impl App {
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
         actions.push(ContextMenuAction::SquashFromHere);
+        // Not offered when the setting `delete_commit` switches it off.
+        if self.settings.resolved.delete_commit != Some(false) {
+            actions.push(ContextMenuAction::DeleteCommit);
+        }
         actions.push(ContextMenuAction::ResetSoftHere);
         actions
     }
@@ -428,6 +432,7 @@ impl App {
             ContextMenuAction::Pull => self.pull(),
             ContextMenuAction::PickCommit => self.ask_pick(),
             ContextMenuAction::RevertCommit => self.ask_revert(),
+            ContextMenuAction::DeleteCommit => self.ask_delete_commit(),
             ContextMenuAction::PaneCommitFilter => self.open_commit_filter(),
             ContextMenuAction::PaneCommitCopyHash | ContextMenuAction::PaneCommitCopySubject => {
                 self.copy_pane_commit(action == ContextMenuAction::PaneCommitCopyHash)
@@ -822,6 +827,7 @@ mod tests {
             [
                 ContextMenuAction::EditCommit,
                 ContextMenuAction::SquashFromHere,
+                ContextMenuAction::DeleteCommit,
                 ContextMenuAction::ResetSoftHere
             ]
         );

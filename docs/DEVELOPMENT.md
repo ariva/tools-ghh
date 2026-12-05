@@ -102,7 +102,7 @@ RUST_LOG=debug just run ~/some/repo --logs /tmp/ghh.log    # terminal 1
 tail -f /tmp/ghh.log                                       # terminal 2
 ```
 
-Inside the app, `D` opens the same event stream. Never debug with
+Inside the app, `Ctrl+J` (or `Ctrl+Shift+J`) opens the same event stream. Never debug with
 `println!`: it writes over the screen.
 
 ## Pictures, the features document and the demo

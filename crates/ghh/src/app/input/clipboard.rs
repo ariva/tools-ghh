@@ -175,9 +175,9 @@ mod tests {
         press(&mut app, KeyCode::Char('C'));
         assert!(!app.can_paste_here(), "the squash picker");
         press(&mut app, KeyCode::Esc);
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(!app.can_paste_here(), "the debugger");
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
 
         press(&mut app, KeyCode::Char('/'));
         assert!(app.can_paste_here(), "the search popup");

@@ -84,11 +84,11 @@ pub enum Error {
     SquashGap { hash: String, subject: String },
 
     // Moving a commit, stashes.
-    #[error("Only commits above the newest merge on the current branch can be moved")]
+    #[error("Only commits above the newest merge on the current branch can be moved or deleted")]
     NotMovable,
     #[error("A rebase is already in progress")]
     RebaseInProgress,
-    #[error("Working tree has uncommitted changes — commit or stash them before moving commits")]
+    #[error("Working tree has uncommitted changes — commit or stash them before moving or deleting commits")]
     DirtyWorkTree,
     /// `stash@{n}` no longer names the stash that was listed: acting on it
     /// would hit another one.

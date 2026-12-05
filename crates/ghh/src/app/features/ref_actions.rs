@@ -129,6 +129,12 @@ pub enum RefOp {
         branch: String,
         upstream: String,
     },
+    /// Delete the commit `hash` from the current branch: a rebase from it
+    /// that picks `todo` (the commits above it, oldest first).
+    DeleteCommit {
+        hash: String,
+        todo: Vec<String>,
+    },
     /// Cherry-pick the commit `hash` into `branch`, the checked-out one
     /// when the question was asked — or revert it there.
     Pick {
@@ -980,6 +986,7 @@ impl App {
             RefOp::Fixup { expect } => self.execute_fixup(expect),
             RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
             RefOp::Pick { operation, branch, hash } => self.execute_pick(operation, branch, hash),
+            RefOp::DeleteCommit { hash, todo } => self.execute_delete_commit(hash, todo),
             RefOp::SubmoduleAdd { path, url } => self.execute_submodule_add(path, url),
             RefOp::SubmoduleTakeBack { paths, unstage_all } => {
                 self.execute_submodule_take_back(paths, unstage_all)

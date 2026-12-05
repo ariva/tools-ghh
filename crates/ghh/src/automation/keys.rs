@@ -17,7 +17,7 @@ use std::str::FromStr;
 /// Letters    : UPPER_A … UPPER_Z   (Shift + letter)
 ///              LOWER_A … LOWER_Z   (plain letter)
 /// Digits     : DIGIT_0 … DIGIT_9
-/// Ctrl combos: CTRL_C  CTRL_D  CTRL_Q  CTRL_S  CTRL_Z
+/// Ctrl combos: CTRL_C  CTRL_D  CTRL_J  CTRL_Q  CTRL_S  CTRL_Z
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     // ── navigation ─────────────────────────────────────────────────────────
@@ -51,6 +51,8 @@ pub enum Key {
     // ── ctrl combos ────────────────────────────────────────────────────────
     CtrlC,
     CtrlD,
+    /// The debugger key (Ctrl+Shift+J as most terminals send it).
+    CtrlJ,
     CtrlQ,
     CtrlS,
     CtrlZ,
@@ -89,6 +91,7 @@ impl Key {
             Key::Digit(c) => KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
             Key::CtrlC => KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
             Key::CtrlD => KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            Key::CtrlJ => KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
             Key::CtrlQ => KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL),
             Key::CtrlS => KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
             Key::CtrlZ => KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
@@ -139,6 +142,7 @@ impl FromStr for Key {
             "F12" => return Ok(Key::F(12)),
             "CTRL_C" => return Ok(Key::CtrlC),
             "CTRL_D" => return Ok(Key::CtrlD),
+            "CTRL_J" => return Ok(Key::CtrlJ),
             "CTRL_Q" => return Ok(Key::CtrlQ),
             "CTRL_S" => return Ok(Key::CtrlS),
             "CTRL_Z" => return Ok(Key::CtrlZ),

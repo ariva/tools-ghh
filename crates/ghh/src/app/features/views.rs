@@ -74,6 +74,7 @@ impl App {
             "F: pull".into(),
             "w: push up to here".into(),
             "R: revert".into(),
+            "D: delete commit".into(),
             "b: new branch".into(),
             "t: new tag".into(),
             "-: previous branch".into(),

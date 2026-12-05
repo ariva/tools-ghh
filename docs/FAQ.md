@@ -79,6 +79,7 @@ file, and `just check` fails on a number out of order.
 | 1.60 | I pushed a new branch or a tag that should not be on the remote yet. | `U`, when that push created it there (the status line ended with `U: undo`): it is deleted on the remote again, after a DANGER question, and only while the remote still holds what you pushed. A push to a branch the remote already had cannot be undone from ghh | [undo](BRANCHES-AND-TAGS.md#undo) |
 | 1.61 | What can not be undone? | a push to a branch the remote already has, a fetch with prune, an undo itself (no redo), a forgotten undo entry. Staging and unstaging, a submodule added with `Space`, and settings are taken back with their own keys. The table with the reasons is in the docs | [what cannot be undone](BRANCHES-AND-TAGS.md#what-cannot-be-undone) |
 | 1.62 | How do I take the changes of one commit back without rewriting history? | revert it: in the commit list the cursor on the commit, `R` — or `.` / a right click, Revert commit. ghh asks, then makes a new commit on the branch you are on that undoes that commit; uncommitted changes are stashed and put back. A merge commit is not reverted (the status line says why). A conflict is handled as a cherry-pick's (1.56): `c`, Continue or Cancel the revert. `U` undoes it | [README](../README.md) |
+| 1.63 | How do I delete a commit? | in the commit list the cursor on the commit, `D` — or `.` / a right click, Delete commit. ghh asks (No preselected; DANGER when the remote branch already has the commit, the next push must then be forced), drops the commit and applies the commits above it again. Only commits above the newest merge of the current branch, with no uncommitted changes of tracked files. A conflict stops the rebase: a popup continues or aborts it (`E` reopens it). `U` brings the commit back. `delete_commit: false` in the settings switches it off; to take a commit's changes back without rewriting history, revert it (1.62) | [README](../README.md#delete-a-commit-d) |
 
 ## 2. Finding commits
 
@@ -158,7 +159,7 @@ force-push afterwards. Each asks before doing anything.
 | 5.2 | How do I keep settings for one repository only? | start once with `--save-local-settings`; the file then keeps updating by itself | [settings](SETTINGS.md) |
 | 5.3 | Where is the log? | `/tmp/ghh/logs.txt` unless `--logs <file>` or the `logs` setting says otherwise; `off` disables it | [README](../README.md#logging---logs) |
 | 5.4 | How do I get more detail in the log? | `RUST_LOG=debug ghh` | [README](../README.md#logging---logs) |
-| 5.5 | How do I see what the app is doing right now? | `D` opens the event log; `D` or `Esc` closes it | |
+| 5.5 | How do I see what the app is doing right now? | `Ctrl+J` or `Ctrl+Shift+J` (the same) opens the event log; the same key or `Esc` closes it | |
 | 5.6 | How slow was that? | `ghh --stats` prints timings on exit | [README](../README.md#statistics---stats) |
 | 5.7 | How do I replay keys for a demo or a test? | `ghh --auto "ARROW_DOWN,ENTER"` or `--auto keys.txt`, with `--auto-delay <ms>` | [README](../README.md#automation) |
 | 5.8 | Which version is this? | `ghh --version` | |

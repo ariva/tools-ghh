@@ -1,4 +1,4 @@
-//! Debugger screen (`D`): the log of the event bus — key presses, screen
+//! Debugger screen (Ctrl+J or Ctrl+Shift+J): the log of the event bus — key presses, screen
 //! changes, actions and traces — newest last, filtered by the `debug`
 //! settings.
 
@@ -37,7 +37,7 @@ pub fn render_debugger(frame: &mut Frame, app: &mut App) {
 
     // ── Title ────────────────────────────────────────────────────────────────
     let title = Paragraph::new(
-        "DEBUGGER  \u{2502}  j/k \u{2191}\u{2193}: scroll  \u{2502}  PgUp/PgDn p/P: page  \u{2502}  g/G: top/bottom  \u{2502}  c: clear  \u{2502}  Esc/Backspace/D: close",
+        "DEBUGGER  \u{2502}  j/k \u{2191}\u{2193}: scroll  \u{2502}  PgUp/PgDn p/P: page  \u{2502}  g/G: top/bottom  \u{2502}  c: clear  \u{2502}  Esc/Backspace/Ctrl+J: close",
     )
     .style(Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD))
     .alignment(ratatui::layout::Alignment::Center);
@@ -238,7 +238,7 @@ mod drawing_tests {
             "PgUp/PgDn p/P: page",
             "g/G: top/bottom",
             "c: clear",
-            "Esc/Backspace/D: close",
+            "Esc/Backspace/Ctrl+J: close",
         ] {
             assert!(rows[0].contains(hint), "{hint:?} not in {:?}", rows[0]);
         }

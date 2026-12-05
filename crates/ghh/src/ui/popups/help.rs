@@ -356,7 +356,7 @@ mod screen_tests {
     #[test]
     fn help_of_the_debugger_is_drawn() {
         let mut app = app_with(linear(3), "help-draw-debugger");
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         press(&mut app, KeyCode::Char('h'));
         assert!(app.show_help, "h opens the help in the debugger");
         let text = screen(&mut app, 120, 30).join("\n");

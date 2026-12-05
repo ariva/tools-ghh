@@ -349,6 +349,10 @@ pub struct RepoSettings {
     /// only `r` in the Tags list asks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags_remote_check: Option<bool>,
+    /// `D` in the commit list deletes the selected commit (asks first).
+    /// Default true; false: the key and the menu entry are off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_commit: Option<bool>,
     /// Ask before quitting. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_quit: Option<bool>,
@@ -441,6 +445,7 @@ impl RepoSettings {
         take!(restore_session);
         take!(restore_search);
         take!(tags_remote_check);
+        take!(delete_commit);
         take!(confirm_quit);
         take!(session_conflict);
         take!(undo_keep);
@@ -751,6 +756,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.tags_remote_check, &defaults.tags_remote_check, true) {
         entry.tags_remote_check = None;
+    }
+    if same(&entry.delete_commit, &defaults.delete_commit, true) {
+        entry.delete_commit = None;
     }
     if same(&entry.confirm_quit, &defaults.confirm_quit, false) {
         entry.confirm_quit = None;
@@ -1227,6 +1235,11 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // network, or an ssh key that wants a touch for every
       // connection. true | false. Default: true.
       tags_remote_check: true,
+
+      // Commit list: D (and "Delete commit" in the menu) deletes the
+      // selected commit from the branch, after a question. false: the
+      // key and the menu entry are off. true | false. Default: true.
+      delete_commit: true,
 
       // Ask "Quit ghh?" before quitting with q. true | false.
       // Default: false. Ctrl+C always quits at once.

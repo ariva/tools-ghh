@@ -351,7 +351,7 @@ never block start or exit.
 
 Every key press, screen change and action is an `AppEvent` sent through
 the `EventBus` (`events/`). The bus keeps the last 500 in memory for
-the in-app debugger (`D`) and writes each one through `tracing`.
+the in-app debugger (`Ctrl+J` or `Ctrl+Shift+J`) and writes each one through `tracing`.
 `tracer.rs` sets up the log file and a layer that forwards ordinary
 `tracing::info!` calls back into the bus, so the debugger and the file
 show the same stream. The bus's own log target is filtered out of that

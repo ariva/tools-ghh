@@ -145,6 +145,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "no: a tag that is on the remote at another commit is never force-pushed from ghh; the error says so. yes: asked, showing the commit the tag is at there and the one it would move to.",
     },
     Setting {
+        key: "delete_commit",
+        group: "Commit and input",
+        label: "D deletes a commit",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "Commit list: D, and 'Delete commit' in the menu, deletes the selected commit from the branch: the commits above it are applied again without it. It asks first, as a DANGER question when the commit is already on the remote; U brings the commit back. no: the key and the menu entry are off.",
+    },
+    Setting {
         key: "commit_mode",
         group: "Commit and input",
         label: "Enter in staging",

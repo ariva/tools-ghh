@@ -149,7 +149,7 @@ impl ConfirmAction {
                 ),
                 "Fix the conflict and stage the files (git add).".into(),
                 "Yes: continue    No: abort, restore old history".into(),
-                "Esc: decide later (m reopens this)".into(),
+                "Esc: decide later (E reopens this)".into(),
             ],
             ConfirmAction::StashPop { entry } => vec![
                 format!("Pop {}?", entry.name),
@@ -429,6 +429,8 @@ pub enum ContextMenuAction {
     RevertCommit,
     EditCommit,
     SquashFromHere,
+    /// Delete this commit from the current branch (`D`); asks first.
+    DeleteCommit,
     /// Soft reset of the current branch to this commit.
     ResetSoftHere,
     /// Open the find bar of the diff pane (`/` there, `Ctrl+F`).
@@ -506,7 +508,7 @@ impl ContextMenuAction {
     pub fn is_destructive(self) -> bool {
         matches!(
             self,
-            Self::EditCommit | Self::SquashFromHere | Self::ResetSoftHere
+            Self::EditCommit | Self::SquashFromHere | Self::DeleteCommit | Self::ResetSoftHere
         )
     }
 
@@ -529,7 +531,10 @@ impl ContextMenuAction {
             Self::NewBranchHere | Self::NewTagHere => "create",
             Self::PushUpToHere | Self::Pull => "remote",
             // The fence between "look" and "touch".
-            Self::EditCommit | Self::SquashFromHere | Self::ResetSoftHere => "rewrites history",
+            Self::EditCommit
+            | Self::SquashFromHere
+            | Self::DeleteCommit
+            | Self::ResetSoftHere => "rewrites history",
             Self::FindInDiff
             | Self::GoToLine
             | Self::DiffFindNext
@@ -628,6 +633,7 @@ impl ContextMenuAction {
             Self::SquashFromHere => "Squash from here\u{2026}",
             Self::Pull => "Pull into the current branch  F",
             Self::RevertCommit => "Revert commit\u{2026}  R",
+            Self::DeleteCommit => "Delete commit\u{2026}  D",
             Self::ResetSoftHere => "Reset branch to here, keep changes staged\u{2026} (soft)",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",
             Self::PasteClipboard => "No clipboard",
@@ -1047,6 +1053,7 @@ mod menu_and_view_tests {
             RevertCommit,
             EditCommit,
             SquashFromHere,
+            DeleteCommit,
             ResetSoftHere,
             PickCommit,
             PaneCommitCopyHash,

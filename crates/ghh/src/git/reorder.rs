@@ -59,7 +59,8 @@ pub fn movable_chain(repo_path: &Path, hash: &str) -> Result<Vec<String>> {
 }
 
 /// Rebase everything from `lowest_hash` (the oldest affected commit, in the
-/// ORIGINAL order) up to HEAD, picking `todo` (oldest first) instead.
+/// ORIGINAL order) up to HEAD, picking `todo` (oldest first) instead. A
+/// commit of that run that `todo` leaves out is deleted.
 /// Refused, with nothing changed, while a rebase is in progress or a
 /// tracked file has uncommitted changes. A conflict is not an error: it
 /// comes back as `RebaseOutcome::Conflict` with the rebase left open.
@@ -86,7 +87,12 @@ pub fn move_commit(repo_path: &Path, lowest_hash: &str, todo: &[String]) -> Resu
     // The todo goes into a file inside `.git`, removed again whatever
     // the rebase does.
     let todo_path = repo.path().join("ghh-move-todo");
-    let todo_text: String = todo.iter().map(|h| format!("pick {h}\n")).collect();
+    let mut todo_text: String = todo.iter().map(|h| format!("pick {h}\n")).collect();
+    // Nothing to pick (the newest commit is deleted): git refuses an
+    // empty todo, `noop` makes the rebase end on its base.
+    if todo_text.is_empty() {
+        todo_text.push_str("noop\n");
+    }
     std::fs::write(&todo_path, todo_text)?;
 
     // git runs `sh -c '<editor> "$@"' <editor> <todo file>`: cp our todo over git's.
@@ -255,6 +261,22 @@ mod tests {
             .target()
             .unwrap();
         assert_eq!(head.to_string(), h[2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A todo without a commit deletes it: one from the middle, then the
+    /// newest, which leaves nothing to pick.
+    #[test]
+    fn todo_without_a_commit_deletes_it() {
+        let (dir, h) = repo_with("drop", &[("a", "1"), ("b", "1"), ("c", "1"), ("d", "1")]);
+        let todo = vec![h[2].clone(), h[3].clone()];
+        assert_eq!(move_commit(&dir, &h[1], &todo).unwrap(), RebaseOutcome::Done);
+        assert_eq!(subjects(&dir), "c3 c2 c0");
+        assert!(!dir.join("b").exists());
+        let head = git(&dir, &["rev-parse", "HEAD"]).output().unwrap();
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        assert_eq!(move_commit(&dir, &head, &[]).unwrap(), RebaseOutcome::Done);
+        assert_eq!(subjects(&dir), "c2 c0");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

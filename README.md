@@ -238,6 +238,28 @@ if already pushed).
 - Limits: only commits above the newest merge on the current branch; clean working
   tree required; not inside a drill view or search filter.
 
+## Delete a commit (`D`)
+
+Press `D` (Shift+d) on a commit in the commit list — or `.` / a right click, "Delete
+commit…". ghh asks, naming the commit and the branch, with No preselected;
+Yes drops the commit from the branch: its changes are gone and every commit
+above it is applied again and gets a new hash.
+
+- The question is a plain one while the commit is only local. When the branch
+  on the remote already has it (`origin/main`), it is a **DANGER** question and
+  says that the next push must be forced.
+- `U` brings the commit back (one undo entry, `Deleted <commit>`).
+- The same rebase as a move, with the commit left out of the todo. **Conflict**
+  (a later commit builds on the deleted change): the popup of a move —
+  *Yes: continue* / *No: abort (original history restored)* / *Esc: decide
+  later*, `E` reopens it.
+- When it cannot, the status line says why: a merge commit or a commit at or
+  below the newest merge, a commit of another branch, the only commit, an
+  operation in progress (pull, cherry-pick, revert, merge), uncommitted changes
+  of tracked files. Works inside a merge view and a filtered list.
+- The setting `delete_commit: false` ("D deletes a commit" in the Options
+  view) switches the key and the menu entry off.
+
 Related keys: `v` hides / shows the diff pane (shown at first; setting `show_details`), `l` / `L` cycle the list view forward / back.
 
 ## Changed files beside the diff
@@ -1347,7 +1369,7 @@ Script syntax:
 | Function | `F1` … `F12` |
 | Letters | `UPPER_A` … `UPPER_Z` &nbsp; `LOWER_A` … `LOWER_Z` |
 | Digits | `DIGIT_0` … `DIGIT_9` |
-| Ctrl combos | `CTRL_C` `CTRL_D` `CTRL_Q` `CTRL_S` `CTRL_Z` |
+| Ctrl combos | `CTRL_C` `CTRL_D` `CTRL_J` `CTRL_Q` `CTRL_S` `CTRL_Z` |
 
 After all demo commands are replayed the app continues in normal interactive mode.
 

@@ -8,6 +8,16 @@ use crate::app::models::{CommitListFocus, ConfirmAction, Mode};
 use crate::events::{AppEvent, EventTime, format_key_event};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+/// The debugger key for the tests, as Ctrl+J.
+#[cfg(test)]
+pub(crate) const DEBUGGER_KEY: KeyEvent = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+
+/// The debugger key: Ctrl+J or Ctrl+Shift+J, both the same. A terminal
+/// without the kitty keyboard protocol cannot tell them apart anyway.
+fn is_debugger_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('j' | 'J')) && key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
 impl App {
     /// Enhanced key handler: emits KeyPress + ScreenChange events around the dispatch.
     /// Call this from the event loop instead of `handle_key` directly.
@@ -149,7 +159,7 @@ impl App {
 
     /// Routes one key: first the overlays (context menu, About, help), then
     /// the keys that work everywhere (help, Esc on a text selection, Ctrl+L,
-    /// Ctrl+V, Ctrl+C on a selection, `D`), then the handler of the current
+    /// Ctrl+V, Ctrl+C on a selection, Ctrl+Shift+J), then the handler of the current
     /// mode. The order matters: an open overlay swallows every key.
     ///
     /// Returns `true` if the app should quit.
@@ -305,7 +315,7 @@ impl App {
             self.copy_selected_text();
             return false;
         }
-        // Shift+D (uppercase D) toggles the debugger overlay, except while a
+        // Ctrl+J / Ctrl+Shift+J toggles the debugger overlay, except while a
         // text field is being typed into (e.g. "README.md" in search).
         let typing = matches!(
             self.mode(),
@@ -317,7 +327,7 @@ impl App {
                 | Mode::RefChoice
         ) || self.refs_filter_input()
             || self.options_typing();
-        if key.code == KeyCode::Char('D') && !typing {
+        if is_debugger_key(key) && !typing {
             self.toggle_debugger();
             return false;
         }
@@ -720,6 +730,10 @@ impl App {
             KeyCode::Char('w') => self.ask_push_up_to_selected(),
             // R reverts the selected commit: a new commit on top, asked first.
             KeyCode::Char('R') => self.ask_revert(),
+            // D deletes the selected commit from the branch, asked first.
+            KeyCode::Char('D') if self.commit_list_focus == CommitListFocus::List => {
+                self.ask_delete_commit()
+            }
             // z "zooms" the list to the search matches, Z drops the search.
             KeyCode::Char('z') => self.toggle_search_filter(),
             KeyCode::Char('Z') => self.clear_search_results(),
@@ -764,7 +778,7 @@ impl App {
         }
 
         // Conflict popup: Esc must not abort the rebase — it only hides the
-        // popup so the user can go fix things (m reopens it).
+        // popup so the user can go fix things (E reopens it).
         if key.code == KeyCode::Esc
             && matches!(
                 self.mode(),
@@ -848,12 +862,13 @@ impl App {
     }
 
     /// Keys of the debugger overlay: scroll the event log, `c` clears it,
-    /// Esc / Backspace / `D` close it. Returns `true` to quit.
+    /// Esc / Backspace close it (and the key that opened it, taken in
+    /// `handle_key`). Returns `true` to quit.
     pub(crate) fn handle_debugger(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('q') => return true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
-            KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('D') => self.toggle_debugger(),
+            KeyCode::Esc | KeyCode::Backspace => self.toggle_debugger(),
             KeyCode::Down | KeyCode::Char('j') => self.event_bus.scroll_down(),
             KeyCode::Up | KeyCode::Char('k') => self.event_bus.scroll_up(),
             // A page is the rows the list shows (title, hint, two borders
@@ -890,23 +905,33 @@ mod debugger_tests {
         matches!(app.mode(), Mode::Debugger)
     }
 
-    /// `D` opens the debugger over the commit list and closes it again.
+    /// Ctrl+Shift+J (Ctrl+J where the terminal drops the Shift) opens the
+    /// debugger over the commit list and closes it again; `D` does not.
     #[test]
-    fn shift_d_opens_and_closes_the_debugger() {
+    fn ctrl_shift_j_opens_and_closes_the_debugger() {
         let mut app = app_with(linear(3), "dbg-toggle");
-        assert!(!press(&mut app, KeyCode::Char('D')));
+        assert!(!app.process_key(crate::app::input::dispatch::DEBUGGER_KEY));
         assert!(debugger_open(&app));
         assert_eq!(app.current_screen(), ScreenId::Debugger);
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(matches!(app.mode(), Mode::Normal));
     }
 
-    /// Lower-case `d` is not the key.
+    /// A terminal with the kitty protocol sends the Shift too; plain
+    /// `j`, `d` and `D` (the old key) are not the key.
     #[test]
-    fn lower_case_d_does_not_open_the_debugger() {
+    fn only_ctrl_j_with_or_without_shift_opens_the_debugger() {
         let mut app = app_with(linear(3), "dbg-lower");
-        press(&mut app, KeyCode::Char('d'));
-        assert!(matches!(app.mode(), Mode::Normal));
+        for code in ['j', 'd', 'D'] {
+            press(&mut app, KeyCode::Char(code));
+            press(&mut app, KeyCode::Esc);
+            assert!(matches!(app.mode(), Mode::Normal), "{code}");
+        }
+        app.process_key(KeyEvent::new(
+            KeyCode::Char('J'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ));
+        assert!(debugger_open(&app));
     }
 
     /// Esc and Backspace close the debugger and do not quit.
@@ -914,7 +939,7 @@ mod debugger_tests {
     fn esc_and_backspace_close_the_debugger() {
         for close in [KeyCode::Esc, KeyCode::Backspace] {
             let mut app = app_with(linear(3), "dbg-close");
-            press(&mut app, KeyCode::Char('D'));
+            app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
             assert!(!press(&mut app, close), "{close:?} does not quit");
             assert!(matches!(app.mode(), Mode::Normal), "{close:?}");
         }
@@ -931,9 +956,9 @@ mod debugger_tests {
             &[KeyCode::Char('C'), KeyCode::Down, KeyCode::Char(' ')],
         );
         assert!(matches!(app.mode(), Mode::Squash));
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(debugger_open(&app));
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(matches!(app.mode(), Mode::Squash));
         assert!(app.squash.as_ref().unwrap().squash_set.contains(&1));
 
@@ -944,7 +969,7 @@ mod debugger_tests {
             pos: 1,
         });
         app.nav.push(Mode::Move);
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(debugger_open(&app));
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode(), Mode::Move));
@@ -958,9 +983,9 @@ mod debugger_tests {
         use crate::app::models::ConfirmAction;
         let mut app = app_with(linear(3), "dbg-over-confirm");
         app.nav.push(Mode::Confirm(ConfirmAction::Quit, false));
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(debugger_open(&app));
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(matches!(
             app.mode(),
             Mode::Confirm(ConfirmAction::Quit, false)
@@ -977,6 +1002,9 @@ mod debugger_tests {
         press(&mut app, KeyCode::Char('D'));
         assert!(matches!(app.mode(), Mode::Search));
         assert_eq!(app.search.value(app.search.field), "D");
+        // The debugger key opens nothing while text is typed.
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
+        assert!(matches!(app.mode(), Mode::Search));
 
         // The commit edit form, on a field that takes text.
         let mut app = app_with(linear(3), "dbg-typing-edit");
@@ -1042,12 +1070,11 @@ mod debugger_tests {
     #[test]
     fn opening_jumps_to_the_newest_event() {
         let mut app = app_with(linear(3), "dbg-open-newest");
-        press_all(
-            &mut app,
-            &[KeyCode::Char('D'), KeyCode::Char('k'), KeyCode::Char('k')],
-        );
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
+        press_all(&mut app, &[KeyCode::Char('k'), KeyCode::Char('k')]);
         assert_eq!(app.event_bus.scroll, 2);
-        press_all(&mut app, &[KeyCode::Char('D'), KeyCode::Char('D')]);
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert_eq!(app.event_bus.scroll, 0);
     }
 
@@ -1056,7 +1083,7 @@ mod debugger_tests {
     #[test]
     fn line_keys_scroll_the_log_one_row() {
         let mut app = app_with(linear(3), "dbg-lines");
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         press(&mut app, KeyCode::Char('k'));
         press(&mut app, KeyCode::Up);
         assert_eq!(app.event_bus.scroll, 2, "k and Up: towards older");
@@ -1074,7 +1101,7 @@ mod debugger_tests {
     fn page_keys_scroll_by_the_rows_of_the_log() {
         let mut app = app_with(linear(3), "dbg-pages");
         set_screen(100, 25);
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         press(&mut app, KeyCode::PageUp);
         assert_eq!(app.event_bus.scroll, 20);
         press(&mut app, KeyCode::Char('P'));
@@ -1101,7 +1128,7 @@ mod debugger_tests {
             (KeyCode::Home, KeyCode::End),
         ] {
             let mut app = app_with(linear(3), "dbg-ends");
-            press(&mut app, KeyCode::Char('D'));
+            app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
             press(&mut app, oldest);
             assert!(
                 app.event_bus.scroll >= app.event_bus.events().len(),
@@ -1117,7 +1144,8 @@ mod debugger_tests {
     fn c_clears_the_log() {
         let mut app = app_with(linear(3), "dbg-clear");
         app.event_bus.trace_level(TraceLevel::Error, "kept until c");
-        press_all(&mut app, &[KeyCode::Char('D'), KeyCode::Char('k')]);
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
+        press(&mut app, KeyCode::Char('k'));
         assert!(!app.event_bus.events().is_empty());
         press(&mut app, KeyCode::Char('c'));
         assert!(app.event_bus.events().is_empty());
@@ -1129,10 +1157,10 @@ mod debugger_tests {
     #[test]
     fn q_and_ctrl_c_quit_from_the_debugger() {
         let mut app = app_with(linear(3), "dbg-quit");
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(press(&mut app, KeyCode::Char('q')));
         let mut app = app_with(linear(3), "dbg-quit-ctrl-c");
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(app.process_key(KeyEvent::new(
             KeyCode::Char('c'),
             KeyModifiers::CONTROL
@@ -1148,7 +1176,7 @@ mod debugger_tests {
     fn keys_of_the_commit_list_do_not_reach_it() {
         let mut app = app_with(linear(5), "dbg-swallow");
         app.list_state.select(Some(2));
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         for code in [
             KeyCode::Char('v'),
             KeyCode::Char('e'),
@@ -1174,7 +1202,7 @@ mod debugger_tests {
         app.event_bus.clear();
         press(&mut app, KeyCode::Char('j'));
         app.process_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         let described: Vec<String> = app
             .event_bus
             .events()
@@ -1186,7 +1214,7 @@ mod debugger_tests {
             vec![
                 format!("KEY |{:<22} j", "commit-list"),
                 format!("KEY |{:<22} Ctrl+x", "commit-list"),
-                format!("KEY |{:<22} D", "commit-list"),
+                format!("KEY |{:<22} Ctrl+j", "commit-list"),
                 "SCRN|commit-list → debugger".to_string(),
             ]
         );
@@ -1197,7 +1225,7 @@ mod debugger_tests {
             &[KeyCode::Char('k'), KeyCode::Char('j'), KeyCode::PageUp],
         );
         assert_eq!(app.event_bus.events().len(), logged, "no key logged");
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         let last = app.event_bus.events().back().unwrap();
         assert!(matches!(last, AppEvent::ScreenChange { .. }));
         assert_eq!(last.description(), "debugger → commit-list");
@@ -1210,7 +1238,7 @@ mod debugger_tests {
         use crossterm::event::{MouseEvent, MouseEventKind};
         let mut app = app_with(linear(3), "dbg-wheel");
         set_screen(100, 25);
-        press(&mut app, KeyCode::Char('D'));
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         let wheel = |kind| MouseEvent {
             kind,
             column: 10,
@@ -1409,7 +1437,8 @@ mod help_tests {
     fn short_help_does_not_scroll() {
         let mut app = app_with(linear(3), "help-short");
         set_screen(80, 24);
-        press_all(&mut app, &[KeyCode::Char('D'), KeyCode::Char('h')]);
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
+        press(&mut app, KeyCode::Char('h'));
         assert!(app.show_help);
         assert_eq!(app.help_title(), "Debugger Help");
         press_all(
@@ -2730,6 +2759,7 @@ mod commit_list_tests {
                 GoTo,
                 EditCommit,
                 SquashFromHere,
+                DeleteCommit,
                 ResetSoftHere,
             ]
         );
@@ -2814,18 +2844,18 @@ mod commit_list_tests {
     fn menu_page_and_end_keys_stop_at_the_ends() {
         let mut app = menu(3, "keys-menu-pages");
         let last = app.context_menu.as_ref().unwrap().actions.len() - 1;
-        assert_eq!(last, 19);
+        assert_eq!(last, 20);
         press(&mut app, KeyCode::PageDown);
         assert_eq!(menu_selected(&app), 5);
         press(&mut app, KeyCode::Char('p'));
         assert_eq!(menu_selected(&app), 10);
-        press_all(&mut app, &[KeyCode::PageDown, KeyCode::PageDown]);
+        press_all(&mut app, &[KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageDown]);
         assert_eq!(menu_selected(&app), last, "stops at the last item");
         press(&mut app, KeyCode::PageUp);
-        assert_eq!(menu_selected(&app), 14);
+        assert_eq!(menu_selected(&app), 15);
         press(&mut app, KeyCode::Char('P'));
-        assert_eq!(menu_selected(&app), 9);
-        press_all(&mut app, &[KeyCode::PageUp, KeyCode::PageUp]);
+        assert_eq!(menu_selected(&app), 10);
+        press_all(&mut app, &[KeyCode::PageUp, KeyCode::PageUp, KeyCode::PageUp]);
         assert_eq!(menu_selected(&app), 0, "stops at the first item");
         for (end, home) in [
             (KeyCode::End, KeyCode::Home),

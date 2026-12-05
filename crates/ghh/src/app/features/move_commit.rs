@@ -1,8 +1,10 @@
 //! Move mode (`Mode::Move`): pick a commit with `E`, slide it with ↑/↓ as a
 //! live preview, Enter confirms and reorders history via `git rebase -i`.
 //! A conflict leaves the rebase in progress; a popup offers continue/abort.
+//! Deleting a commit (`D`) is the same rebase with the commit left out.
 
 use crate::app::App;
+use crate::app::features::ref_actions::RefOp;
 use crate::app::models::{ConfirmAction, Mode, MoveState, VisibleRow};
 use crate::git::{self, RebaseOutcome};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -169,7 +171,113 @@ impl App {
         self.move_state = None;
         self.nav.reset(Mode::Normal);
         let result = git::move_commit(&self.repo_path, &lowest_hash, &todo);
-        self.after_rebase_step(result, "Commit moved.");
+        self.after_rebase_step(result, "Commit moved.", "Move");
+        if row.is_some() && !self.visible.is_empty() {
+            self.list_state
+                .select(row.map(|r| r.min(self.visible.len() - 1)));
+        }
+    }
+
+    // ── App impl: delete a commit ────────────────────────────────────────
+
+    /// `D` in the commit list, and "Delete commit" of the commit's menu:
+    /// ask whether to drop the commit under the cursor from the current
+    /// branch. Says why when it cannot. A DANGER question when the commit
+    /// is already on the remote; No is preselected either way.
+    pub(crate) fn ask_delete_commit(&mut self) {
+        if self.settings.resolved.delete_commit == Some(false) {
+            self.status_message =
+                Some("Deleting commits is switched off (setting delete_commit, Options: O).".into());
+            return;
+        }
+        let repo = self.repo_path.clone();
+        // A rebase of ours stopped on a conflict: that question first, as `E`.
+        if git::rebase_in_progress(&repo) {
+            self.open_move_conflict("an earlier conflict".into());
+            return;
+        }
+        // The row of the uncommitted changes and a "… hidden" row are no commit.
+        let Some(hash) = self.selected_commit().map(|commit| commit.hash.clone()) else {
+            self.status_message = Some("No commit selected.".into());
+            return;
+        };
+        if self.pull_state.is_some() {
+            self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
+            return;
+        }
+        if let Some(operation) = git::operation_in_progress(&repo) {
+            self.status_message = Some(format!(
+                "Cannot delete: a {operation} is in progress. {}",
+                self.how_to_end_operation()
+            ));
+            return;
+        }
+        // Read from the repository, not from the list: the list may be older.
+        let chain = match git::movable_chain(&repo, &hash) {
+            Ok(chain) => chain,
+            Err(e) => {
+                self.status_message = Some(format!("Cannot delete: {e}"));
+                return;
+            }
+        };
+        let above = chain.iter().position(|h| *h == hash).unwrap_or(0);
+        // The first commit of the history with nothing above it: a branch
+        // cannot be left without a commit.
+        if above == 0 && git::commit_summary(&repo, &format!("{hash}^")).is_none() {
+            self.status_message = Some("Cannot delete: it is the only commit.".into());
+            return;
+        }
+        let at = &hash[..hash.len().min(7)];
+        let branch = git::current_branch(&repo);
+        // As the fixup does: on the remote when the branch it tracks has it.
+        let pushed_to = branch
+            .as_ref()
+            .and_then(|branch| git::upstream_of(&repo, branch))
+            .filter(|name| git::is_ancestor(&repo, &hash, &format!("refs/remotes/{name}")));
+        let mut lines = vec![
+            match &branch {
+                Some(branch) => format!("Delete commit {at} from {branch}?"),
+                None => format!("Delete commit {at}?"),
+            },
+            git::commit_summary(&repo, &hash)
+                .unwrap_or_else(|| at.to_string())
+                .chars()
+                .take(60)
+                .collect(),
+            match above {
+                0 => "Its changes are lost.".into(),
+                1 => "Its changes are lost; the commit above it gets a new hash.".into(),
+                n => format!("Its changes are lost; the {n} commits above it get new hashes."),
+            },
+        ];
+        if let Some(upstream) = &pushed_to {
+            lines.push(format!("It is on {upstream}: the next push must be forced."));
+        }
+        lines.push("U brings it back.".into());
+        let todo = chain[..above].iter().rev().cloned().collect();
+        // `false`: No is preselected, a history rewrite is not the default.
+        self.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: RefOp::DeleteCommit { hash, todo },
+                lines,
+                danger: pushed_to.is_some(),
+            },
+            false,
+        ));
+    }
+
+    /// The question of `ask_delete_commit` was answered Yes: rebase from
+    /// the commit, picking only `todo` (the commits above it, oldest
+    /// first). A conflict leaves the rebase open and asks, as a move.
+    pub(crate) fn execute_delete_commit(&mut self, hash: String, todo: Vec<String>) {
+        // The row keeps the cursor: the commit below moves up into it.
+        let row = self.list_state.selected();
+        let what = git::commit_summary(&self.repo_path, &hash)
+            .unwrap_or_else(|| hash[..hash.len().min(7)].to_string());
+        self.move_before =
+            git::head_commit_hash(&self.repo_path).map(|before| (before, format!("Deleted {what}")));
+        let result = git::move_commit(&self.repo_path, &hash, &todo);
+        self.after_rebase_step(result, "Commit deleted.", "Delete");
         if row.is_some() && !self.visible.is_empty() {
             self.list_state
                 .select(row.map(|r| r.min(self.visible.len() - 1)));
@@ -180,12 +288,12 @@ impl App {
     pub(crate) fn resolve_move_conflict(&mut self, continue_rebase: bool) {
         if continue_rebase {
             let result = git::rebase_continue(&self.repo_path);
-            self.after_rebase_step(result, "Move completed.");
+            self.after_rebase_step(result, "Rebase completed.", "Rebase");
         } else {
             // Nothing was rewritten: nothing to undo.
             self.move_before = None;
             let message = match git::rebase_abort(&self.repo_path) {
-                Ok(()) => "Move aborted — original history restored.".to_string(),
+                Ok(()) => "Rebase aborted — original history restored.".to_string(),
                 Err(e) => format!("Abort failed: {e}"),
             };
             self.reload_after_rebase();
@@ -193,10 +301,11 @@ impl App {
         }
     }
 
-    /// What a rebase step (the move itself, or a continue) led to: done —
+    /// What a rebase step (a move, a delete, or a continue) led to: done —
     /// record it for undo and reload; conflict — reload and ask; error —
-    /// say it, nothing is recorded. `done` is the success text.
-    fn after_rebase_step(&mut self, result: git::Result<RebaseOutcome>, done: &str) {
+    /// say it, nothing is recorded. `done` is the success text, `failed`
+    /// names the step in the error ("Move error: …").
+    fn after_rebase_step(&mut self, result: git::Result<RebaseOutcome>, done: &str, failed: &str) {
         match result {
             Ok(RebaseOutcome::Done) => {
                 if let Some((before, what)) = self.move_before.take() {
@@ -211,7 +320,7 @@ impl App {
             }
             Err(e) => {
                 self.move_before = None;
-                self.status_message = Some(format!("Move error: {e}"));
+                self.status_message = Some(format!("{failed} error: {e}"));
             }
         }
     }
@@ -348,7 +457,7 @@ mod tests {
             assert!(app.move_state.is_none(), "{subject}");
             assert_eq!(
                 status(&app),
-                "Cannot move: Only commits above the newest merge on the current branch can be moved",
+                "Cannot move: Only commits above the newest merge on the current branch can be moved or deleted",
                 "{subject}"
             );
         }
@@ -592,7 +701,7 @@ mod tests {
         }
         assert_eq!(
             status(&app),
-            "Move error: Working tree has uncommitted changes — commit or stash them before moving commits"
+            "Move error: Working tree has uncommitted changes — commit or stash them before moving or deleting commits"
         );
         assert!(matches!(app.mode(), Mode::Normal));
         assert_eq!(log(&dir)[..3], ["work 3", "work 2", "work 1"]);
@@ -649,10 +758,158 @@ mod tests {
 
         press(&mut app, KeyCode::Char('n'));
         assert!(matches!(app.mode(), Mode::Normal));
-        assert_eq!(status(&app), "Move aborted — original history restored.");
+        assert_eq!(status(&app), "Rebase aborted — original history restored.");
         assert!(!git::rebase_in_progress(&dir));
         assert_eq!(git::head_commit_hash(&dir).unwrap(), before);
         assert_eq!(log(&dir)[..2], ["beta", "alpha"]);
         cleanup(&dir);
     }
+    // ── Delete a commit (G-0045) ─────────────────────────────────────────
+
+    /// The open question: its text, DANGER or not, and whether Yes is
+    /// the answer on offer.
+    fn question(app: &App) -> (String, bool, bool) {
+        let Mode::Confirm(action, yes) = app.mode() else {
+            panic!("no question: {:?}", app.status_message);
+        };
+        (action.prompt_lines().join("\n"), action.is_dangerous(), *yes)
+    }
+
+    /// `D` on a commit that is not pushed: a plain question with No
+    /// preselected; Enter keeps the history, y deletes the commit and its
+    /// file, the commits around it stay, and `U` brings it back.
+    #[test]
+    fn shift_d_deletes_a_commit_and_u_brings_it_back() {
+        let dir = repo_with_merge("delete-apply", 3);
+        let mut app = open(&dir);
+        let before = log(&dir);
+        select(&mut app, "work 2");
+        press(&mut app, KeyCode::Char('D'));
+        let (text, danger, yes) = question(&app);
+        assert!(!danger && !yes, "not pushed: plain, No preselected");
+        assert!(text.contains("from main?") && text.contains("\"work 2\""), "{text}");
+        assert!(text.contains("the commit above it gets a new hash"), "{text}");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(log(&dir), before, "Enter is No");
+
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(status(&app), "Commit deleted. U: undo");
+        assert_eq!(log(&dir)[..2], ["work 3", "work 1"]);
+        assert_eq!(log(&dir)[2..], before[3..]);
+        assert!(!dir.join("file2.txt").exists() && dir.join("file3.txt").exists());
+        assert_eq!(selected_subject(&app), "work 1", "the commit below took the row");
+
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(log(&dir), before, "{}", status(&app));
+        cleanup(&dir);
+    }
+
+    /// The newest commit has nothing above it to pick again.
+    #[test]
+    fn shift_d_deletes_the_newest_commit() {
+        let dir = repo_with_merge("delete-head", 1);
+        let mut app = open(&dir);
+        select(&mut app, "work 1");
+        press(&mut app, KeyCode::Char('D'));
+        assert!(question(&app).0.contains("Its changes are lost."));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(status(&app), "Commit deleted. U: undo");
+        assert_eq!(log(&dir)[0], "merge topic");
+        cleanup(&dir);
+    }
+
+    /// A commit the remote branch has: DANGER, and the question names
+    /// the remote branch.
+    #[test]
+    fn shift_d_on_a_pushed_commit_is_a_danger_question() {
+        let dir = repo_with_merge("delete-pushed", 2);
+        run(&dir, &["push", "-q", "origin", "main"]);
+        commit(&dir, "late.txt", "not pushed");
+        let mut app = open(&dir);
+        select(&mut app, "work 2");
+        press(&mut app, KeyCode::Char('D'));
+        let (text, danger, yes) = question(&app);
+        assert!(danger && !yes, "DANGER, No preselected");
+        assert!(text.contains("It is on origin/main: the next push must be forced."), "{text}");
+        press(&mut app, KeyCode::Esc);
+        select(&mut app, "not pushed");
+        press(&mut app, KeyCode::Char('D'));
+        assert!(!question(&app).1, "above what the remote has: plain");
+        cleanup(&dir);
+    }
+
+    /// What is not deleted says why and asks nothing: a merge, a commit
+    /// below it, the row of the uncommitted changes, and everything
+    /// while the setting is off (the menu then has no entry either).
+    #[test]
+    fn shift_d_says_why_it_does_not_delete() {
+        let dir = repo_with_merge("delete-refused", 1);
+        let mut app = open(&dir);
+        let not_movable =
+            "Cannot delete: Only commits above the newest merge on the current branch can be moved or deleted";
+        for subject in ["merge topic", "main two"] {
+            select(&mut app, subject);
+            press(&mut app, KeyCode::Char('D'));
+            assert!(matches!(app.mode(), Mode::Normal), "{subject}");
+            assert_eq!(status(&app), not_movable, "{subject}");
+        }
+        app.list_state.select(None);
+        press(&mut app, KeyCode::Char('D'));
+        assert_eq!(status(&app), "No commit selected.");
+
+        use crate::app::models::ContextMenuAction::DeleteCommit;
+        assert!(app.commit_list_context_actions().contains(&DeleteCommit));
+        app.settings.resolved.delete_commit = Some(false);
+        select(&mut app, "work 1");
+        press(&mut app, KeyCode::Char('D'));
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert!(status(&app).starts_with("Deleting commits is switched off"), "{}", status(&app));
+        assert!(!app.commit_list_context_actions().contains(&DeleteCommit));
+        cleanup(&dir);
+    }
+
+    /// The only commit of a repository stays.
+    #[test]
+    fn the_only_commit_is_not_deleted() {
+        let dir = std::env::temp_dir().join(format!("ghh-delete-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        run(&work, &["init", "-q", "-b", "main"]);
+        run(&work, &["config", "user.name", "Tester"]);
+        run(&work, &["config", "user.email", "t@t"]);
+        run(&work, &["config", "commit.gpgsign", "false"]);
+        commit(&work, "a.txt", "root");
+        let mut app = open(&work);
+        select(&mut app, "root");
+        press(&mut app, KeyCode::Char('D'));
+        assert_eq!(status(&app), "Cannot delete: it is the only commit.");
+        cleanup(&work);
+    }
+
+    /// A later commit changes the same file: the rebase stops, the
+    /// conflict popup of a move asks, and No gives the old history back.
+    #[test]
+    fn delete_conflict_is_aborted_back_to_the_old_history() {
+        let dir = repo_with_merge("delete-conflict", 1);
+        commit(&dir, "file1.txt", "work 1 again");
+        let mut app = open(&dir);
+        let before = log(&dir);
+        select(&mut app, "work 1");
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(
+            matches!(app.mode(), Mode::Confirm(ConfirmAction::MoveConflict { .. }, _)),
+            "{}",
+            status(&app)
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(status(&app), "Rebase aborted — original history restored.");
+        assert_eq!(log(&dir), before);
+        assert!(app.move_before.is_none(), "nothing to undo");
+        cleanup(&dir);
+    }
+
 }

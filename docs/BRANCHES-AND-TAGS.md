@@ -184,7 +184,7 @@ The cursor stays on its ref when the order changes.
 | `-`, `U` (in every view) | switch to the previous branch; undo the last branch change |
 | `u` | the undo list, view `0` |
 | `Enter` | switch to the branch; check out the tag |
-| `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick is unfinished, in every view: continue or cancel it |
+| `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick or a revert is unfinished, in every view: continue or cancel it |
 | `.`, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject · `apply`: cherry-pick · `find`: filter the commits |
 | `n`, `t`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
 | `f`, `w`, `X` | fetch, push, delete on the remote — see [Remote](#remote) |
@@ -508,6 +508,24 @@ editor, mark resolved in staging, continue.
   notice at once. Continued or aborted in a shell meanwhile: `c` tidies
   up (the stash goes back; a pick that went through gets its undo
   entry).
+
+A revert (`R` on a commit in the commit list, "Revert commit…" in its
+menu) goes the same way with `git revert`: the question is `Revert on
+main?`, the popup `Revert on main: conflict` with "Cancel the revert",
+the notice `Revert on main is unfinished (stopped on a conflict). c:
+continue or cancel`, the undo entry `Reverted 7c1d2aa on main`. The same
+`pick.json` holds it, with `"operation": "Revert"`. What it does not
+revert:
+
+| Case | Status line |
+|---|---|
+| the row of the uncommitted changes | `No commit selected.` |
+| a merge commit | `7c1d2aa is a merge: not reverted. git cannot tell which side to take back.` |
+| detached HEAD | `Not on a branch (detached HEAD): nothing to revert on.` |
+| a pull of ghh unfinished | `A pull is unfinished: F continues or aborts it first.` |
+| a rebase, merge, cherry-pick, revert in progress | `Cannot revert: a rebase is in progress. Finish or abort it first.` (for ghh's own: `c continues or cancels the cherry-pick.`) |
+| the commit is not on the branch any more | `7c1d2aa is not on main: not reverted.` |
+| its changes are gone already | `Nothing reverted: the changes of 7c1d2aa are already gone.` (after the try; nothing changed) |
 
 ### Filter the commits
 
@@ -961,7 +979,7 @@ watch: `r` checks again.
 | Fetch with prune | the pruned remote-tracking refs only mirror the remote | the next fetch shows what is there |
 | Stage, unstage (`Space`, `a`, `A`) | the opposite key takes it back at once | `Space`, `A`, `a` |
 | Submodule added from a nested repository (`Space`) | `Space` on the staged row takes it back, with its `.gitmodules` change | `Space`, or `A` |
-| Abort of a move, a pull or a cherry-pick | nothing was changed | — |
+| Abort of a move, a pull, a cherry-pick or a revert | nothing was changed | — |
 | A changed setting | it is changed back where it was changed | the Options view (`O`) |
 | A forgotten undo entry (`x`, `X`) | forgetting gives the way back up; both ask first | — |
 | An undo itself (redo) | not built | do the action again |

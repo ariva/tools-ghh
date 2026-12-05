@@ -56,9 +56,11 @@ impl App {
             self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
             return;
         }
-        if self.pick_state.is_some() {
-            self.status_message =
-                Some("A cherry-pick is unfinished: c continues or cancels it first.".into());
+        if let Some(state) = &self.pick_state {
+            self.status_message = Some(format!(
+                "A {} is unfinished: c continues or cancels it first.",
+                state.operation.verb()
+            ));
             return;
         }
         if let Some(operation) = git::operation_in_progress(&repo) {

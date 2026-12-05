@@ -1,25 +1,53 @@
 //! Cherry-pick of one commit onto the checked-out branch, and the way
-//! through a conflict (continue, abort). Ticket G-0042.
+//! through a conflict (continue, abort). Ticket G-0042. The revert of one
+//! commit goes the same way (`Operation::Revert`, ticket G-0044).
 
 use super::pull::{checked, conflict_files, run};
 use super::Result;
 use std::path::Path;
 
-/// Copy the commit `hash` onto the checked-out branch. `Ok` also when it
-/// stopped on a conflict or git refused: the caller looks at the
-/// repository to see what happened. `Err` only when git could not be run.
-pub fn cherry_pick(repo_path: &Path, hash: &str) -> Result<String> {
-    run(repo_path, &["cherry-pick", hash])
+/// What is done with the one commit: copied here, or taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Operation {
+    /// `git cherry-pick`. The default: a state file written before
+    /// revert existed (G-0042) names no operation.
+    #[default]
+    Pick,
+    /// `git revert`: a new commit that takes the changes of the commit
+    /// back. Ticket G-0044.
+    Revert,
+}
+
+impl Operation {
+    /// The git command, also what `operation_in_progress` calls it.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Pick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
+}
+
+/// Copy the commit `hash` onto the checked-out branch, or revert it
+/// there. `Ok` also when it stopped on a conflict or git refused: the
+/// caller looks at the repository to see what happened. `Err` only when
+/// git could not be run.
+pub fn cherry_pick(repo_path: &Path, operation: Operation, hash: &str) -> Result<String> {
+    match operation {
+        Operation::Pick => run(repo_path, &["cherry-pick", hash]),
+        // git's own message ("Revert "<subject>""), no editor.
+        Operation::Revert => run(repo_path, &["revert", "--no-edit", hash]),
+    }
 }
 
 /// Go on after the conflicts were resolved and staged.
-pub fn continue_pick(repo_path: &Path) -> Result<String> {
-    run(repo_path, &["cherry-pick", "--continue"])
+pub fn continue_pick(repo_path: &Path, operation: Operation) -> Result<String> {
+    run(repo_path, &[operation.verb(), "--continue"])
 }
 
-/// Back to exactly where the branch was before the cherry-pick.
-pub fn abort_pick(repo_path: &Path) -> Result<()> {
-    checked(repo_path, &["cherry-pick", "--abort"]).map(|_| ())
+/// Back to exactly where the branch was before the cherry-pick or revert.
+pub fn abort_pick(repo_path: &Path, operation: Operation) -> Result<()> {
+    checked(repo_path, &[operation.verb(), "--abort"]).map(|_| ())
 }
 
 /// A commit with a second parent. `false` when git fails.
@@ -64,22 +92,22 @@ mod tests {
         git(&dir, &["checkout", "-q", "main"]);
         let before = ref_hash(&dir, "HEAD").unwrap();
 
-        cherry_pick(&dir, &theirs).unwrap();
+        cherry_pick(&dir, Operation::Pick, &theirs).unwrap();
         assert_eq!(operation_in_progress(&dir), Some("cherry-pick"));
         assert_eq!(conflict_files(&dir), ["c.txt"]);
         assert!(!pick_is_empty(&dir));
-        abort_pick(&dir).unwrap();
+        abort_pick(&dir, Operation::Pick).unwrap();
         assert_eq!(ref_hash(&dir, "HEAD").unwrap(), before);
         assert_eq!(operation_in_progress(&dir), None);
 
-        cherry_pick(&dir, &theirs).unwrap();
+        cherry_pick(&dir, Operation::Pick, &theirs).unwrap();
         std::fs::write(dir.join("c.txt"), "both\n").unwrap();
         git(&dir, &["add", "c.txt"]);
-        continue_pick(&dir).unwrap();
+        continue_pick(&dir, Operation::Pick).unwrap();
         assert_eq!(operation_in_progress(&dir), None);
         assert_eq!(crate::git::count_commits(&dir, &[&format!("{before}..HEAD")]), 1);
 
-        cherry_pick(&dir, &free).unwrap();
+        cherry_pick(&dir, Operation::Pick, &free).unwrap();
         assert_eq!(operation_in_progress(&dir), None);
         assert!(dir.join("free.txt").exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -95,10 +123,10 @@ mod tests {
         assert!(!is_merge(&dir, &plain));
 
         // The same commit again: its changes are here already.
-        cherry_pick(&dir, &plain).unwrap();
+        cherry_pick(&dir, Operation::Pick, &plain).unwrap();
         assert_eq!(operation_in_progress(&dir), Some("cherry-pick"));
         assert!(pick_is_empty(&dir));
-        abort_pick(&dir).unwrap();
+        abort_pick(&dir, Operation::Pick).unwrap();
         assert_eq!(ref_hash(&dir, "HEAD").unwrap(), plain);
 
         git(&dir, &["merge", "-q", "--no-ff", "--no-edit", "topic"]);
@@ -106,9 +134,58 @@ mod tests {
         assert!(is_merge(&dir, &merge));
         git(&dir, &["reset", "-q", "--hard", &plain]);
         // Refused, nothing started.
-        cherry_pick(&dir, &merge).unwrap();
+        cherry_pick(&dir, Operation::Pick, &merge).unwrap();
         assert_eq!(operation_in_progress(&dir), None);
         assert_eq!(ref_hash(&dir, "HEAD").unwrap(), plain);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A revert makes one commit that takes the changes back; stops on a
+    /// conflict that can be aborted; says "nothing to commit" and starts
+    /// nothing when the changes are gone already; refuses a merge.
+    #[test]
+    fn revert_applies_conflicts_and_refuses() {
+        use Operation::Revert;
+        let dir = repo("revert-git");
+        let first = write(&dir, "c.txt", "one\n", "c one");
+        let free = write(&dir, "free.txt", "x\n", "adds free");
+        write(&dir, "c.txt", "two\n", "c two");
+        let before = ref_hash(&dir, "HEAD").unwrap();
+
+        // Later commits changed the same lines.
+        cherry_pick(&dir, Revert, &first).unwrap();
+        assert_eq!(operation_in_progress(&dir), Some("revert"));
+        assert_eq!(conflict_files(&dir), ["c.txt"]);
+        abort_pick(&dir, Revert).unwrap();
+        assert_eq!(ref_hash(&dir, "HEAD").unwrap(), before);
+        assert_eq!(operation_in_progress(&dir), None);
+
+        cherry_pick(&dir, Revert, &free).unwrap();
+        assert_eq!(operation_in_progress(&dir), None);
+        assert!(!dir.join("free.txt").exists());
+        assert_eq!(crate::git::count_commits(&dir, &[&format!("{before}..HEAD")]), 1);
+        let reverted = ref_hash(&dir, "HEAD").unwrap();
+
+        // Once more: nothing is left to take back, nothing is started.
+        let said = cherry_pick(&dir, Revert, &free).unwrap();
+        assert!(said.contains("nothing to commit"), "{said}");
+        assert_eq!(operation_in_progress(&dir), None);
+        assert_eq!(ref_hash(&dir, "HEAD").unwrap(), reverted);
+
+        // The same conflict, resolved and continued: no editor is asked.
+        cherry_pick(&dir, Revert, &first).unwrap();
+        std::fs::write(dir.join("c.txt"), "kept\n").unwrap();
+        git(&dir, &["add", "c.txt"]);
+        continue_pick(&dir, Revert).unwrap();
+        assert_eq!(operation_in_progress(&dir), None);
+        assert_eq!(crate::git::count_commits(&dir, &[&format!("{reverted}..HEAD")]), 1);
+
+        git(&dir, &["merge", "-q", "--no-ff", "--no-edit", "topic"]);
+        let merge = ref_hash(&dir, "HEAD").unwrap();
+        let said = cherry_pick(&dir, Revert, &merge).unwrap();
+        assert!(said.contains("is a merge"), "{said}");
+        assert_eq!(operation_in_progress(&dir), None);
+        assert_eq!(ref_hash(&dir, "HEAD").unwrap(), merge);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

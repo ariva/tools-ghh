@@ -2326,7 +2326,7 @@ mod tests {
         right_click(&mut app, 99, 2 + 17);
         let rect = app.context_menu_rect().unwrap();
         assert!(rect.right() <= 100 && rect.bottom() <= 30, "{rect:?}");
-        assert_eq!(usize::from(rect.height), 19 + 6 + 2, "items, separators, border");
+        assert_eq!(usize::from(rect.height), 20 + 7 + 2, "items, separators, border");
         let rows = screen(&mut app, 100, 30);
         assert!(rows.join("\n").contains("Reset branch to here"));
     }

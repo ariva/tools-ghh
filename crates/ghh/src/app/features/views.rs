@@ -73,6 +73,7 @@ impl App {
             "f: fetch".into(),
             "F: pull".into(),
             "w: push up to here".into(),
+            "R: revert".into(),
             "b: new branch".into(),
             "t: new tag".into(),
             "-: previous branch".into(),
@@ -330,7 +331,7 @@ impl App {
             KeyCode::Char('U') => self.request_undo(),
             KeyCode::Char('f') => self.fetch_remotes(),
             KeyCode::Char('F') => self.pull(),
-            // Only while a cherry-pick is unfinished: `c` is a key of
+            // Only while a cherry-pick or a revert is unfinished: `c` is a key of
             // its own in the views (staging: commit).
             KeyCode::Char('c') if self.pick_state.is_some() => self.resume_pick(),
             KeyCode::Char('-') => self.switch_to_previous_branch(),

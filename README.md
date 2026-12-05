@@ -767,6 +767,19 @@ Changing branches:
   in staging (`Space`), then `c` — in any view; in staging `Enter` too —
   continues, or cancels back to exactly before. The status line of every
   view says so until then, also after a restart. `U` undoes a pick.
+- Revert: in the commit list `R` on a commit — or `.` / a right click,
+  "Revert commit…". ghh asks, naming the commit and the branch you are
+  on, then makes one new commit on top that takes the changes of that
+  commit back (`git revert <commit>`, git's own message `Revert "…"`); no
+  history is rewritten. Uncommitted changes are stashed first and put
+  back afterwards. When it cannot, the status line says why: a merge
+  commit (git cannot tell which side to take back), a detached HEAD, a
+  rebase, merge or pull in progress, a commit the branch does not have,
+  or changes that are already gone (`Nothing reverted`). A conflict —
+  later commits changed the same lines — stops the revert without losing
+  anything: resolve in your editor, mark resolved in staging (`Space`),
+  then `c` continues, or cancels back to exactly before, as for a
+  cherry-pick. `U` undoes a revert.
 - A branch or a tag at any commit: in the commit list `b` (branch) or
   `t` (tag) on the commit asks for the name — the same popups as `n` and
   `t` in the branches and tags views and as "New branch here…" / "New

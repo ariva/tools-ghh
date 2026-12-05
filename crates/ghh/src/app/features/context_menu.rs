@@ -267,6 +267,8 @@ impl App {
         actions.push(ContextMenuAction::NewTagHere);
         actions.push(ContextMenuAction::PushUpToHere);
         actions.push(ContextMenuAction::Pull);
+        // A new commit on top: under "apply", above the fence.
+        actions.push(ContextMenuAction::RevertCommit);
         actions.extend(self.commit_search_actions());
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
@@ -425,6 +427,7 @@ impl App {
             ContextMenuAction::PushUpToHere => self.ask_push_up_to_selected(),
             ContextMenuAction::Pull => self.pull(),
             ContextMenuAction::PickCommit => self.ask_pick(),
+            ContextMenuAction::RevertCommit => self.ask_revert(),
             ContextMenuAction::PaneCommitFilter => self.open_commit_filter(),
             ContextMenuAction::PaneCommitCopyHash | ContextMenuAction::PaneCommitCopySubject => {
                 self.copy_pane_commit(action == ContextMenuAction::PaneCommitCopyHash)

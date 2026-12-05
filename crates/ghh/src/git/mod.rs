@@ -34,7 +34,7 @@ pub use history::{
     populate_commit_parents, squash_commits,
 };
 pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageState};
-pub use pick::{abort_pick, cherry_pick, continue_pick, is_merge, pick_is_empty};
+pub use pick::{Operation, abort_pick, cherry_pick, continue_pick, is_merge, pick_is_empty};
 pub use pull::{
     abort_merge, abort_rebase, conclude_merge, config_value, conflict_files, continue_rebase,
     commit_lines, merge_from, rebase_onto, subjects,

@@ -130,8 +130,9 @@ pub enum RefOp {
         upstream: String,
     },
     /// Cherry-pick the commit `hash` into `branch`, the checked-out one
-    /// when the question was asked.
+    /// when the question was asked — or revert it there.
     Pick {
+        operation: crate::git::Operation,
         branch: String,
         hash: String,
     },
@@ -179,7 +180,7 @@ pub enum ChoiceAction {
     /// Conflict popup of a pull.
     PullContinue,
     PullAbort,
-    /// Conflict popup of a cherry-pick.
+    /// Conflict popup of a cherry-pick or a revert.
     PickContinue,
     PickAbort,
     /// A switch, with what to do about uncommitted changes decided.
@@ -978,7 +979,7 @@ impl App {
             } => self.execute_force_push(remote, full_ref, source, expect, label),
             RefOp::Fixup { expect } => self.execute_fixup(expect),
             RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
-            RefOp::Pick { branch, hash } => self.execute_pick(branch, hash),
+            RefOp::Pick { operation, branch, hash } => self.execute_pick(operation, branch, hash),
             RefOp::SubmoduleAdd { path, url } => self.execute_submodule_add(path, url),
             RefOp::SubmoduleTakeBack { paths, unstage_all } => {
                 self.execute_submodule_take_back(paths, unstage_all)

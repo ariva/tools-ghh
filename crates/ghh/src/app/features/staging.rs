@@ -1552,7 +1552,7 @@ impl App {
     /// with the message of a commit that was not confirmed, when there is
     /// one. Not while a merge, rebase or cherry-pick is open: a commit
     /// would be refused after the message was typed (`request_commit`).
-    /// A cherry-pick of ghh is continued instead: that is the commit
+    /// A cherry-pick or a revert of ghh is continued instead: that is the commit
     /// wanted at this point.
     pub(crate) fn enter_commit_message_editor(&mut self) {
         if self.pick_state.is_some() {

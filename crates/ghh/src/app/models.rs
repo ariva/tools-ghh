@@ -424,6 +424,9 @@ pub enum ContextMenuAction {
     PushUpToHere,
     /// Pull into the current branch (`F`).
     Pull,
+    /// Revert this commit on the current branch (`R`): a new commit, no
+    /// history rewritten; asks first.
+    RevertCommit,
     EditCommit,
     SquashFromHere,
     /// Soft reset of the current branch to this commit.
@@ -560,7 +563,7 @@ impl ContextMenuAction {
             | Self::FolderUp
             | Self::OpenInEditor => "file",
             // Sections of their own, under the copy entries of the commit.
-            Self::PickCommit => "apply",
+            Self::PickCommit | Self::RevertCommit => "apply",
             Self::PaneCommitFilter => "find",
         }
     }
@@ -624,6 +627,7 @@ impl ContextMenuAction {
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",
             Self::Pull => "Pull into the current branch  F",
+            Self::RevertCommit => "Revert commit\u{2026}  R",
             Self::ResetSoftHere => "Reset branch to here, keep changes staged\u{2026} (soft)",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",
             Self::PasteClipboard => "No clipboard",
@@ -1040,6 +1044,7 @@ mod menu_and_view_tests {
             NewTagHere,
             PushUpToHere,
             Pull,
+            RevertCommit,
             EditCommit,
             SquashFromHere,
             ResetSoftHere,
@@ -1072,6 +1077,7 @@ mod menu_and_view_tests {
         assert!(PushUpToHere.label(true).ends_with("(w)"));
         assert!(Pull.label(true).ends_with(" F"));
         assert!(PickCommit.label(true).ends_with(" c"));
+        assert!(RevertCommit.label(true).ends_with(" R"));
     }
 
     /// `l` goes focused, graph, simple and around; `L` the other way; the

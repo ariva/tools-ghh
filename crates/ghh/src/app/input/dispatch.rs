@@ -718,6 +718,8 @@ impl App {
             // w is push, as in the branches view: here the current branch
             // up to the selected commit.
             KeyCode::Char('w') => self.ask_push_up_to_selected(),
+            // R reverts the selected commit: a new commit on top, asked first.
+            KeyCode::Char('R') => self.ask_revert(),
             // z "zooms" the list to the search matches, Z drops the search.
             KeyCode::Char('z') => self.toggle_search_filter(),
             KeyCode::Char('Z') => self.clear_search_results(),
@@ -2723,6 +2725,7 @@ mod commit_list_tests {
                 NewTagHere,
                 PushUpToHere,
                 Pull,
+                RevertCommit,
                 SearchCommits,
                 GoTo,
                 EditCommit,
@@ -2811,7 +2814,7 @@ mod commit_list_tests {
     fn menu_page_and_end_keys_stop_at_the_ends() {
         let mut app = menu(3, "keys-menu-pages");
         let last = app.context_menu.as_ref().unwrap().actions.len() - 1;
-        assert_eq!(last, 18);
+        assert_eq!(last, 19);
         press(&mut app, KeyCode::PageDown);
         assert_eq!(menu_selected(&app), 5);
         press(&mut app, KeyCode::Char('p'));
@@ -2819,9 +2822,9 @@ mod commit_list_tests {
         press_all(&mut app, &[KeyCode::PageDown, KeyCode::PageDown]);
         assert_eq!(menu_selected(&app), last, "stops at the last item");
         press(&mut app, KeyCode::PageUp);
-        assert_eq!(menu_selected(&app), 13);
+        assert_eq!(menu_selected(&app), 14);
         press(&mut app, KeyCode::Char('P'));
-        assert_eq!(menu_selected(&app), 8);
+        assert_eq!(menu_selected(&app), 9);
         press_all(&mut app, &[KeyCode::PageUp, KeyCode::PageUp]);
         assert_eq!(menu_selected(&app), 0, "stops at the first item");
         for (end, home) in [

@@ -9,6 +9,10 @@
 //! of a pull (`pull.rs`).
 //!
 //! Ticket G-0042.
+//!
+//! Revert (`R` on a commit in the commit list) goes the same way with
+//! another git command: `PickState::operation` says which of the two is
+//! unfinished, and the words of the messages follow it. Ticket G-0044.
 
 use crate::app::App;
 use crate::app::features::pull::{conflict_lines, put_stash_back};
@@ -17,13 +21,18 @@ use crate::app::features::remote_actions::NetDone;
 use crate::app::features::undo::UndoAction;
 use crate::app::models::{ConfirmAction, Mode};
 use crate::git;
+use crate::git::Operation;
 
-/// A cherry-pick that has started and is not finished.
+/// A cherry-pick, or a revert, that has started and is not finished.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PickState {
+    /// Cherry-pick or revert. Not in a file written before G-0044: that
+    /// is a cherry-pick.
+    #[serde(default)]
+    pub operation: Operation,
     /// The branch picked into: the one that was checked out.
     pub branch: String,
-    /// The commit being picked, full hash.
+    /// The commit being picked or reverted, full hash.
     pub hash: String,
     /// Where the branch was before the pick: abort and undo go back here.
     pub before: String,
@@ -69,11 +78,28 @@ impl PickState {
     }
 }
 
-/// What the status line says while a pick is unfinished.
+/// "Cherry-pick into main" / "Revert on main": how the operation is named
+/// in the question, the conflict popup and the notice.
+fn heading(operation: Operation, branch: &str) -> String {
+    match operation {
+        Operation::Pick => format!("Cherry-pick into {branch}"),
+        Operation::Revert => format!("Revert on {branch}"),
+    }
+}
+
+/// "Not picked" / "Not reverted": the start of a refusal.
+fn not_done(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Pick => "Not picked",
+        Operation::Revert => "Not reverted",
+    }
+}
+
+/// What the status line says while a pick or a revert is unfinished.
 fn unfinished_notice(state: &PickState) -> String {
     format!(
-        "Cherry-pick into {} is unfinished (stopped on a conflict). c: continue or cancel",
-        state.branch
+        "{} is unfinished (stopped on a conflict). c: continue or cancel",
+        heading(state.operation, &state.branch)
     )
 }
 
@@ -99,9 +125,10 @@ impl App {
     /// How an operation that stopped on a conflict is ended: the key of
     /// ghh when ghh started it.
     pub(crate) fn how_to_end_operation(&self) -> &'static str {
-        match (&self.pull_state, &self.pick_state) {
+        match (&self.pull_state, self.pick_state.as_ref().map(|state| state.operation)) {
             (Some(_), _) => "F continues or aborts the pull.",
-            (_, Some(_)) => "c continues or cancels the cherry-pick.",
+            (_, Some(Operation::Pick)) => "c continues or cancels the cherry-pick.",
+            (_, Some(Operation::Revert)) => "c continues or cancels the revert.",
             _ => "Finish or abort it first.",
         }
     }
@@ -182,6 +209,7 @@ impl App {
         self.nav.push(Mode::Confirm(
             ConfirmAction::RefOp {
                 op: RefOp::Pick {
+                    operation: Operation::Pick,
                     branch,
                     hash: commit.hash,
                 },
@@ -192,10 +220,76 @@ impl App {
         ));
     }
 
-    /// The question of `ask_pick` was answered Yes: set uncommitted
-    /// changes aside, then pick in the background.
-    pub(crate) fn execute_pick(&mut self, branch: String, hash: String) {
+    /// `R` in the commit list, and "Revert commit" of the commit's menu:
+    /// ask whether to revert the commit under the cursor on the
+    /// checked-out branch (a new commit that takes its changes back).
+    /// Says why when it cannot.
+    pub(crate) fn ask_revert(&mut self) {
         let repo = self.repo_path.clone();
+        // The row of the uncommitted changes and a "… hidden" row are no commit.
+        let Some(hash) = self.selected_commit().map(|commit| commit.hash.clone()) else {
+            self.status_message = Some("No commit selected.".into());
+            return;
+        };
+        let at = short(&hash).to_string();
+        if self.pull_state.is_some() {
+            self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
+            return;
+        }
+        if let Some(operation) = git::operation_in_progress(&repo) {
+            self.status_message = Some(format!(
+                "Cannot revert: a {operation} is in progress. {}",
+                self.how_to_end_operation()
+            ));
+            return;
+        }
+        let Some(branch) = git::current_branch(&repo) else {
+            self.status_message = Some("Not on a branch (detached HEAD): nothing to revert on.".into());
+            return;
+        };
+        if git::is_merge(&repo, &hash) {
+            self.status_message = Some(format!(
+                "{at} is a merge: not reverted. git cannot tell which side to take back."
+            ));
+            return;
+        }
+        // The list may be older than the repository (a reset outside).
+        if !git::is_ancestor(&repo, &hash, "HEAD") {
+            self.status_message = Some(format!("{at} is not on {branch}: not reverted."));
+            return;
+        }
+        let mut lines = vec![
+            format!("{}?", heading(Operation::Revert, &branch)),
+            fit(&git::commit_summary(&repo, &hash).unwrap_or(at)),
+            "A new commit takes its changes back.".into(),
+        ];
+        let changed = git::load_status(&repo).map_or(0, |files| files.len());
+        if changed > 0 {
+            lines.push(format!(
+                "Your {changed} uncommitted change{} stashed first",
+                if changed == 1 { " is" } else { "s are" }
+            ));
+            lines.push("and put back afterwards.".into());
+        }
+        self.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: RefOp::Pick {
+                    operation: Operation::Revert,
+                    branch,
+                    hash,
+                },
+                lines,
+                danger: false,
+            },
+            true,
+        ));
+    }
+
+    /// The question of `ask_pick` or `ask_revert` was answered Yes: set
+    /// uncommitted changes aside, then pick or revert in the background.
+    pub(crate) fn execute_pick(&mut self, operation: Operation, branch: String, hash: String) {
+        let repo = self.repo_path.clone();
+        let not = not_done(operation);
         // Checked first: a stash made for a pick that then cannot start
         // would be left behind.
         if let Some(job) = &self.net_job {
@@ -207,26 +301,32 @@ impl App {
         }
         // Asked before the answer; the world may have moved meanwhile.
         if git::current_branch(&repo).as_deref() != Some(branch.as_str()) {
-            self.status_message = Some(format!("Not picked: {branch} is no longer the checked-out branch."));
+            self.status_message = Some(format!("{not}: {branch} is no longer the checked-out branch."));
             return;
         }
-        if let Some(operation) = git::operation_in_progress(&repo) {
-            self.status_message = Some(format!("Not picked: a {operation} is in progress."));
+        if let Some(open) = git::operation_in_progress(&repo) {
+            self.status_message = Some(format!("{not}: a {open} is in progress."));
             return;
         }
         let Some(before) = git::ref_hash(&repo, &format!("refs/heads/{branch}")) else {
             return;
         };
-        // Whatever is uncommitted is set aside first: git does not pick
-        // over staged changes, nor over a changed file the commit rewrites.
-        let stash = match git::stash_all(&repo, &format!("ghh: before cherry-pick into {branch}")) {
+        // Whatever is uncommitted is set aside first: git does not pick or
+        // revert over staged changes, nor over a changed file the commit
+        // rewrites.
+        let stash_name = match operation {
+            Operation::Pick => format!("ghh: before cherry-pick into {branch}"),
+            Operation::Revert => format!("ghh: before revert on {branch}"),
+        };
+        let stash = match git::stash_all(&repo, &stash_name) {
             Ok(stash) => stash,
             Err(e) => {
-                self.status_message = Some(format!("Not picked: the changes could not be stashed: {e}"));
+                self.status_message = Some(format!("{not}: the changes could not be stashed: {e}"));
                 return;
             }
         };
         let state = PickState {
+            operation,
             branch: branch.clone(),
             hash: hash.clone(),
             before,
@@ -236,14 +336,16 @@ impl App {
         // one still knows about the stash and where the branch was.
         state.save(&repo);
         self.pick_state = Some(state);
-        self.start_net_job(
-            format!("Cherry-picking {} into {branch}", short(&hash)),
-            NetDone::PickStep,
-            move |repo| git::cherry_pick(repo, &hash),
-        );
+        let label = match operation {
+            Operation::Pick => format!("Cherry-picking {} into {branch}", short(&hash)),
+            Operation::Revert => format!("Reverting {} on {branch}", short(&hash)),
+        };
+        self.start_net_job(label, NetDone::PickStep, move |repo| {
+            git::cherry_pick(repo, operation, &hash)
+        });
     }
 
-    /// The pick, or its continuation, ended (`said` is what git printed).
+    /// The pick or revert, or its continuation, ended (`said` is what git printed).
     /// The repository says how: stopped on a conflict, nothing to pick,
     /// done, or refused.
     pub(crate) fn pick_step_done(&mut self, said: String) {
@@ -252,23 +354,34 @@ impl App {
             return self.after_ref_change(said);
         };
         let hash = short(&state.hash).to_string();
+        let revert = state.operation == Operation::Revert;
+        // Said when there was nothing to do: the branch is as it was.
+        let nothing = if revert {
+            format!("Nothing reverted: the changes of {hash} are already gone.")
+        } else {
+            format!("Nothing picked: {} already has the changes of {hash}.", state.branch)
+        };
         if git::operation_in_progress(&repo).is_some() {
             if !git::pick_is_empty(&repo) {
                 // The notice of the unfinished pick is on every status
                 // line by itself; this is what happened.
-                self.after_ref_change(format!("{hash} does not apply cleanly to {}.", state.branch));
+                self.after_ref_change(format!(
+                    "{}{hash} does not apply cleanly to {}.",
+                    if revert { "The revert of " } else { "" },
+                    state.branch
+                ));
                 return self.open_pick_conflict_popup(None);
             }
             // Nothing in conflict and nothing staged: the commit changes
             // nothing here. Not an empty commit: the pick is taken back.
-            if let Err(e) = git::abort_pick(&repo) {
-                return self.after_ref_change(format!("The cherry-pick could not be aborted: {e}"));
+            if let Err(e) = git::abort_pick(&repo, state.operation) {
+                return self.after_ref_change(format!(
+                    "The {} could not be aborted: {e}",
+                    state.operation.verb()
+                ));
             }
             let back = self.end_pick_state(&state);
-            return self.after_ref_change(format!(
-                "Nothing picked: {} already has the changes of {hash}.{back}",
-                state.branch
-            ));
+            return self.after_ref_change(format!("{nothing}{back}"));
         }
         // No operation in progress: it is over. The branch moved: picked.
         // It did not: git refused, and says why.
@@ -282,14 +395,22 @@ impl App {
                         branch: state.branch.clone(),
                         before: state.before.clone(),
                         after: after.clone(),
-                        what: format!("Cherry-picked {hash}"),
+                        what: format!("{} {hash}", if revert { "Reverted" } else { "Cherry-picked" }),
                     },
                 );
                 self.after_ref_change(format!(
-                    "Picked {hash} into {} (now {}).{back} U: undo",
+                    "{} {} (now {}).{back} U: undo",
+                    if revert { format!("Reverted {hash} on") } else { format!("Picked {hash} into") },
                     state.branch,
                     short(&after)
                 ));
+            }
+            // A revert with nothing left to take back starts nothing:
+            // git only says so (a cherry-pick stays open, see above).
+            // ponytail: git's English text; under another locale this
+            // falls through to "Revert failed" with git's own line.
+            _ if revert && said.contains("nothing to commit") => {
+                self.after_ref_change(format!("{nothing}{back}"));
             }
             _ => {
                 // git's own reason is its `error:` line; the last line is
@@ -298,7 +419,10 @@ impl App {
                     .or_else(|| said.lines().last())
                     .unwrap_or("git gave no reason")
                     .to_string();
-                self.after_ref_change(format!("Cherry-pick failed, nothing changed: {said}.{back}"));
+                self.after_ref_change(format!(
+                    "{} failed, nothing changed: {said}.{back}",
+                    if revert { "Revert" } else { "Cherry-pick" }
+                ));
             }
         }
     }
@@ -338,14 +462,20 @@ impl App {
         lines.push("stopped on a conflict.".into());
         lines.extend(conflict_lines(&files));
         self.open_choice(RefChoice {
-            title: format!("Cherry-pick into {}: conflict", state.branch),
+            title: format!("{}: conflict", heading(state.operation, &state.branch)),
             lines,
             input: None,
             cursor: 0,
             error: None,
             options: vec![
                 option("Continue          (needs every conflict resolved)", ChoiceAction::PickContinue),
-                option("Cancel the pick   (everything as it was before)", ChoiceAction::PickAbort),
+                option(
+                    match state.operation {
+                        Operation::Pick => "Cancel the pick   (everything as it was before)",
+                        Operation::Revert => "Cancel the revert (everything as it was before)",
+                    },
+                    ChoiceAction::PickAbort,
+                ),
                 option("Decide later      (c reopens this)", ChoiceAction::Cancel),
             ],
             // With conflicts open the safe answer is the one that waits.
@@ -369,9 +499,9 @@ impl App {
             )));
         }
         self.start_net_job(
-            format!("Cherry-picking into {}: continuing", state.branch),
+            format!("{}: continuing", heading(state.operation, &state.branch)),
             NetDone::PickStep,
-            git::continue_pick,
+            move |repo| git::continue_pick(repo, state.operation),
         );
     }
 
@@ -381,14 +511,15 @@ impl App {
         let Some(state) = self.pick_state.clone() else {
             return;
         };
-        if let Err(e) = git::abort_pick(&repo) {
+        if let Err(e) = git::abort_pick(&repo, state.operation) {
             // Still unfinished: the state stays, so does the stash.
-            self.status_message = Some(format!("The cherry-pick could not be aborted: {e}"));
+            self.status_message = Some(format!("The {} could not be aborted: {e}", state.operation.verb()));
             return;
         }
         let back = self.end_pick_state(&state);
         self.after_ref_change(format!(
-            "Cherry-pick cancelled: {} is as it was before.{back}",
+            "{} cancelled: {} is as it was before.{back}",
+            if state.operation == Operation::Revert { "Revert" } else { "Cherry-pick" },
             state.branch
         ));
     }
@@ -790,5 +921,227 @@ mod tests {
         assert!(status(&app).starts_with("Cherry-pick failed, nothing changed"), "{}", status(&app));
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited here\n", "the stash is back");
         cleanup(&dir);
+    }
+
+    // ── Revert (G-0044) ──────────────────────────────────────────────────
+
+    /// The commit list read from the repository, the cursor on the commit
+    /// with this subject.
+    fn on_list_commit(app: &mut App, dir: &Path, subject: &str) {
+        let commits = git::load_commits(dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        let idx = (app.commits.iter())
+            .position(|commit| commit.message == subject)
+            .unwrap_or_else(|| panic!("no commit {subject:?}"));
+        app.select_commit_idx(idx);
+    }
+
+    /// `R` on a commit of the list asks, makes the reverting commit, keeps
+    /// the uncommitted changes, and `U` takes it back. A commit whose
+    /// changes are gone already is said to be so. The menu asks the same.
+    #[test]
+    fn r_asks_reverts_and_can_be_undone() {
+        let (mut app, dir) = app("revert-plain");
+        let before = head(&dir);
+        std::fs::write(dir.join("a.txt"), "edited here\n").unwrap();
+        on_list_commit(&mut app, &dir, "main two");
+        press(&mut app, KeyCode::Char('R'));
+        let (text, yes) = question(&app);
+        assert!(text.starts_with("Revert on main?\n"), "{text}");
+        assert!(text.contains("\"main two\"") && text.contains("A new commit takes its changes back."), "{text}");
+        assert!(text.contains("Your 1 uncommitted change is stashed first"), "{text}");
+        assert!(yes);
+        // No: nothing happens.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(head(&dir), before);
+
+        // From the menu: the same question.
+        let menu = app.commit_list_context_actions();
+        assert!(menu.contains(&crate::app::models::ContextMenuAction::RevertCommit));
+        app.ask_revert();
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert!(status(&app).starts_with("Reverted "), "{}", status(&app));
+        assert!(status(&app).contains(" on main (now "), "{}", status(&app));
+        assert!(status(&app).ends_with("Your changes are back. U: undo"), "{}", status(&app));
+        assert_eq!(git::count_commits(&dir, &[&format!("{before}..main")]), 1);
+        assert_eq!(git::commit_summary(&dir, "main").unwrap().split('"').nth(1), Some("Revert "));
+        assert!(!dir.join("b.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited here\n");
+        assert!(git::list_stashes(&dir).unwrap().is_empty());
+        assert!(app.pick_state.is_none() && !dir.join(".git/ghh/pick.json").exists());
+        let entry = app.undo.entries().last().unwrap().clone();
+        assert!(entry.action.title().starts_with("Reverted "), "{}", entry.action.title());
+        let reverted = head(&dir);
+
+        // The same commit once more: nothing is left of it to take back.
+        on_list_commit(&mut app, &dir, "main two");
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert!(status(&app).starts_with("Nothing reverted: the changes of "), "{}", status(&app));
+        assert!(status(&app).contains("are already gone. Your changes are back."), "{}", status(&app));
+        assert_eq!(head(&dir), reverted);
+        assert_eq!(git::operation_in_progress(&dir), None);
+        assert!(app.pick_state.is_none() && git::list_stashes(&dir).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited here\n");
+
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(head(&dir), before);
+        assert!(dir.join("b.txt").exists());
+        cleanup(&dir);
+    }
+
+    /// What `R` does not revert, with the reason; nothing is touched.
+    #[test]
+    fn r_says_why_it_does_not_revert() {
+        let (mut app, dir) = app("revert-refusals");
+        run(&dir, &["merge", "-q", "--no-ff", "--no-edit", "topic"]);
+        let before = head(&dir);
+
+        on_list_commit(&mut app, &dir, "Merge branch 'topic'");
+        press(&mut app, KeyCode::Char('R'));
+        assert!(
+            status(&app).ends_with("is a merge: not reverted. git cannot tell which side to take back."),
+            "{}",
+            status(&app)
+        );
+
+        // The row of the uncommitted changes is no commit.
+        std::fs::write(dir.join("a.txt"), "edited here\n").unwrap();
+        on_list_commit(&mut app, &dir, "main two");
+        app.set_working_tree(git::load_status(&dir).unwrap());
+        let row = (app.visible.iter())
+            .position(|row| matches!(row, crate::app::models::VisibleRow::WorkingTree))
+            .expect("the row of the uncommitted changes");
+        app.list_state.select(Some(row));
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(status(&app), "No commit selected.");
+        run(&dir, &["checkout", "-q", "a.txt"]);
+
+        // A commit the branch no longer has (reset outside, list not read again).
+        on_list_commit(&mut app, &dir, "topic two");
+        run(&dir, &["reset", "-q", "--hard", "HEAD^"]);
+        press(&mut app, KeyCode::Char('R'));
+        assert!(status(&app).ends_with("is not on main: not reverted."), "{}", status(&app));
+        run(&dir, &["reset", "-q", "--hard", &before]);
+
+        run(&dir, &["checkout", "-q", "--detach"]);
+        on_list_commit(&mut app, &dir, "main two");
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(status(&app), "Not on a branch (detached HEAD): nothing to revert on.");
+        run(&dir, &["checkout", "-q", "main"]);
+
+        // A merge somebody started: nothing is reverted into it.
+        run(&dir, &["checkout", "-q", "-b", "other", "v1"]);
+        std::fs::write(dir.join("b.txt"), "other's b\n").unwrap();
+        run(&dir, &["add", "b.txt"]);
+        run(&dir, &["commit", "-qm", "other writes b"]);
+        run(&dir, &["checkout", "-q", "main"]);
+        assert!(!std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["merge", "other"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(status(&app), "Cannot revert: a merge is in progress. Finish or abort it first.");
+        run(&dir, &["merge", "--abort"]);
+        assert_eq!(head(&dir), before);
+        assert!(matches!(app.mode(), Mode::Normal));
+        cleanup(&dir);
+    }
+
+    /// A revert that stops on a conflict: the popup, the notice, found by
+    /// a new ghh, cancelled back to exactly before; then resolved and
+    /// continued with `c`. A cherry-pick's key does not start a second
+    /// operation meanwhile.
+    #[test]
+    fn revert_conflict_is_cancelled_or_continued() {
+        let (mut app, dir) = app("revert-conflict");
+        // "main two" wrote b.txt; a later commit writes it again.
+        std::fs::write(dir.join("b.txt"), "changed since\n").unwrap();
+        run(&dir, &["commit", "-qam", "main three"]);
+        std::fs::write(dir.join("a.txt"), "edited here\n").unwrap();
+        let before = head(&dir);
+
+        on_list_commit(&mut app, &dir, "main two");
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        let (title, text, labels, selected) = popup(&app);
+        assert_eq!(title, "Revert on main: conflict");
+        assert!(text.contains("\"main two\"") && text.contains("In conflict: b.txt"), "{text}");
+        assert!(labels[1].starts_with("Cancel the revert"), "{labels:?}");
+        assert_eq!(selected, 2);
+        let state = app.pick_state.clone().unwrap();
+        assert_eq!(state.operation, Operation::Revert);
+        assert!(state.stash.is_some());
+        assert_eq!(
+            app.unfinished_notice().as_deref(),
+            Some("Revert on main is unfinished (stopped on a conflict). c: continue or cancel")
+        );
+        assert_eq!(app.how_to_end_operation(), "c continues or cancels the revert.");
+        press(&mut app, KeyCode::Enter);
+
+        // A second revert is not started over it.
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        on_list_commit(&mut app, &dir, "main three");
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(
+            status(&app),
+            "Cannot revert: a revert is in progress. c continues or cancels the revert."
+        );
+
+        // Another start of ghh knows which operation it was; cancel.
+        let mut again = fresh(&dir);
+        assert_eq!(again.pick_state, Some(state));
+        press(&mut again, KeyCode::Char('c'));
+        assert_eq!(popup(&again).0, "Revert on main: conflict");
+        choose(&mut again, 1);
+        assert_eq!(head(&dir), before);
+        assert_eq!(git::operation_in_progress(&dir), None);
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "changed since\n");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited here\n");
+        assert!(git::list_stashes(&dir).unwrap().is_empty());
+        assert!(again.pick_state.is_none() && !dir.join(".git/ghh/pick.json").exists());
+        assert!(
+            status(&again).starts_with("Revert cancelled: main is as it was before. Your changes are back."),
+            "{}",
+            status(&again)
+        );
+
+        // Again, resolved this time and continued.
+        let mut app = fresh(&dir);
+        on_list_commit(&mut app, &dir, "main two");
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        press(&mut app, KeyCode::Esc);
+        std::fs::write(dir.join("b.txt"), "resolved\n").unwrap();
+        run(&dir, &["add", "b.txt"]);
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(popup(&app).3, 0, "nothing in conflict: Continue is on offer");
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert_eq!(git::operation_in_progress(&dir), None);
+        assert!(app.pick_state.is_none());
+        assert_eq!(git::count_commits(&dir, &[&format!("{before}..main")]), 1);
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "resolved\n");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited here\n");
+        assert!(status(&app).starts_with("Reverted "), "{}", status(&app));
+        cleanup(&dir);
+    }
+
+    /// A state file of before G-0044 names no operation: a cherry-pick.
+    #[test]
+    fn state_without_operation_is_a_pick() {
+        let state: PickState =
+            serde_json::from_str(r#"{"branch":"main","hash":"abc","before":"def","stash":null}"#).unwrap();
+        assert_eq!(state.operation, Operation::Pick);
     }
 }

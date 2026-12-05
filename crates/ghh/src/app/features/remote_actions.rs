@@ -103,7 +103,7 @@ pub(crate) enum NetDone {
     UndoDone { id: String },
     /// A rebase / merge step of a pull ended: see how.
     PullStep,
-    /// A cherry-pick, or its continuation, ended: see how.
+    /// A cherry-pick or a revert, or its continuation, ended: see how.
     PickStep,
     /// The fetch of a pull (`F`): go on with the pull itself.
     Pull {

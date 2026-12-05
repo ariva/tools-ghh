@@ -112,6 +112,87 @@ pub fn stash_drop(repo_path: &Path, entry: &StashEntry) -> Result<()> {
     run(repo_path, &["stash", "drop", &entry.name]).map(drop)
 }
 
+/// The untracked files a stash holds (it was made with `-u`): path, and
+/// the hash of the content. Empty for a stash without any.
+pub fn stash_new_files(repo_path: &Path, hash: &str) -> Vec<(String, String)> {
+    // The third parent of a stash commit is a commit of the untracked
+    // files alone; most stashes have none.
+    let Ok(out) = run(repo_path, &["ls-tree", "-r", "-z", &format!("{hash}^3")]) else {
+        return Vec::new();
+    };
+    out.split('\0')
+        .filter_map(|record| {
+            // `<mode> blob <hash>\t<path>`
+            let (meta, path) = record.split_once('\t')?;
+            Some((path.to_string(), meta.split(' ').nth(2)?.to_string()))
+        })
+        .collect()
+}
+
+/// After a `stash_apply` without pop: a file of the stash that is no
+/// longer as the apply left it, when there is one. `after` is the
+/// snapshot taken after the apply (`None`: the tree was as HEAD then),
+/// `paths` the tracked files of the stash, `new_files` its untracked ones
+/// (`stash_new_files`).
+pub fn applied_changed_since(
+    repo_path: &Path,
+    after: Option<&str>,
+    paths: &[String],
+    new_files: &[(String, String)],
+) -> Option<String> {
+    let root = crate::git::worktree_root(repo_path)?;
+    // Everything that differs from the snapshot, then the stash's files
+    // among it: `git diff` takes no list of paths on its input.
+    let differs = run(
+        &root,
+        &["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z", after.unwrap_or("HEAD")],
+    )
+    .unwrap_or_default();
+    let of_stash: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    if let Some(changed) = differs.split('\0').find(|path| of_stash.contains(path)) {
+        return Some(changed.to_string());
+    }
+    // An untracked file is in no snapshot: its content is compared. One
+    // that was deleted since is not in the way of anything.
+    let there: Vec<&(String, String)> = new_files.iter().filter(|(path, _)| root.join(path).is_file()).collect();
+    if there.is_empty() {
+        return None;
+    }
+    // ponytail: the paths go as arguments; a stash with tens of thousands
+    // of untracked files needs `--stdin-paths` instead.
+    let mut args = vec!["hash-object", "--"];
+    args.extend(there.iter().map(|(path, _)| path.as_str()));
+    let hashes = run(&root, &args).ok()?;
+    (there.iter().zip(hashes.lines()))
+        .find(|((_, was), now)| was != now)
+        .map(|((path, _), _)| path.clone())
+}
+
+/// Take the changes of an applied stash out of the working tree again.
+/// The tracked files `paths` are written as `before` has them (the
+/// snapshot taken before the apply; `None`: as HEAD), their index entries
+/// too; the untracked files the stash brought are deleted. The caller
+/// checked `applied_changed_since`: what is overwritten here is what the
+/// apply wrote.
+pub fn unapply_stash(repo_path: &Path, before: Option<&str>, paths: &[String], new_files: &[String]) -> Result<()> {
+    if !paths.is_empty() {
+        // The files first: a file the stash added is known to git only
+        // through the index, which the second step takes it out of.
+        crate::git::restore_worktree(repo_path, Some(before.unwrap_or("HEAD")), paths)?;
+        // The second parent of a snapshot is the index of that moment.
+        let index = before.map_or("HEAD".to_string(), |before| format!("{before}^2"));
+        crate::git::restore_index(repo_path, &index, paths)?;
+    }
+    let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+    for path in new_files {
+        match std::fs::remove_file(root.join(path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// `stash@{n}` is positional: refuse to act if another process shifted the
 /// stack since we listed it, or we would pop/drop the wrong stash.
 fn ensure_unshifted(repo_path: &Path, entry: &StashEntry) -> Result<()> {

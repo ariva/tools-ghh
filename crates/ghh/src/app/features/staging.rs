@@ -1229,7 +1229,17 @@ impl App {
             false => (git::stash_changes(&repo, &name), "Stashed"),
         };
         let said = match stashed {
-            Ok(Some(_)) => format!("{what}: {name}. S shows the stashes."),
+            Ok(Some(hash)) => {
+                self.undo.record(
+                    &repo,
+                    crate::app::features::undo::UndoAction::Stashed {
+                        hash,
+                        message: name.clone(),
+                        staged_only,
+                    },
+                );
+                format!("{what}: {name}. S shows the stashes. U: undo")
+            }
             Ok(None) if staged_only => NOTHING_STAGED_TO_STASH.into(),
             Ok(None) => NOTHING_TO_STASH.into(),
             Err(e) => {
@@ -1393,14 +1403,11 @@ impl App {
             format!("{staged} file{} staged.", if staged == 1 { "" } else { "s" }),
             "The commit keeps its message, gets a new hash.".into(),
         ];
-        // What the user should know before saying Yes: no undo on a
-        // detached HEAD, the commit is on the remote already, or nobody
-        // can tell whether it is.
+        // What the user should know before saying Yes: the commit is on
+        // the remote already, or nobody can tell whether it is. (A
+        // detached HEAD has no upstream to ask about.)
         match (&branch, &upstream, &pushed) {
-            (None, ..) => {
-                lines.push(String::new());
-                lines.push("HEAD is detached: no undo for this.".into());
-            }
+            (None, ..) => {}
             (_, _, Some(name)) => {
                 lines.push(String::new());
                 lines.push(fit(format!("It is already on {name}: rewriting it")));
@@ -1413,10 +1420,8 @@ impl App {
             }
             _ => {}
         }
-        if branch.is_some() {
-            lines.push(String::new());
-            lines.push("U can undo this.".into());
-        }
+        lines.push(String::new());
+        lines.push("U can undo this.".into());
         let danger = pushed.is_some();
         // `-y` answers a plain question, never a DANGER one.
         if self.yes && !danger {
@@ -1454,16 +1459,23 @@ impl App {
         };
         let short = |hash: &str| hash[..7.min(hash.len())].to_string();
         let branch = git::current_branch(&repo);
-        if let Some(branch) = &branch {
-            self.undo.record(
-                &repo,
-                crate::app::features::undo::UndoAction::Amended {
+        use crate::app::features::undo::UndoAction;
+        self.undo.record(
+            &repo,
+            match &branch {
+                Some(branch) => UndoAction::Amended {
                     branch: branch.clone(),
                     before: before.clone(),
                     after: after.clone(),
                 },
-            );
-        }
+                None => UndoAction::DetachedMoved {
+                    before: before.clone(),
+                    after: after.clone(),
+                    what: format!("Put staged changes into {}", short(&after)),
+                    staged: true,
+                },
+            },
+        );
         // On the remote as it was: the branch and the remote differ now.
         let differs = (branch.as_deref())
             .and_then(|branch| git::upstream_of(&repo, branch))
@@ -1476,10 +1488,9 @@ impl App {
         self.staging = None;
         self.nav.reset(Mode::Normal);
         self.status_message = Some(format!(
-            "Staged changes put into the last commit: {} is {} now.{differs}{}{lost}",
+            "Staged changes put into the last commit: {} is {} now.{differs} U: undo{lost}",
             short(&before),
             short(&after),
-            if branch.is_some() { " U: undo" } else { "" }
         ));
         self.event_bus.emit(AppEvent::Action {
             kind: ActionKind::CommitCreated,
@@ -1505,8 +1516,10 @@ impl App {
             self.refresh_staging();
             return false;
         }
+        let before = git::head_commit_hash(&self.repo_path);
         match git::commit_staged(&self.repo_path, &msg) {
             Ok(()) => {
+                let undo = if self.record_commit(before) { " U: undo" } else { "" };
                 self.remember_message(&msg);
                 let lost = match git::load_commits(&self.repo_path, self.commit_sort) {
                     Ok(commits) => self.replace_commits(commits),
@@ -1514,7 +1527,7 @@ impl App {
                 };
                 self.staging = None;
                 self.nav.reset(Mode::Normal);
-                self.status_message = Some(format!("Committed successfully.{lost}"));
+                self.status_message = Some(format!("Committed successfully.{undo}{lost}"));
                 self.event_bus.emit(AppEvent::Action {
                     kind: ActionKind::CommitCreated,
                     screen: self.current_screen(),
@@ -2672,6 +2685,90 @@ mod tests {
         git::head_commit_hash(dir).unwrap()
     }
 
+    /// A commit made from staging is recorded: `U` takes it back and
+    /// leaves its changes staged. Not while another commit is on top; a
+    /// commit that was pushed is taken back here only, and the question
+    /// says that the remote keeps it.
+    #[test]
+    fn u_takes_a_commit_back_and_leaves_its_changes_staged() {
+        use crate::app::features::undo::UndoAction;
+        let dir = dirty("staging-commit-undo");
+        let mut app = open(&dir);
+        let before = head(&dir);
+        run(&dir, &["add", "a.txt"]);
+        app.execute_commit("change a".into());
+        let made = head(&dir);
+        assert_ne!(made, before, "{:?}", app.status_message);
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(
+            entry.action,
+            UndoAction::Committed {
+                branch: "main".into(),
+                before: before.clone(),
+                after: made.clone(),
+            }
+        );
+        assert_eq!(entry.action.title(), format!("Committed {} on main", &made[..7]));
+        assert_eq!(entry.action.blocked(&dir), None);
+
+        run(&dir, &["commit", "-q", "--allow-empty", "-m", "on top"]);
+        let why = entry.action.blocked(&dir).unwrap();
+        assert!(why.contains("main has moved since the commit"), "{why}");
+        run(&dir, &["reset", "-q", "--soft", "HEAD~1"]);
+
+        run(&dir, &["push", "-q", "-u", "origin", "main"]);
+        app.request_undo();
+        let (text, danger, yes) = question(&app);
+        assert!(!danger && yes);
+        assert!(text.contains("origin/main has the commit and keeps it:"), "{text}");
+        assert!(text.contains("the changes of the commit are staged"), "{text}");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(head(&dir), before, "{:?}", app.status_message);
+        assert!(git::has_staged_changes(&dir));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
+    /// A stash made from staging is recorded: `U` pops it. One of the
+    /// staged changes alone comes back staged. A stash that left the list
+    /// meanwhile cannot be popped, and the entry says so.
+    #[test]
+    fn u_pops_a_stash_made_from_staging() {
+        let dir = dirty("staging-stash-undo");
+        let mut app = open(&dir);
+        let undo = |app: &mut App| {
+            app.request_undo();
+            key(app, KeyCode::Enter);
+        };
+        run(&dir, &["add", "a.txt"]);
+        app.execute_stash("half", true);
+        assert!(!git::has_staged_changes(&dir));
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(entry.action.title(), "Stashed staged changes \"half\"");
+        undo(&mut app);
+        assert!(git::has_staged_changes(&dir), "staged again: {:?}", app.status_message);
+        assert_eq!(app.staging.as_ref().unwrap().status_msg, None, "the line of the undo is not hidden");
+        assert!(app.status_message.as_deref().is_some_and(|said| said.starts_with("Undone: ")));
+        assert!(stashes(&dir).is_empty());
+        assert_eq!(app.undo.len(), 0);
+
+        app.execute_stash("all", false);
+        assert_ne!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n");
+        assert_eq!(app.undo.last().unwrap().action.title(), "Stashed \"all\"");
+        undo(&mut app);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n");
+        assert!(stashes(&dir).is_empty());
+
+        app.execute_stash("gone", false);
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(entry.action.blocked(&dir), None);
+        run(&dir, &["stash", "drop", "-q"]);
+        let why = entry.action.blocked(&dir).unwrap();
+        assert!(why.contains("no longer in the stash list"), "{why}");
+        cleanup(&dir);
+    }
+
     /// A repository with one changed file, one deleted and one new.
     fn dirty(name: &str) -> PathBuf {
         let dir = repo(name);
@@ -2759,7 +2856,7 @@ mod tests {
         ctrl(&mut app, 's');
         key(&mut app, KeyCode::Enter); // Yes
         assert!(app.staging.is_none() && matches!(app.mode(), Mode::Normal));
-        assert_eq!(app.status_message.as_deref(), Some("Committed successfully."));
+        assert_eq!(app.status_message.as_deref(), Some("Committed successfully. U: undo"));
         assert_eq!(git::ref_hash(&dir, "HEAD~1"), Some(before));
         assert_eq!(git::last_commit(&dir).unwrap().subject, "change a");
         let files = git::files_between(&dir, "HEAD~1", "HEAD");
@@ -2919,8 +3016,8 @@ mod tests {
 
     /// The fixup question says what is known about the commit: on a
     /// branch that tracks nothing it cannot tell whether it is pushed;
-    /// somebody else's commit is said so; on a detached HEAD there is no
-    /// undo, and none is recorded.
+    /// somebody else's commit is said so. On a detached HEAD the fixup is
+    /// recorded too: `U` puts HEAD back and leaves the changes staged.
     #[test]
     fn the_fixup_question_says_what_is_known_about_the_commit() {
         let dir = repo("fixup-question");
@@ -2945,14 +3042,26 @@ mod tests {
         key(&mut app, KeyCode::Char('m'));
         let (text, danger, _) = question(&app);
         assert!(!danger);
-        assert!(text.contains("HEAD is detached: no undo for this."), "{text}");
-        assert!(!text.contains("U can undo this."), "{text}");
+        assert!(!text.contains("no undo"), "{text}");
+        assert!(text.contains("U can undo this."), "{text}");
         key(&mut app, KeyCode::Char('y'));
-        assert_ne!(head(&dir), before);
-        assert_eq!(app.undo.len(), 0, "nothing to go back to by name");
+        let after = head(&dir);
+        assert_ne!(after, before);
         let status = app.status_message.clone().unwrap();
         assert!(status.starts_with("Staged changes put into the last commit:"), "{status}");
-        assert!(!status.contains("U: undo"), "{status}");
+        assert!(status.contains("U: undo"), "{status}");
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(
+            entry.action.title(),
+            format!("Put staged changes into {} on a detached HEAD", &after[..7])
+        );
+        // U: HEAD on the commit as it was, still detached, the changes staged.
+        app.request_undo();
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(head(&dir), before, "{:?}", app.status_message);
+        assert_eq!(git::current_branch(&dir), None);
+        assert!(git::has_staged_changes(&dir));
+        assert_eq!(app.undo.len(), 0);
         cleanup(&dir);
     }
 
@@ -3034,7 +3143,7 @@ mod tests {
         type_text(&mut app, "Work on the parser");
         key(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode(), Mode::Staging));
-        assert_eq!(said(&app), "Stashed: Work on the parser. S shows the stashes.");
+        assert_eq!(said(&app), "Stashed: Work on the parser. S shows the stashes. U: undo");
         assert_eq!(stashes(&dir).len(), 1);
         assert!(stashes(&dir)[0].ends_with("Work on the parser"), "{:?}", stashes(&dir));
         assert!(dir.join("n.txt").exists(), "a new file that is not staged stays");
@@ -3077,7 +3186,7 @@ mod tests {
         let mut app = open(&dir);
         key(&mut app, KeyCode::Char('W'));
         key(&mut app, KeyCode::Enter);
-        assert_eq!(said(&app), "Stashed: ghh: stash of main. S shows the stashes.");
+        assert_eq!(said(&app), "Stashed: ghh: stash of main. S shows the stashes. U: undo");
         assert!(stashes(&dir)[0].ends_with("ghh: stash of main"), "{:?}", stashes(&dir));
 
         // A merge that stops on a conflict.
@@ -3123,7 +3232,7 @@ mod tests {
         type_text(&mut app, "half");
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Enter);
-        assert_eq!(said(&app), "Stashed staged changes: half. S shows the stashes.");
+        assert_eq!(said(&app), "Stashed staged changes: half. S shows the stashes. U: undo");
         assert!(stashes(&dir)[0].ends_with("half"), "{:?}", stashes(&dir));
         assert!(!git::has_staged_changes(&dir));
         assert_ne!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "changed\n", "a.txt is in the stash");

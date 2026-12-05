@@ -139,6 +139,58 @@ pub enum UndoAction {
         /// As the status names them, from the root of the working tree.
         paths: Vec<String>,
     },
+    /// A stash was popped: it left the list, its changes are in the
+    /// working tree. Its commit, and its message for putting it back.
+    StashPopped {
+        hash: String,
+        message: String,
+    },
+    /// A commit was made from staging on `branch`: `before` is its
+    /// parent, `after` the commit.
+    Committed {
+        branch: String,
+        before: String,
+        after: String,
+    },
+    /// A stash was made from staging. `staged_only`: of the staged
+    /// changes alone, so the undo puts them back staged.
+    Stashed {
+        hash: String,
+        message: String,
+        staged_only: bool,
+    },
+    /// A stash was applied and kept in the list. For taking its changes
+    /// out again: snapshots of the uncommitted changes before and after
+    /// the apply (`None`: there were none, the tree was as HEAD), the
+    /// tracked files of the stash, and the untracked files it brought
+    /// with the hash of their content.
+    StashApplied {
+        stash: String,
+        message: String,
+        before: Option<String>,
+        after: Option<String>,
+        paths: Vec<String>,
+        new_files: Vec<(String, String)>,
+    },
+    /// A push created `full_ref` on `remote`, holding `object` (a commit,
+    /// or a tag object). `tracking`: the local branch that tracks it since
+    /// that push.
+    Pushed {
+        remote: String,
+        full_ref: String,
+        object: String,
+        tracking: Option<String>,
+    },
+    /// On a detached HEAD: an edit, a squash, a move, a fixup or a new
+    /// commit took HEAD from `before` to `after`. `what`: "Edited commit
+    /// a1b2c3d". `staged`: the undo leaves the changes staged (a fixup, a
+    /// commit); else it is a rewrite and nothing is left over.
+    DetachedMoved {
+        before: String,
+        after: String,
+        what: String,
+        staged: bool,
+    },
 }
 
 /// "a.txt" for one path, "3 files" for more.
@@ -207,13 +259,28 @@ impl UndoAction {
                 remote, full_ref, ..
             } => format!("Force-pushed {} to {remote}", ref_words(full_ref)),
             Self::Discarded { paths, .. } => format!("Discarded changes of {}", files_words(paths)),
+            Self::StashPopped { hash, message } => {
+                format!("Popped stash {} \"{message}\"", short(hash))
+            }
+            Self::Committed { branch, after, .. } => format!("Committed {} on {branch}", short(after)),
+            Self::Stashed { message, staged_only, .. } => match staged_only {
+                true => format!("Stashed staged changes \"{message}\""),
+                false => format!("Stashed \"{message}\""),
+            },
+            Self::DetachedMoved { what, .. } => format!("{what} on a detached HEAD"),
+            Self::Pushed { remote, full_ref, .. } => {
+                format!("Pushed {} to {remote} (new there)", ref_words(full_ref))
+            }
+            Self::StashApplied { stash, message, .. } => {
+                format!("Applied stash {} \"{message}\"", short(stash))
+            }
         }
     }
 
     /// The undo reaches the remote: it needs the network, runs in the
     /// background, and asks with a DANGER confirm.
     pub fn is_remote(&self) -> bool {
-        matches!(self, Self::RemoteDeleted { .. } | Self::ForcePushed { .. })
+        matches!(self, Self::RemoteDeleted { .. } | Self::ForcePushed { .. } | Self::Pushed { .. })
     }
 
     /// The files this entry is about, for the Changes pane: the changes
@@ -228,7 +295,8 @@ impl UndoAction {
             }
             Self::TagDeleted { object, .. }
             | Self::TagCreated { object, .. }
-            | Self::RemoteDeleted { object, .. } => Some(ChangesOf::Commit(object.clone())),
+            | Self::RemoteDeleted { object, .. }
+            | Self::Pushed { object, .. } => Some(ChangesOf::Commit(object.clone())),
             Self::Switched {
                 from,
                 to,
@@ -251,10 +319,15 @@ impl UndoAction {
             // what the rewrite changed in the files (often nothing).
             Self::Amended { before, after, .. }
             | Self::ForcePushed { before, after, .. }
-            | Self::Rewrote { before, after, .. } => {
+            | Self::Rewrote { before, after, .. }
+            | Self::Committed { before, after, .. }
+            | Self::DetachedMoved { before, after, .. } => {
                 Some(ChangesOf::Between(before.clone(), after.clone()))
             }
-            Self::StashDropped { hash, .. } => Some(ChangesOf::Stash(hash.clone())),
+            Self::StashDropped { hash, .. }
+            | Self::StashPopped { hash, .. }
+            | Self::Stashed { hash, .. }
+            | Self::StashApplied { stash: hash, .. } => Some(ChangesOf::Stash(hash.clone())),
             // What the discard threw away, and no more: of these files,
             // what the working tree had over the index (the second parent
             // of a snapshot is the index of that moment). The snapshot
@@ -318,6 +391,27 @@ impl UndoAction {
             Self::Discarded { paths, .. } => {
                 format!("Puts the changes of {} back, not staged.", files_words(paths))
             }
+            Self::StashPopped { .. } => {
+                "Puts it back into the stash list; the working tree stays as it is.".into()
+            }
+            Self::Committed { branch, before, .. } => format!(
+                "Moves {branch} back to {}; the changes of the commit are staged.",
+                short(before)
+            ),
+            Self::Stashed { staged_only, .. } => match staged_only {
+                true => "Pops the stash: the changes are staged again.".into(),
+                false => "Pops the stash: the changes are in the working tree again.".into(),
+            },
+            Self::StashApplied { .. } => {
+                "Takes its changes out of the working tree again; the stash stays in the list.".into()
+            }
+            Self::Pushed { remote, .. } => {
+                format!("Deletes it on {remote} again (needs the network).")
+            }
+            Self::DetachedMoved { before, staged, .. } => match staged {
+                true => format!("Moves HEAD back to {}; the changes are staged.", short(before)),
+                false => format!("Moves HEAD back to {}: the history as it was.", short(before)),
+            },
         }
     }
 
@@ -450,6 +544,73 @@ impl UndoAction {
                     }
                 ),
             )],
+            Self::StashPopped { hash, message } => vec![step(
+                "put the stash back into the stash list; the working tree is not touched".into(),
+                format!("git stash store -m \"{message}\" {}", short(hash)),
+            )],
+            Self::Committed { branch, before, .. } => vec![step(
+                format!("move {branch} back to {}; the changes of the commit stay, staged", short(before)),
+                format!("git reset --soft {}", short(before)),
+            )],
+            Self::Stashed { hash, staged_only, .. } => vec![step(
+                "apply the stash and drop it".into(),
+                format!(
+                    "git stash pop{}  (stash {})",
+                    if *staged_only { " --index" } else { "" },
+                    short(hash)
+                ),
+            )],
+            Self::StashApplied { before, paths, new_files, .. } => {
+                let source = before.as_deref().map_or("HEAD", short);
+                let mut steps = Vec::new();
+                if !paths.is_empty() {
+                    steps.push(step(
+                        format!("write {} as before the apply", files_words(paths)),
+                        format!("git restore --source={source} --worktree -- <the files>"),
+                    ));
+                    steps.push(step(
+                        "put their index entries back as well".into(),
+                        match before {
+                            Some(before) => format!("git restore --source={}^2 --staged -- <the files>", short(before)),
+                            None => "git restore --source=HEAD --staged -- <the files>".into(),
+                        },
+                    ));
+                }
+                if !new_files.is_empty() {
+                    steps.push(step(
+                        format!(
+                            "delete the {} new file{} the stash brought",
+                            new_files.len(),
+                            if new_files.len() == 1 { "" } else { "s" }
+                        ),
+                        "rm <the files>".into(),
+                    ));
+                }
+                steps
+            }
+            Self::Pushed { remote, full_ref, object, tracking } => {
+                let mut steps = vec![step(
+                    format!("delete {} on {remote}, if it is still where the push left it", ref_words(full_ref)),
+                    format!("git push --force-with-lease={full_ref}:{} {remote} :{full_ref}", short(object)),
+                )];
+                if let Some(branch) = tracking {
+                    steps.push(step(
+                        format!("remove the upstream of {branch}"),
+                        format!("git branch --unset-upstream {branch}"),
+                    ));
+                }
+                steps
+            }
+            Self::DetachedMoved { before, staged, .. } => vec![match staged {
+                true => step(
+                    format!("move HEAD back to {}; the changes stay, staged", short(before)),
+                    format!("git reset --soft {}", short(before)),
+                ),
+                false => step(
+                    format!("move HEAD back to {}, keeping uncommitted changes", short(before)),
+                    format!("git reset --keep {}", short(before)),
+                ),
+            }],
             Self::TagRenamed { old, new } => vec![
                 step(
                     format!("point tag {old} at what {new} holds"),
@@ -484,6 +645,16 @@ impl UndoAction {
                 "nothing here; a remote that got the rewritten history keeps it (a push then asks about a force-push)",
             ),
             Self::StashDropped { .. } => Some("its place in the list: it comes back as the newest stash"),
+            Self::StashPopped { .. } => Some(
+                "its place in the list: it comes back as the newest stash; what the pop put into the files stays there",
+            ),
+            Self::Committed { .. } => Some("nothing here; a remote that got the commit keeps it"),
+            Self::Stashed { .. } => Some("nothing; when the stash does not apply cleanly it is kept and nothing is undone"),
+            Self::DetachedMoved { .. } => Some("nothing; HEAD stays detached"),
+            Self::Pushed { .. } => {
+                Some("what others pushed there after it: then the undo is refused, nothing is deleted")
+            }
+            Self::StashApplied { .. } => Some("nothing; the stash was never taken out of the list"),
             Self::Discarded { .. } => Some("nothing; staged changes and new files were never touched by the discard"),
             _ => None,
         }
@@ -550,6 +721,7 @@ impl UndoAction {
             Self::RemoteDeleted { remote, object, .. } => {
                 format!("Was at {} on {remote}", commit(object))
             }
+            Self::Pushed { remote, object, .. } => format!("{remote} got {}", commit(object)),
             Self::Amended { before, after, .. } => {
                 format!("Was {}, is {} now", commit(before), short(after))
             }
@@ -563,7 +735,18 @@ impl UndoAction {
                 commit(before),
                 short(after)
             ),
-            Self::StashDropped { hash, .. } => format!("Was {}", commit(hash)),
+            Self::StashDropped { hash, .. } | Self::StashPopped { hash, .. } => format!("Was {}", commit(hash)),
+            Self::Committed { branch, before, after } => format!(
+                "{branch} was at {}, is at {} now",
+                short(before),
+                commit(after)
+            ),
+            Self::Stashed { hash, .. } | Self::StashApplied { stash: hash, .. } => format!("Is {}", commit(hash)),
+            Self::DetachedMoved { before, after, .. } => format!(
+                "HEAD was at {}, is at {} now",
+                commit(before),
+                short(after)
+            ),
             Self::Discarded { paths, .. } => {
                 // A long list is not a line: the first few name it.
                 const NAMED: usize = 3;
@@ -576,7 +759,16 @@ impl UndoAction {
         }
     }
 
-    /// Commit that must outlive garbage collection for the undo to work.
+    /// Commits that must outlive garbage collection for the undo to work.
+    fn keep_hashes(&self) -> Vec<&str> {
+        // The snapshots of an apply are on no ref: both, when there are two.
+        if let Self::StashApplied { before, after, .. } = self {
+            return [before, after].into_iter().flatten().map(String::as_str).collect();
+        }
+        self.keep_hash().into_iter().collect()
+    }
+
+    /// `keep_hashes` of every kind that needs one commit at most.
     fn keep_hash(&self) -> Option<&str> {
         match self {
             Self::BranchDeleted { hash, .. } => Some(hash),
@@ -586,9 +778,10 @@ impl UndoAction {
             | Self::ResetSoft { before, .. }
             | Self::Amended { before, .. }
             | Self::Rewrote { before, .. }
+            | Self::DetachedMoved { before, .. }
             | Self::ForcePushed { before, .. } => Some(before),
-            // A dropped stash is on no ref at all.
-            Self::StashDropped { hash, .. } => Some(hash),
+            // A dropped or popped stash is on no ref at all.
+            Self::StashDropped { hash, .. } | Self::StashPopped { hash, .. } => Some(hash),
             // A snapshot is on no ref either.
             Self::Discarded { snapshot, .. } => Some(snapshot),
             Self::TagDeleted { object, .. } | Self::RemoteDeleted { object, .. } => Some(object),
@@ -642,8 +835,8 @@ impl UndoAction {
                 }
             }
             Self::Switched { from, to, .. } => {
-                // Going back is a switch: only from where the switch led, with a
-                // clean working tree.
+                // Going back is a switch: only from where the switch led.
+                // Uncommitted changes go along (`apply`).
                 let here = git::current_branch(repo).or_else(|| git::head_commit_hash(repo));
                 if let Some(operation) = git::operation_in_progress(repo) {
                     Some(format!("a {operation} is in progress"))
@@ -651,8 +844,6 @@ impl UndoAction {
                     Some(format!("you are no longer on {}", short_if_hash(to)))
                 } else if git::ref_hash(repo, from).is_none() {
                     Some(format!("{} does not exist any more", short_if_hash(from)))
-                } else if git::load_status(repo).is_ok_and(|files| !files.is_empty()) {
-                    Some("there are uncommitted changes: commit or stash them first".into())
                 } else {
                     None
                 }
@@ -707,6 +898,11 @@ impl UndoAction {
                 before,
                 after,
                 ..
+            }
+            | Self::Committed {
+                branch: name,
+                before,
+                after,
             } => {
                 if let Some(operation) = git::operation_in_progress(repo) {
                     Some(format!("a {operation} is in progress"))
@@ -719,6 +915,7 @@ impl UndoAction {
                             Self::Pulled { .. } => "pull",
                             Self::Amended { .. } => "fixup",
                             Self::Rewrote { .. } => "rewrite",
+                            Self::Committed { .. } => "commit",
                             _ => "reset",
                         }
                     ))
@@ -728,7 +925,48 @@ impl UndoAction {
                     None
                 }
             }
-            Self::StashDropped { hash, .. } => {
+            // Nothing here is needed for it; whether the remote still has
+            // what was pushed is asked when the undo runs.
+            Self::Pushed { .. } => None,
+            Self::DetachedMoved { before, after, .. } => {
+                if let Some(operation) = git::operation_in_progress(repo) {
+                    Some(format!("a {operation} is in progress"))
+                } else if let Some(branch) = git::current_branch(repo) {
+                    Some(format!("HEAD is on {branch} now, not detached"))
+                } else if git::head_commit_hash(repo).as_deref() != Some(after.as_str()) {
+                    Some("HEAD has moved since".into())
+                } else if git::ref_hash(repo, before).is_none() {
+                    Some(format!("commit {} is no longer in the repository", short(before)))
+                } else {
+                    None
+                }
+            }
+            Self::StashApplied { before, after, paths, new_files, .. } => {
+                if let Some(operation) = git::operation_in_progress(repo) {
+                    return Some(format!("a {operation} is in progress"));
+                }
+                if let Some(gone) = [before, after]
+                    .into_iter()
+                    .flatten()
+                    .find(|snapshot| git::commit_summary(repo, snapshot).is_none())
+                {
+                    return Some(format!("its snapshot {} is no longer in the repository", short(gone)));
+                }
+                // The undo writes the files as they were before the
+                // apply: what was changed in them since would be gone.
+                git::applied_changed_since(repo, after.as_deref(), paths, new_files)
+                    .map(|file| format!("{file} was changed since the apply: the undo would overwrite it"))
+            }
+            Self::Stashed { hash, .. } => {
+                if let Some(operation) = git::operation_in_progress(repo) {
+                    Some(format!("a {operation} is in progress"))
+                } else if !git::list_stashes(repo).is_ok_and(|list| list.iter().any(|s| s.hash == *hash)) {
+                    Some("it is no longer in the stash list".into())
+                } else {
+                    None
+                }
+            }
+            Self::StashDropped { hash, .. } | Self::StashPopped { hash, .. } => {
                 if git::commit_summary(repo, hash).is_none() {
                     Some(format!("its commit {} is no longer in the repository", short(hash)))
                 } else if git::list_stashes(repo).is_ok_and(|list| list.iter().any(|s| s.hash == *hash)) {
@@ -802,29 +1040,69 @@ impl UndoAction {
                 snapshot,
                 ..
             } => {
-                // `blocked` made sure the tree is clean: nothing to carry.
-                if *from_detached {
-                    git::switch_detached(repo, from, false)?;
-                } else {
-                    git::switch_branch(repo, from, false)?;
+                // What is uncommitted now goes along, as on a switch: set
+                // aside, and put back on top of what the undo restores.
+                let dirty = git::load_status(repo).is_ok_and(|files| !files.is_empty());
+                let carried = match dirty {
+                    true => git::stash_all(repo, "ghh: before undo of switch")?,
+                    false => None,
+                };
+                let switched = match from_detached {
+                    true => git::switch_detached(repo, from, false),
+                    false => git::switch_branch(repo, from, false),
+                };
+                if let Err(e) = switched {
+                    // Nothing was switched: the changes go back where they were.
+                    return Err(match carried.map(|hash| git::stash_pop_hash(repo, &hash)) {
+                        Some(Err(kept)) => git::Error::Cli(format!(
+                            "{e}\nYour changes are in the stash list (S): {kept}"
+                        )),
+                        _ => e,
+                    });
                 }
-                let back = format!("Back on {}", short_if_hash(from));
+                let mut said = format!("Back on {}", short_if_hash(from));
+                // A sentence that ends with what git said, or with a
+                // command to type, gets no full stop after it.
+                let mut full_stop = true;
                 if let Some(stash) = stash {
-                    return Ok(match git::stash_pop_hash(repo, stash) {
-                        Ok(()) => format!("{back}, stash applied."),
-                        Err(e) => format!("{back}; your changes were not restored: {e}"),
-                    });
+                    match git::stash_pop_hash(repo, stash) {
+                        Ok(()) => said.push_str(", stash applied"),
+                        Err(e) => {
+                            said.push_str(&format!("; your changes were not restored: {e}"));
+                            full_stop = false;
+                        }
+                    }
+                } else if let Some(snapshot) = snapshot {
+                    match git::apply_snapshot(repo, snapshot) {
+                        Ok(()) => said.push_str(", changes restored"),
+                        Err(e) => {
+                            said.push_str(&format!(
+                                "; changes not restored ({e}): git stash apply {}",
+                                short(snapshot)
+                            ));
+                            full_stop = false;
+                        }
+                    }
                 }
-                if let Some(snapshot) = snapshot {
-                    return Ok(match git::apply_snapshot(repo, snapshot) {
-                        Ok(()) => format!("{back}, changes restored."),
-                        Err(e) => format!(
-                            "{back}; changes not restored ({e}): git stash apply {}",
-                            short(snapshot)
-                        ),
-                    });
+                if let Some(carried) = carried {
+                    match git::stash_pop_hash(repo, &carried) {
+                        Ok(()) => {
+                            said.push_str(if full_stop { ", " } else { ". " });
+                            said.push_str("uncommitted changes carried over");
+                            full_stop = true;
+                        }
+                        Err(e) => {
+                            said.push_str(&format!(
+                                "; the uncommitted changes are in the stash list (S), not applied: {e}"
+                            ));
+                            full_stop = false;
+                        }
+                    }
                 }
-                Ok(format!("{back}."))
+                if full_stop {
+                    said.push('.');
+                }
+                Ok(said)
             }
             Self::UpstreamSet { branch, before, .. } => {
                 git::set_upstream(repo, branch, before.as_deref())?;
@@ -859,7 +1137,64 @@ impl UndoAction {
                 git::reset_keep(repo, before)?;
                 Ok(format!("{branch} is back at {} (before the rewrite).", short(before)))
             }
-            Self::StashDropped { hash, message } => {
+            Self::Committed { branch, before, .. } => {
+                git::reset_soft(repo, before)?;
+                Ok(format!(
+                    "{branch} is at {} again; the changes of the commit are staged (s).",
+                    short(before)
+                ))
+            }
+            Self::DetachedMoved { before, staged, .. } => {
+                match staged {
+                    true => git::reset_soft(repo, before)?,
+                    false => git::reset_keep(repo, before)?,
+                }
+                Ok(format!(
+                    "HEAD is at {} again{}.",
+                    short(before),
+                    if *staged { "; the changes are staged (s)" } else { "" }
+                ))
+            }
+            Self::Pushed { remote, full_ref, object, tracking } => {
+                // The lease: only while the remote holds what the push put there.
+                git::delete_on_remote_if(repo, remote, full_ref, object).map_err(|e| match e {
+                    git::Error::PushRejected(_) => git::Error::Cli(format!(
+                        "{} on {remote} changed since the push; nothing deleted",
+                        ref_words(full_ref)
+                    )),
+                    other => other,
+                })?;
+                let mut said = format!("Deleted {} on {remote} again.", ref_words(full_ref));
+                // The branch that tracks it since the push tracks nothing again.
+                // Asked of the configuration: the remote-tracking ref went
+                // with the delete.
+                let pushed_to = full_ref.strip_prefix("refs/heads/").map(|name| (remote.clone(), name.to_string()));
+                if let Some(branch) = tracking
+                    && git::tracked_branch(repo, branch) == pushed_to
+                    && git::set_upstream(repo, branch, None).is_ok()
+                {
+                    said.push_str(&format!(" {branch} tracks nothing again."));
+                }
+                Ok(said)
+            }
+            Self::StashApplied { stash, before, paths, new_files, .. } => {
+                let new_files: Vec<String> = new_files.iter().map(|(path, _)| path.clone()).collect();
+                git::unapply_stash(repo, before.as_deref(), paths, &new_files)?;
+                Ok(format!(
+                    "The changes of stash {} are out of the working tree again; it is still in the list (S).",
+                    short(stash)
+                ))
+            }
+            // git keeps the stash when it does not apply cleanly: then
+            // this is an error and the entry stays.
+            Self::Stashed { hash, staged_only, .. } => {
+                git::stash_pop_hash_as(repo, hash, *staged_only)?;
+                Ok(match staged_only {
+                    true => "The stashed changes are staged again (s).".into(),
+                    false => "The stashed changes are in the working tree again (s).".into(),
+                })
+            }
+            Self::StashDropped { hash, message } | Self::StashPopped { hash, message } => {
                 git::stash_store(repo, hash, message)?;
                 Ok(format!("Stash {} is in the stash list again (S).", short(hash)))
             }
@@ -919,6 +1254,22 @@ pub(crate) fn rename_tag(repo: &Path, from: &str, to: &str) -> git::Result<()> {
         .ok_or_else(|| git::Error::Cli(format!("tag {from} does not exist")))?;
     git::restore_tag(repo, to, &object)?;
     git::delete_tag(repo, from)
+}
+
+/// Name of the `n`-th hidden ref of the entry `id`: the first is the id
+/// itself, as before an entry could need two.
+fn kept_ref(id: &str, n: usize) -> String {
+    match n {
+        0 => id.to_string(),
+        n => format!("{id}-{n}"),
+    }
+}
+
+/// Remove the hidden refs of an entry; one that is not there is no error.
+fn drop_kept(repo: &Path, id: &str) {
+    for n in 0..2 {
+        git::drop_keep_alive(repo, &kept_ref(id, n));
+    }
 }
 
 /// Hashes are shown short, branch names as they are.
@@ -1056,10 +1407,10 @@ impl UndoJournal {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_nanos())
         );
-        if let Some(hash) = action.keep_hash()
-            && let Err(e) = git::keep_alive(repo, &id, hash)
-        {
-            tracing::warn!("undo: could not protect {}: {e}", short(hash));
+        for (n, hash) in action.keep_hashes().into_iter().enumerate() {
+            if let Err(e) = git::keep_alive(repo, &kept_ref(&id, n), hash) {
+                tracing::warn!("undo: could not protect {}: {e}", short(hash));
+            }
         }
         // On top of what another ghh on this repository wrote meanwhile.
         self.reload();
@@ -1071,7 +1422,7 @@ impl UndoJournal {
         // Over the cap: the oldest go, and git may collect their commits.
         while self.entries.len() > self.keep {
             let dropped = self.entries.remove(0);
-            git::drop_keep_alive(repo, &dropped.id);
+            drop_kept(repo, &dropped.id);
         }
         self.save();
     }
@@ -1083,7 +1434,7 @@ impl UndoJournal {
         self.reload();
         let at = self.entries.iter().position(|entry| entry.id == id)?;
         let entry = self.entries.remove(at);
-        git::drop_keep_alive(repo, &entry.id);
+        drop_kept(repo, &entry.id);
         self.save();
         Some(entry)
     }
@@ -1094,7 +1445,7 @@ impl UndoJournal {
         self.reload();
         let count = self.entries.len();
         for entry in self.entries.drain(..) {
-            git::drop_keep_alive(repo, &entry.id);
+            drop_kept(repo, &entry.id);
         }
         self.save();
         count
@@ -1104,7 +1455,7 @@ impl UndoJournal {
     pub fn end_session(&mut self, repo: &Path) {
         if self.file.is_none() {
             for entry in self.entries.drain(..) {
-                git::drop_keep_alive(repo, &entry.id);
+                drop_kept(repo, &entry.id);
             }
         }
     }
@@ -1149,6 +1500,12 @@ impl App {
     /// Ask to take back one entry, the newest or any other: each is
     /// checked against the repository on its own.
     pub(crate) fn request_undo_of(&mut self, id: &str) {
+        // The staging view shows its own line before the general one: what
+        // the undo says ("Cannot undo …", "Undone: …") must not hide
+        // behind "Stashed … U: undo".
+        if let Some(staging) = self.staging.as_mut() {
+            staging.status_msg = None;
+        }
         let Some(entry) = self.undo.get(id) else {
             return;
         };
@@ -1167,12 +1524,22 @@ impl App {
         let mut lines = lines;
         // A rewrite that was pushed: the undo is local, the remote keeps
         // the rewritten history.
-        if let UndoAction::Rewrote { branch, after, .. } = &entry.action
+        let pushed = match &entry.action {
+            UndoAction::Rewrote { branch, after, .. } => Some((branch, after, "rewritten history")),
+            UndoAction::Committed { branch, after, .. } => Some((branch, after, "commit")),
+            _ => None,
+        };
+        if let Some((branch, after, what)) = pushed
             && let Some(upstream) = git::upstream_of(&self.repo_path, branch)
             && git::is_ancestor(&self.repo_path, after, &format!("refs/remotes/{upstream}"))
         {
-            lines.push(format!("{upstream} has the rewritten history and keeps it:"));
+            lines.push(format!("{upstream} has the {what} and keeps it:"));
             lines.push("a push will then ask about a force-push.".into());
+        }
+        if matches!(entry.action, UndoAction::Switched { .. })
+            && git::load_status(&self.repo_path).is_ok_and(|files| !files.is_empty())
+        {
+            lines.push("Uncommitted changes are carried over.".into());
         }
         // An undo that reaches the remote is outward: DANGER, default No.
         let danger = entry.action.is_remote();
@@ -1388,25 +1755,60 @@ impl App {
 
     /// A rewrite of history ended well: remember where the branch was
     /// (`before`: its tip just before the rewrite), so `U` can put it
-    /// back. Nothing is recorded on a detached HEAD or when nothing moved.
+    /// back. On a detached HEAD it is HEAD itself that is put back.
+    /// Nothing is recorded when nothing moved.
     pub(crate) fn record_rewrite(&mut self, before: Option<String>, what: String) {
         let repo = self.repo_path.clone();
-        let (Some(before), Some(after), Some(branch)) =
-            (before, git::head_commit_hash(&repo), git::current_branch(&repo))
-        else {
+        let (Some(before), Some(after)) = (before, git::head_commit_hash(&repo)) else {
             return;
         };
-        if before != after {
-            self.undo.record(
-                &repo,
-                UndoAction::Rewrote {
-                    branch,
-                    before,
-                    after,
-                    what,
-                },
-            );
+        if before == after {
+            return;
         }
+        let action = match git::current_branch(&repo) {
+            Some(branch) => UndoAction::Rewrote {
+                branch,
+                before,
+                after,
+                what,
+            },
+            None => UndoAction::DetachedMoved {
+                before,
+                after,
+                what,
+                staged: false,
+            },
+        };
+        self.undo.record(&repo, action);
+    }
+
+    /// A commit was made from staging; `before` is HEAD as it was. `U`
+    /// then takes the commit back and leaves its changes staged. `false`:
+    /// not recorded — the first commit of a repository has nothing to go
+    /// back to.
+    pub(crate) fn record_commit(&mut self, before: Option<String>) -> bool {
+        let repo = self.repo_path.clone();
+        let (Some(before), Some(after)) = (before, git::head_commit_hash(&repo)) else {
+            return false;
+        };
+        if before == after {
+            return false;
+        }
+        let action = match git::current_branch(&repo) {
+            Some(branch) => UndoAction::Committed {
+                branch,
+                before,
+                after,
+            },
+            None => UndoAction::DetachedMoved {
+                what: format!("Committed {}", short(&after)),
+                before,
+                after,
+                staged: true,
+            },
+        };
+        self.undo.record(&repo, action);
+        true
     }
 
     /// Confirmed `X`: drop every entry, change nothing in the repository.
@@ -1815,13 +2217,37 @@ mod tests {
         };
         assert!(gone.blocked(&dir).unwrap().contains("no longer in the repository"));
 
-        // Detached HEAD: there is no branch to put back.
-        let entries = app.undo.entries().len();
+        // Detached HEAD: there is no branch to put back, HEAD itself is.
         run(&dir, &["checkout", "-q", "--detach"]);
         let detached = head();
         git::modify_commit(&dir, &detached, Some("on no branch"), None, None, None).unwrap();
-        app.record_rewrite(Some(detached), "Edited commit abc1234".into());
-        assert_eq!(app.undo.entries().len(), entries);
+        let rewritten = head();
+        app.record_rewrite(Some(detached.clone()), "Edited commit abc1234".into());
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(
+            entry.action,
+            UndoAction::DetachedMoved {
+                before: detached.clone(),
+                after: rewritten.clone(),
+                what: "Edited commit abc1234".into(),
+                staged: false,
+            }
+        );
+        assert_eq!(entry.action.title(), "Edited commit abc1234 on a detached HEAD");
+        assert_eq!(entry.action.blocked(&dir), None);
+        // Not from a branch, and not once HEAD went elsewhere.
+        run(&dir, &["checkout", "-q", "main"]);
+        assert!(entry.action.blocked(&dir).unwrap().contains("HEAD is on main now"));
+        run(&dir, &["checkout", "-q", "--detach", &detached]);
+        assert!(entry.action.blocked(&dir).unwrap().contains("HEAD has moved since"));
+        run(&dir, &["checkout", "-q", "--detach", &rewritten]);
+        app.request_undo();
+        app.process_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Enter,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(head(), detached, "{:?}", app.status_message);
+        assert_eq!(git::current_branch(&dir), None, "still detached");
         cleanup(&dir);
     }
 
@@ -2553,8 +2979,9 @@ mod tests {
             "HEAD is on main"
         );
         git::switch_branch(&dir, "topic", false).unwrap();
+        // Uncommitted changes are not in the way: the undo carries them.
         std::fs::write(dir.join("t.txt"), "dirty\n").unwrap();
-        assert!(switched.blocked(&dir).unwrap().contains("uncommitted"));
+        assert_eq!(switched.blocked(&dir), None);
         cleanup(&dir);
     }
 
@@ -2834,6 +3261,84 @@ mod tests {
                 on_remote("refs/tags/v1"),
                 "Deleted tag v1 on origin",
                 "Pushes it back to origin (needs the network).",
+                true,
+                commit(),
+            ),
+            (
+                UndoAction::StashPopped { hash: h.clone(), message: "On main: idea".into() },
+                "Popped stash 7c1d2aa \"On main: idea\"",
+                "Puts it back into the stash list; the working tree stays as it is.",
+                false,
+                Some(Stash(h.clone())),
+            ),
+            (
+                UndoAction::Committed { branch: "main".into(), before: h.clone(), after: g.clone() },
+                "Committed 9f8e7d6 on main",
+                "Moves main back to 7c1d2aa; the changes of the commit are staged.",
+                false,
+                between(),
+            ),
+            (
+                UndoAction::Stashed { hash: h.clone(), message: "idea".into(), staged_only: false },
+                "Stashed \"idea\"",
+                "Pops the stash: the changes are in the working tree again.",
+                false,
+                Some(Stash(h.clone())),
+            ),
+            (
+                UndoAction::Stashed { hash: h.clone(), message: "idea".into(), staged_only: true },
+                "Stashed staged changes \"idea\"",
+                "Pops the stash: the changes are staged again.",
+                false,
+                Some(Stash(h.clone())),
+            ),
+            (
+                UndoAction::DetachedMoved {
+                    before: h.clone(),
+                    after: g.clone(),
+                    what: "Squashed 2 commits".into(),
+                    staged: false,
+                },
+                "Squashed 2 commits on a detached HEAD",
+                "Moves HEAD back to 7c1d2aa: the history as it was.",
+                false,
+                between(),
+            ),
+            (
+                UndoAction::DetachedMoved {
+                    before: h.clone(),
+                    after: g.clone(),
+                    what: "Committed 9f8e7d6".into(),
+                    staged: true,
+                },
+                "Committed 9f8e7d6 on a detached HEAD",
+                "Moves HEAD back to 7c1d2aa; the changes are staged.",
+                false,
+                between(),
+            ),
+            (
+                UndoAction::StashApplied {
+                    stash: h.clone(),
+                    message: "On main: idea".into(),
+                    before: None,
+                    after: Some(g.clone()),
+                    paths: vec!["a.txt".into()],
+                    new_files: vec![("new.txt".into(), g.clone())],
+                },
+                "Applied stash 7c1d2aa \"On main: idea\"",
+                "Takes its changes out of the working tree again; the stash stays in the list.",
+                false,
+                Some(Stash(h.clone())),
+            ),
+            (
+                UndoAction::Pushed {
+                    remote: "origin".into(),
+                    full_ref: "refs/tags/v1".into(),
+                    object: h.clone(),
+                    tracking: None,
+                },
+                "Pushed tag v1 to origin (new there)",
+                "Deletes it on origin again (needs the network).",
                 true,
                 commit(),
             ),

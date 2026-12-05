@@ -38,6 +38,10 @@ pub struct RepoWatchState {
     /// HEAD, branch and labels of the last reading seen while the Refs
     /// screen was open: when a reading differs, its lists are read again.
     refs_seen: Option<u64>,
+    /// The same, with the working tree, of the last reading seen while
+    /// the Undo view was open: when a reading differs, every entry is
+    /// checked again.
+    undo_seen: Option<(u64, u64, usize)>,
     /// `watch_reload`: a moved HEAD reloads the commit list instead of
     /// raising the notice.
     pub(crate) reload: bool,
@@ -135,10 +139,11 @@ impl App {
     /// when it is due. Costs one channel poll and one clock read when
     /// nothing happened.
     pub(crate) fn maybe_poll_repo(&mut self) {
-        // The commit list, staging and the Refs screen follow the
-        // repository. Not the others: squash and move hold row indices, and nothing may change
-        // under a popup or the message editor.
-        if !matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Refs) {
+        // The commit list, staging, the Refs screen and the Undo view
+        // follow the repository. Not the others: squash and move hold row
+        // indices, and nothing may change under a popup or the message
+        // editor.
+        if !matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Refs | Mode::UndoList) {
             return;
         }
         // One reading at a time: while one is out, no new one starts.
@@ -185,6 +190,20 @@ impl App {
             }
         } else {
             self.repo_watch.refs_seen = None;
+        }
+
+        // The Undo view says for every entry whether it can be undone
+        // now: that depends on HEAD, the refs and the working tree. Each
+        // check asks git, so only when a reading differs. (A stash made
+        // or dropped outside is not in a reading: `r` checks again.)
+        if self.undo_view.is_some() {
+            let seen = (refs_fingerprint(&snapshot), snapshot.stamp, snapshot.files.len());
+            let before = self.repo_watch.undo_seen.replace(seen);
+            if before.is_some_and(|before| before != seen) {
+                self.refresh_undo_view();
+            }
+        } else {
+            self.repo_watch.undo_seen = None;
         }
 
         // Working tree: the file list, and (by the stamp) the content of the files.
@@ -321,6 +340,40 @@ mod tests {
             stage_state: StageState::Unstaged,
             status_char: 'M',
         }
+    }
+
+    /// The Undo view open: a reading that differs from the one before
+    /// checks every entry again, so a line says at once that it can no
+    /// longer be undone; an equal reading asks git nothing.
+    #[test]
+    fn the_undo_view_checks_its_entries_again_when_a_reading_differs() {
+        use crate::app::features::undo::UndoAction;
+        use crate::git::refs::testing::{repo, run};
+        let dir = repo("watch-undo");
+        let hash = git::head_commit_hash(&dir).unwrap();
+        run(&dir, &["branch", "watched"]);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.head_hash = Some("head1".into());
+        app.undo.record(&dir, UndoAction::BranchCreated { name: "watched".into(), hash });
+        app.enter_undo_view();
+        let blocked = |app: &App| app.undo_view.as_ref().unwrap().rows[0].blocked.clone();
+        assert_eq!(blocked(&app), None);
+        // The watch runs while this view is on screen.
+        app.repo_watch.rx = None;
+        app.repo_watch.next_due = None;
+        app.maybe_poll_repo();
+        assert!(app.repo_watch.rx.is_some(), "a reading was started");
+        app.repo_watch.discard_pending();
+
+        app.apply_repo_snapshot(snapshot(vec![], 1, "head1", "main"));
+        run(&dir, &["branch", "-D", "watched"]);
+        app.apply_repo_snapshot(snapshot(vec![], 1, "head1", "main"));
+        assert_eq!(blocked(&app), None, "the same reading: not checked again");
+        app.apply_repo_snapshot(snapshot(vec![], 2, "head1", "main"));
+        assert_eq!(blocked(&app).as_deref(), Some("watched does not exist any more"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// A reading equal to the one before keeps scroll, cached patch and

@@ -191,13 +191,53 @@ impl App {
     }
 
     /// Put the stash into the working tree; `pop` also removes it from the
-    /// list when that worked.
+    /// list when that worked. Both are recorded for undo: `U` puts a
+    /// popped stash back into the list, and takes the changes of an
+    /// applied one out of the working tree again.
     pub(crate) fn execute_stash_apply(&mut self, entry: StashEntry, pop: bool) {
         let verb = if pop { "Popped" } else { "Applied" };
-        let result = git::stash_apply(&self.repo_path, &entry, pop);
+        let repo = self.repo_path.clone();
+        // For the undo of an apply: the uncommitted changes as they are now.
+        let before = (!pop).then(|| git::snapshot_changes(&repo));
+        let result = git::stash_apply(&repo, &entry, pop);
+        let mut undo = false;
+        if let (Some(Ok(before)), Ok(())) = (before, &result)
+            && let Ok(after) = git::snapshot_changes(&repo)
+        {
+            self.undo.record(
+                &repo,
+                crate::app::features::undo::UndoAction::StashApplied {
+                    stash: entry.hash.clone(),
+                    message: entry.message.clone(),
+                    before,
+                    after,
+                    paths: git::files_between(&repo, &format!("{}^1", entry.hash), &entry.hash),
+                    new_files: git::stash_new_files(&repo, &entry.hash),
+                },
+            );
+            undo = true;
+        }
+        // git keeps the stash when it does not apply cleanly: only one
+        // that left the list is recorded.
+        let gone = pop
+            && result.is_ok()
+            && git::list_stashes(&repo).is_ok_and(|list| list.iter().all(|stash| stash.hash != entry.hash));
+        if gone {
+            self.undo.record(
+                &repo,
+                crate::app::features::undo::UndoAction::StashPopped {
+                    hash: entry.hash.clone(),
+                    message: entry.message.clone(),
+                },
+            );
+        }
         self.finish_stash_action(
             result,
-            format!("{verb} {} to the working tree.", entry.name),
+            format!(
+                "{verb} {} to the working tree.{}",
+                entry.name,
+                if gone || undo { " U: undo" } else { "" }
+            ),
         );
     }
 
@@ -505,10 +545,84 @@ mod tests {
         press(&mut app, KeyCode::Char('a'));
         assert!(matches!(app.mode(), Mode::Stash), "no question");
         assert_eq!(file(&dir, "a.txt"), "stash 1\n", "the selected one, not the newest");
-        assert_eq!(status(&app), "Applied stash@{1} to the working tree.");
+        assert_eq!(status(&app), "Applied stash@{1} to the working tree. U: undo");
         assert_eq!(stashes(&dir).len(), 2, "kept");
         assert_eq!(app.stash.as_ref().unwrap().entries.len(), 2);
-        assert_eq!(app.undo.len(), 0, "nothing to undo: nothing was removed");
+        cleanup(&dir);
+    }
+
+    /// An apply is recorded: `U` takes the changes of the stash out of
+    /// the working tree again and leaves the stash in the list. Changes
+    /// that were there before the apply stay. Not once a file of the
+    /// stash was changed again: the undo would overwrite that.
+    #[test]
+    fn u_takes_an_applied_stash_out_of_the_working_tree_again() {
+        let (mut app, dir) = app("stash-apply-undo", 1);
+        let undo = |app: &mut App| {
+            press(app, KeyCode::Char('U'));
+            press(app, KeyCode::Enter);
+        };
+        let clean = |dir: &Path| git::load_status(dir).unwrap().is_empty();
+
+        // On a clean tree.
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(file(&dir, "a.txt"), "stash 1\n");
+        let entry = app.undo.last().unwrap().clone();
+        assert!(entry.action.title().starts_with("Applied stash "), "{}", entry.action.title());
+        assert_eq!(entry.action.blocked(&dir), None);
+        undo(&mut app);
+        assert!(status(&app).starts_with("Undone: The changes of stash"), "{}", status(&app));
+        assert!(clean(&dir) && file(&dir, "a.txt") == "root\n");
+        assert_eq!((stashes(&dir).len(), app.undo.len()), (1, 0), "the stash stays");
+
+        // Over a change of another file, one of them staged: both stay.
+        std::fs::write(dir.join("b.txt"), "mine\n").unwrap();
+        std::fs::write(dir.join("mine.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "mine.txt"]);
+        press(&mut app, KeyCode::Char('a'));
+        assert_eq!(file(&dir, "a.txt"), "stash 1\n", "{}", status(&app));
+        undo(&mut app);
+        assert_eq!((file(&dir, "a.txt").as_str(), file(&dir, "b.txt").as_str()), ("root\n", "mine\n"));
+        assert!(git::has_staged_changes(&dir), "what was staged before is staged");
+        run(&dir, &["reset", "-q", "--hard"]);
+
+        // A file of the stash edited after the apply: refused.
+        press(&mut app, KeyCode::Char('a'));
+        std::fs::write(dir.join("a.txt"), "worked on\n").unwrap();
+        press(&mut app, KeyCode::Char('U'));
+        assert!(matches!(app.mode(), Mode::Stash), "no question");
+        assert!(status(&app).contains("a.txt was changed since the apply"), "{}", status(&app));
+        assert_eq!(file(&dir, "a.txt"), "worked on\n");
+        cleanup(&dir);
+    }
+
+    /// A stash with a new file, staged or untracked when it was made: the
+    /// undo of its apply deletes the file again and leaves nothing staged.
+    #[test]
+    fn the_undo_of_an_apply_removes_the_new_files_of_the_stash() {
+        let dir = repo("stash-apply-new");
+        std::fs::write(dir.join("added.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "added.txt"]);
+        std::fs::write(dir.join("loose.txt"), "untracked\n").unwrap();
+        run(&dir, &["stash", "push", "-q", "-u", "-m", "new files"]);
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        press(&mut app, KeyCode::Char('6'));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(dir.join("added.txt").exists() && dir.join("loose.txt").exists(), "{}", status(&app));
+
+        // The untracked one changed since: refused, both still there.
+        std::fs::write(dir.join("loose.txt"), "more\n").unwrap();
+        press(&mut app, KeyCode::Char('U'));
+        assert!(status(&app).contains("loose.txt was changed since the apply"), "{}", status(&app));
+        std::fs::write(dir.join("loose.txt"), "untracked\n").unwrap();
+
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert!(!dir.join("added.txt").exists() && !dir.join("loose.txt").exists(), "{}", status(&app));
+        assert!(git::load_status(&dir).unwrap().is_empty(), "nothing staged, nothing changed");
+        assert_eq!(stashes(&dir).len(), 1);
         cleanup(&dir);
     }
 
@@ -536,12 +650,51 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode(), Mode::Stash));
         assert_eq!(file(&dir, "a.txt"), "stash 2\n");
-        assert_eq!(status(&app), "Popped stash@{0} to the working tree.");
+        assert_eq!(status(&app), "Popped stash@{0} to the working tree. U: undo");
         let left = stashes(&dir);
         assert!(left.len() == 1 && left[0].ends_with("idea 1"), "{left:?}");
         let stash = app.stash.as_ref().unwrap();
         assert_eq!(stash.entries.len(), 1, "the list was read again");
         assert!(stash.selected().unwrap().message.ends_with("idea 1"));
+        cleanup(&dir);
+    }
+
+    /// A pop is recorded: `U` puts the same stash back into the list and
+    /// leaves the working tree as the pop made it. Once it is back the
+    /// entry cannot be undone a second time.
+    #[test]
+    fn u_puts_a_popped_stash_back_and_leaves_the_files() {
+        let (mut app, dir) = app("stash-pop-undo", 2);
+        let popped = app.stash.as_ref().unwrap().selected().unwrap().clone();
+        press(&mut app, KeyCode::Char('p'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(stashes(&dir).len(), 1);
+        let recorded = app.undo.last().unwrap().action.clone();
+        assert_eq!(
+            recorded,
+            UndoAction::StashPopped {
+                hash: popped.hash.clone(),
+                message: popped.message.clone(),
+            }
+        );
+        assert!(recorded.title().starts_with("Popped stash "), "{}", recorded.title());
+
+        press(&mut app, KeyCode::Char('U'));
+        let Mode::Confirm(action, yes) = app.mode().clone() else {
+            panic!("no question: {}", status(&app));
+        };
+        assert!(yes && !action.is_dangerous());
+        let text = action.prompt_lines().join("\n");
+        assert!(text.contains("Undo \"Popped stash"), "{text}");
+        assert!(text.contains("the working tree stays as it is"), "{text}");
+        press(&mut app, KeyCode::Enter);
+        assert!(status(&app).starts_with("Undone: Stash"), "{}", status(&app));
+        let back = git::list_stashes(&dir).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].hash, popped.hash, "the same stash, as the newest");
+        assert_eq!(file(&dir, "a.txt"), "stash 2\n", "the files are not touched");
+        assert_eq!(app.undo.len(), 0);
+        assert!(recorded.blocked(&dir).unwrap().contains("in the stash list again"));
         cleanup(&dir);
     }
 

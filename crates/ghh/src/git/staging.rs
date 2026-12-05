@@ -374,13 +374,24 @@ pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Result<()> {
 /// The caller keeps what is overwritten (`snapshot_changes`): nothing
 /// here can bring it back.
 pub fn restore_worktree(repo_path: &Path, source: Option<&str>, paths: &[String]) -> Result<()> {
+    restore(repo_path, "--worktree", source, paths)
+}
+
+/// Make the index hold `paths` as the commit `source` has them: a file
+/// it does not have leaves the index. The working tree is not touched.
+pub fn restore_index(repo_path: &Path, source: &str, paths: &[String]) -> Result<()> {
+    restore(repo_path, "--staged", Some(source), paths)
+}
+
+/// `git restore <side>` of `paths`: `--worktree` or `--staged`.
+fn restore(repo_path: &Path, side: &str, source: Option<&str>, paths: &[String]) -> Result<()> {
     use std::io::Write;
     use std::process::Stdio;
     // The paths of the status are counted from the root of the working
     // tree, and are names, not patterns.
     let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
     let mut command = Command::new("git");
-    command.arg("--literal-pathspecs").arg("-C").arg(root).args(["restore", "--worktree"]);
+    command.arg("--literal-pathspecs").arg("-C").arg(root).args(["restore", side]);
     if let Some(source) = source {
         command.arg(format!("--source={source}"));
     }

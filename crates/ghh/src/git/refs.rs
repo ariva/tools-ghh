@@ -830,6 +830,12 @@ pub fn stash_staged(repo_path: &Path, message: &str) -> Result<Option<String>> {
 /// Apply the stash with this hash and drop it; the stash stays when it
 /// does not apply cleanly.
 pub fn stash_pop_hash(repo_path: &Path, hash: &str) -> Result<()> {
+    stash_pop_hash_as(repo_path, hash, false)
+}
+
+/// `stash_pop_hash`; with `index` what the stash held staged is staged
+/// again (`--index`), as needed for a stash of the staged changes alone.
+pub fn stash_pop_hash_as(repo_path: &Path, hash: &str, index: bool) -> Result<()> {
     // Found by hash, not by position: the list may have changed since
     // the stash was made.
     let entry = super::list_stashes(repo_path)?
@@ -841,7 +847,10 @@ pub fn stash_pop_hash(repo_path: &Path, hash: &str) -> Result<()> {
                 &hash[..7.min(hash.len())]
             ))
         })?;
-    super::stash_apply(repo_path, &entry, true)
+    match index {
+        true => git(repo_path, &["stash", "pop", "--index", &entry.name]).map(|_| ()),
+        false => super::stash_apply(repo_path, &entry, true),
+    }
 }
 
 /// The staged and unstaged changes of tracked files as a stash-shaped

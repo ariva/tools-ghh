@@ -385,7 +385,7 @@
           id: "undo",
           title: "Take back what you did, in any order",
           keys: "`U`, `u` or `0`",
-          text: "`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back, and so is a squash, an edit of a commit, a move or a dropped stash. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.",
+          text: "`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back, and so is a commit, a squash, an edit of a commit, a move, a stash that was made, applied, popped or dropped, and a push that created a branch or tag on the remote. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.",
           stills: [
             { file: "undo-list.png", alt: "Undo list: recorded changes, what the undo will do, the changes" },
             { file: "undo-confirm.png", alt: "Undo asks first and says what will happen" },

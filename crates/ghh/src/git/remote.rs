@@ -53,6 +53,28 @@ fn net_git(repo_path: &Path, args: &[&str]) -> Result<String> {
     }
 }
 
+/// Run a push that is not forced and say whether it created its ref on
+/// the remote (`true`), as git itself reports it: with `--porcelain` a
+/// line of the result starts with `*` for a new ref, with `!` for one
+/// that was refused. Errors as `net_git`.
+fn push_created(repo_path: &Path, args: &[&str]) -> Result<bool> {
+    let mut all = vec!["push", "--porcelain"];
+    all.extend(args);
+    let output = net_command(repo_path, &all).output()?;
+    let result = String::from_utf8_lossy(&output.stdout);
+    if output.status.success() {
+        return Ok(result.lines().any(|line| line.starts_with("*\t")));
+    }
+    // The refused refs are in the result, the reason and git's hints on
+    // stderr: the message is both.
+    let refused: Vec<&str> = result.lines().filter(|line| line.starts_with("!\t")).collect();
+    let said = format!("{}\n{}", refused.join("\n"), String::from_utf8_lossy(&output.stderr));
+    match refused.iter().any(|line| line.contains("\t[rejected]")) {
+        true => Err(Error::PushRejected(last_lines(&said, 3))),
+        false => Err(Error::Cli(last_lines(&said, 3))),
+    }
+}
+
 /// The end of git's message: the cause is in the last lines.
 fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text
@@ -140,20 +162,21 @@ pub fn fetch_prune(repo_path: &Path) -> Result<String> {
 /// Push a local branch to `remote` as `remote_branch`; not forced
 /// (`force_push` is its own function, asked about first).
 /// `set_upstream`: make the local branch track it (first push).
+/// `true`: the remote did not have the branch, the push created it.
 pub fn push_branch(
     repo_path: &Path,
     remote: &str,
     local: &str,
     remote_branch: &str,
     set_upstream: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let refspec = format!("refs/heads/{local}:refs/heads/{remote_branch}");
-    let mut args = vec!["push"];
+    let mut args = Vec::new();
     if set_upstream {
         args.push("--set-upstream");
     }
     args.extend([remote, refspec.as_str()]);
-    net_git(repo_path, &args).map(|_| ())
+    push_created(repo_path, &args)
 }
 
 /// Fetch one remote, pruning what is gone there.
@@ -165,9 +188,10 @@ pub fn fetch_remote(repo_path: &Path, remote: &str) -> Result<()> {
 /// to that commit, the newer local commits stay local. Not forced: git
 /// refuses when the remote branch is not under that commit.
 /// (`git push <remote> <hash>:refs/heads/<branch>`)
-pub fn push_commit(repo_path: &Path, remote: &str, hash: &str, remote_branch: &str) -> Result<()> {
+/// `true`: the remote did not have the branch, the push created it.
+pub fn push_commit(repo_path: &Path, remote: &str, hash: &str, remote_branch: &str) -> Result<bool> {
     let refspec = format!("{hash}:refs/heads/{remote_branch}");
-    net_git(repo_path, &["push", remote, &refspec]).map(|_| ())
+    push_created(repo_path, &[remote, &refspec])
 }
 
 /// Force `full_ref` on the remote to `source` (a commit, or a tag
@@ -187,15 +211,26 @@ pub fn force_push(
 }
 
 /// Push one tag to `remote`. Not forced: git refuses when the remote has
-/// a tag of that name that points elsewhere.
-pub fn push_tag(repo_path: &Path, remote: &str, tag: &str) -> Result<()> {
+/// a tag of that name that points elsewhere. `true`: the remote did not
+/// have the tag, the push created it.
+pub fn push_tag(repo_path: &Path, remote: &str, tag: &str) -> Result<bool> {
     let refspec = format!("refs/tags/{tag}");
-    net_git(repo_path, &["push", remote, &refspec]).map(|_| ())
+    push_created(repo_path, &[remote, &refspec])
 }
 
 /// Delete `full_ref` (`refs/heads/x`, `refs/tags/v1`) on the remote.
 pub fn delete_on_remote(repo_path: &Path, remote: &str, full_ref: &str) -> Result<()> {
     net_git(repo_path, &["push", remote, "--delete", full_ref]).map(|_| ())
+}
+
+/// Delete `full_ref` on the remote, but only while it still holds
+/// `expect` there: what a push of ours put there. Somebody pushed in
+/// between: refused (`Error::PushRejected`).
+/// (`git push --force-with-lease=<ref>:<expect> <remote> :<ref>`)
+pub fn delete_on_remote_if(repo_path: &Path, remote: &str, full_ref: &str, expect: &str) -> Result<()> {
+    let lease = format!("--force-with-lease={full_ref}:{expect}");
+    let refspec = format!(":{full_ref}");
+    net_git(repo_path, &["push", &lease, remote, &refspec]).map(|_| ())
 }
 
 /// Put `object` back on the remote as `full_ref`: the reverse of
@@ -477,10 +512,10 @@ mod tests {
         let dir = repo("remote-unreachable");
         run(&dir, &["remote", "set-url", "origin", "/nonexistent/ghh-test.git"]);
         let said = |result: Result<()>| result.unwrap_err();
-        let push = said(push_branch(&dir, "origin", "topic", "topic", false));
+        let push = said(push_branch(&dir, "origin", "topic", "topic", false).map(drop));
         assert!(matches!(push, Error::Cli(_)), "not a rejected push: {push:?}");
         assert!(!push.to_string().is_empty());
-        assert!(matches!(said(push_tag(&dir, "origin", "v1")), Error::Cli(_)));
+        assert!(matches!(said(push_tag(&dir, "origin", "v1").map(drop)), Error::Cli(_)));
         assert!(matches!(said(delete_on_remote(&dir, "origin", "refs/heads/topic")), Error::Cli(_)));
         assert!(matches!(said(fetch_remote(&dir, "origin")), Error::Cli(_)));
         let tip = ref_hash(&dir, "refs/heads/topic").unwrap();

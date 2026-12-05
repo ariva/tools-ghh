@@ -327,6 +327,8 @@ impl App {
         let repo = self.repo_path.clone();
         if let Some(staging) = self.staging.as_mut() {
             staging.refreshing = true;
+            // Its own line would stand in front of `status`.
+            staging.status_msg = None;
         }
         if let Some(stash) = self.stash.as_mut() {
             let _ = stash.reload(&repo);
@@ -2055,10 +2057,47 @@ mod tests {
         cleanup(&dir);
     }
 
+    /// The undo of a switch takes uncommitted changes back with it. A
+    /// change that cannot go there (its file is not on that branch) is
+    /// kept in the stash list, and the status line says so.
+    #[test]
+    fn the_undo_of_a_switch_carries_uncommitted_changes() {
+        let (mut app, dir) = app("act-undo-carry");
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("topic"));
+        // t.txt is on topic only: its change cannot go back to main.
+        std::fs::write(dir.join("t.txt"), "clashes\n").unwrap();
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("main"), "{}", status(&app));
+        assert!(status(&app).contains("are in the stash list (S), not applied"), "{}", status(&app));
+        assert_eq!(git::list_stashes(&dir).unwrap().len(), 1, "kept, not lost");
+        // git leaves the conflict in the files, as after any pop that clashes.
+        run(&dir, &["reset", "-q", "--hard"]);
+        run(&dir, &["clean", "-fdq"]);
+        run(&dir, &["stash", "drop", "-q"]);
+
+        // a.txt is the same on both branches, new.txt is on neither.
+        select(&mut app, RefGroup::Local, "topic");
+        press(&mut app, KeyCode::Enter);
+        std::fs::write(dir.join("a.txt"), "carried\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(on(&dir).as_deref(), Some("main"), "{}", status(&app));
+        assert!(status(&app).contains("uncommitted changes carried over"), "{}", status(&app));
+        assert_eq!((read("a.txt").as_str(), read("new.txt").as_str()), ("carried\n", "untracked\n"));
+        assert!(git::list_stashes(&dir).unwrap().is_empty());
+        assert_eq!(app.undo.len(), 0);
+        cleanup(&dir);
+    }
+
     /// "Take them along": the changes are still there on the other
-    /// branch and nothing is stashed. Its undo waits until they are
-    /// committed or stashed. When git refuses because they clash,
-    /// nothing has changed.
+    /// branch and nothing is stashed. Its undo takes them along as well,
+    /// and says so. When git refuses because they clash, nothing has
+    /// changed.
     #[test]
     fn take_them_along_carries_the_changes_or_changes_nothing() {
         let (mut app, dir) = app("act-carry");
@@ -2081,13 +2120,15 @@ mod tests {
         assert!(git::list_stashes(&dir).unwrap().is_empty(), "nothing stashed");
         assert!(status(&app).starts_with("On topic.") && !status(&app).contains("stash"), "{}", status(&app));
 
-        // Back needs a clean tree: said, nothing asked.
+        // Back takes them along too, and the question says so. No: nothing done.
         press(&mut app, KeyCode::Char('U'));
-        assert!(matches!(app.mode(), Mode::Refs));
-        assert_eq!(
-            status(&app),
-            "Cannot undo \"Switched to topic\": there are uncommitted changes: commit or stash them first."
-        );
+        let Mode::Confirm(action, _) = app.mode().clone() else {
+            panic!("no question: {}", status(&app));
+        };
+        let text = action.prompt_lines().join("\n");
+        assert!(text.contains("Uncommitted changes are carried over."), "{text}");
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(on(&dir).as_deref(), Some("topic"));
         assert_eq!(app.undo.len(), 1, "the entry stays");
 
         // t.txt is on topic only: its change cannot go to main.

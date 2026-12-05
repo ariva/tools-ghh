@@ -300,7 +300,7 @@ The commit list's menu (`.` or a right click) has "Reset branch to here, keep ch
 
 Keys: `U`, `u` or `0`
 
-`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back, and so is a squash, an edit of a commit, a move or a dropped stash. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.
+`U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back, and so is a commit, a squash, an edit of a commit, a move, a stash that was made, applied, popped or dropped, and a push that created a branch or tag on the remote. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.
 
 <p><img src="assets/features/undo-list.png" alt="Undo list: recorded changes, what the undo will do, the changes" width="860"></p>
 

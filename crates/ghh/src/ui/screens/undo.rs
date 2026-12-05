@@ -87,7 +87,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
     if items.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Nothing recorded yet. Switching, creating, renaming or deleting a branch or tag adds a line here.",
+                "Nothing recorded yet. What changes a branch, a tag, a commit or a stash adds a line here; U takes the newest back.",
                 Style::default().fg(crate::ui::helpers::MUTED),
             ))
             .block(block),

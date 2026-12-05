@@ -48,12 +48,12 @@ pub use refs::{
     checkout_history, commit_summary, commits_only_on, create_branch, create_tag, current_branch,
     delete_branch, delete_tag, drop_keep_alive, keep_alive, list_refs, main_branch, merge_info,
     operation_in_progress, ref_hash, ref_log, rename_branch, restore_tag, set_upstream,
-    snapshot_changes, stash_all, stash_changes, stash_pop_hash, stash_staged, switch_branch, switch_detached,
+    snapshot_changes, stash_all, stash_changes, stash_pop_hash, stash_pop_hash_as, stash_staged, switch_branch, switch_detached,
     switch_new_tracking, tag_name_problem, tag_object, upstream_of,
 };
 pub use remote::{
     fetch_remote, force_push, push_commit,
-    default_remote, delete_on_remote, fetch_prune, last_fetch, push_branch, push_object, push_tag,
+    default_remote, delete_on_remote, delete_on_remote_if, fetch_prune, last_fetch, push_branch, push_object, push_tag,
     RemoteTagHashes, remote_object, remote_tags, split_remote_branch,
 };
 pub use reorder::{
@@ -62,14 +62,14 @@ pub use reorder::{
 pub use staging::{
     amend_staged, last_commit,
     change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, load_status_with_nested_repos, IndexJob,
-    restore_worktree, working_tree_patch, FoldedStatus, fold_untracked, untracked_folder_note, untracked_folders,
+    restore_index, restore_worktree, working_tree_patch, FoldedStatus, fold_untracked, untracked_folder_note, untracked_folders,
 };
 // The app stages through `IndexJob`; its tests also at once.
 #[cfg(test)]
 pub use staging::{stage_file, unstage_file};
 pub use stash::{
     StashEntry, is_bare, list_stashes, stash_apply, stash_drop, stash_patch, stash_stat,
-    stash_store,
+    stash_store, applied_changed_since, stash_new_files, unapply_stash,
 };
 pub use submodule::{
     NestedRepo, add_nested_as_submodule, added_submodules, nested_repo, submodule_refusal,

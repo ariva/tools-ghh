@@ -17,7 +17,8 @@ and tag. `n` / `N` walk through the matches, `z` leaves only the matches on
 screen, `Z` drops the search.
 
 **Undo for the complex things.** A squash, a moved commit, an edited
-author or date, a pull that rebased, a deleted branch or tag: `U` undoes
+author or date, a pull that rebased, a deleted branch or tag, a commit, a
+popped stash, a first push: `U` undoes
 the newest change, and the undo list (`u`) undoes any recorded change, in
 any order, also after a restart.
 
@@ -125,7 +126,7 @@ around both ends, and a mouse click on a name in that line goes there too.
 | `5` | staging | `s`; `Enter` on row 0 of the commit list |
 | `6` | stashes | `S` |
 | `7` | options: every setting, changed there | `O` |
-| `0` | undo list: the recorded branch and tag changes | `u` |
+| `0` | undo list: every recorded change | `u` |
 
 - Every view has its own status line (the last row of the screen): what
   the commit list said — `Full history loaded in 5.89s: …`, the result of
@@ -477,6 +478,11 @@ numbered 0, above the newest commit:
   one with No preselected, since pushing it then needs a
   [force-push](#force-push-after-a-refused-push). Not into a merge
   commit. `U` undoes it: the commit as it was, the changes staged again.
+  On a detached HEAD too: HEAD goes back and stays detached.
+- A new commit (`Enter`, `c`) is recorded as well: `U` takes it back and
+  leaves its changes staged, while no other commit was made on top. A
+  commit that was pushed since stays on the remote, and the question
+  says so.
   The setting `commit_mode: "fixup"` ("Enter in staging" in the Options
   view) makes `Enter` do what `m` does; `c` still makes a new commit.
 - In staging `Space`, `a` and `A` never make the screen stand still: git
@@ -568,7 +574,8 @@ numbered 0, above the newest commit:
   a file with staged and unstaged changes in the same lines) a popup
   says why and shows what git said, and nothing is changed: no stash is made, the
   changes stay as they were. Staging stays open and says what was stashed; `S`
-  shows the stash, `p` there puts it back. Refused while a merge or a
+  shows the stash, `p` there puts it back, and so does `U` (staged again
+  for a stash of the staged changes). Refused while a merge or a
   rebase is in progress. The key is also the last entry of the line
   under the panes: `… │ Enter: commit │ m: fixup │ W: stash`.
 - In staging: `x` discards the changes of the file under the cursor that
@@ -713,9 +720,12 @@ Changing branches:
 - Delete asks with the tip commit shown. When commits exist only on that
   branch it is a DANGER popup with No as the default.
 - `U` takes back the last change — a deleted branch is recreated at the
-  same commit, a rename reversed, a switch gone back, discarded changes
-  restored — after asking, and refuses with the reason when it is no longer
-  safe. The record survives a restart (`undo_journal` setting).
+  same commit, a rename reversed, a switch gone back (uncommitted changes
+  go along), discarded changes restored — after asking, and refuses with
+  the reason when it is no longer safe. The record survives a restart
+  (`undo_journal` setting). What is recorded, and the few things that
+  have no undo and why:
+  [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md#undo).
 - The undo list (`u` or `0`) undoes any recorded change, in any order. A
   Changes pane beside it shows the files the selected line is about — the
   changes a switch set aside, what differs between the two branches, or
@@ -859,8 +869,8 @@ per-file stat).
 | `j`/`k`, `g`/`G` | select stash — or pick a file, or scroll the changes, when that pane has focus |
 | `Tab`, `Shift+Tab` | switch focus: list / files / changes |
 | `PgUp`/`PgDn` | page the pane that has the focus |
-| `a` | apply to the working tree, stash kept |
-| `p` | pop: apply, then remove (asks first; kept if it conflicts) |
+| `a` | apply to the working tree, stash kept. `U` takes its changes out of the files again (refused once one of them was changed since) |
+| `p` | pop: apply, then remove (asks first; kept if it conflicts). `U` puts the stash back into the list; the files keep what the pop wrote |
 | `d` | drop without applying (DANGER confirm, default No) |
 | `r` | reload list |
 | `Esc`, `Backspace` | back |

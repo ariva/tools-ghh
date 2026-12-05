@@ -14,6 +14,7 @@ use crate::app::models::{ConfirmAction, Mode};
 use crate::git::{self, RefGroup};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -90,7 +91,9 @@ pub(crate) enum NetDone {
     Refresh,
     /// A push: as `Refresh` when it went through; refused because the
     /// remote is not under what was pushed, a force-push may be offered.
-    Pushed(PushWhat),
+    /// The command fills the slot when the push created its ref on the
+    /// remote: that is recorded for undo.
+    Pushed(PushWhat, Arc<Mutex<Option<UndoAction>>>),
     /// The look at the remote before the force-push question ended: the
     /// command's text is what the remote holds at the ref now.
     ForceOffer(PushWhat),
@@ -183,9 +186,9 @@ impl App {
             }
             // A push the remote refused is not just an error: a force-push
             // may be offered.
-            Ok(Err(git::Error::PushRejected(said))) if matches!(job.done, NetDone::Pushed(_)) => {
+            Ok(Err(git::Error::PushRejected(said))) if matches!(job.done, NetDone::Pushed(..)) => {
                 tracing::warn!("{} refused: {said}", job.label);
-                if let NetDone::Pushed(what) = job.done {
+                if let NetDone::Pushed(what, _) = job.done {
                     self.push_refused(what);
                 }
             }
@@ -206,7 +209,12 @@ impl App {
                     NetDone::PullStep => return self.pull_step_done(said),
                     NetDone::PickStep => return self.pick_step_done(said),
                     NetDone::ForceOffer(what) => return self.ask_force_push(what, said),
-                    NetDone::Refresh | NetDone::Pushed(_) => {}
+                    NetDone::Refresh => {}
+                    NetDone::Pushed(_, created) => {
+                        if let Some(action) = created.lock().ok().and_then(|mut slot| slot.take()) {
+                            self.undo.record(&repo, action);
+                        }
+                    }
                     NetDone::Record(action) => self.undo.record(&repo, action),
                     NetDone::UndoDone { id } => {
                         self.undo.remove(&repo, &id);
@@ -230,7 +238,9 @@ impl App {
             return;
         };
         let repo = self.repo_path.clone();
-        let cannot_undo = "A push cannot be undone from ghh.".to_string();
+        // True of every push: whether the remote has the ref is known
+        // only once git has asked it.
+        let undo_of = |what: &str| format!("U can undo it only when it creates the {what} there.");
         match entry.group {
             RefGroup::Remote => {
                 self.status_message =
@@ -244,7 +254,7 @@ impl App {
                 let lines = vec![
                     fit(&format!("Push tag {} to {remote}?", entry.name)),
                     fit(&format!("At {} \"{}\"", short(&entry.hash), entry.subject)),
-                    cannot_undo,
+                    undo_of("tag"),
                 ];
                 self.confirm_net(
                     RefOp::Push(PushWhat::Tag {
@@ -304,7 +314,7 @@ impl App {
                 let lines = vec![
                     fit(&format!("Push {} to {remote}/{remote_branch}?", entry.name)),
                     fit(&what),
-                    cannot_undo,
+                    undo_of("branch"),
                 ];
                 self.confirm_net(
                     RefOp::Push(PushWhat::Branch {
@@ -396,7 +406,7 @@ impl App {
             String::new(),
         ];
         lines.extend(warning.map(|text| fit(&text)));
-        lines.push("A push cannot be undone from ghh.".into());
+        lines.push("U can undo it only when it creates the branch there.".into());
         self.confirm_net(
             RefOp::Push(PushWhat::BranchUpTo {
                 remote,
@@ -490,8 +500,18 @@ impl App {
 
     /// The push confirm was answered Yes.
     pub(crate) fn execute_push(&mut self, what: PushWhat) {
-        // Kept for the case that git refuses the push.
-        let pushed = NetDone::Pushed(what.clone());
+        // A push that creates its ref on the remote can be taken back:
+        // the command says so here, and ends its text with `U: undo`.
+        let created = Arc::new(Mutex::new(None));
+        let slot = created.clone();
+        let new_there = move |action: UndoAction, said: &mut String| {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(action);
+                said.push_str(" U: undo");
+            }
+        };
+        // `what` is kept for the case that git refuses the push.
+        let pushed = NetDone::Pushed(what.clone(), created);
         match what {
             PushWhat::Branch {
                 remote,
@@ -501,8 +521,20 @@ impl App {
             } => {
                 let label = format!("Pushing {local} to {remote}");
                 self.start_net_job(label, pushed, move |repo| {
-                    git::push_branch(repo, &remote, &local, &remote_branch, set_upstream)?;
-                    Ok(format!("Pushed {local} to {remote}/{remote_branch}."))
+                    // What the push sends: the branch may move while it runs.
+                    let tip = git::ref_hash(repo, &format!("refs/heads/{local}"));
+                    let is_new = git::push_branch(repo, &remote, &local, &remote_branch, set_upstream)?;
+                    let mut said = format!("Pushed {local} to {remote}/{remote_branch}.");
+                    if let (true, Some(object)) = (is_new, tip) {
+                        let action = UndoAction::Pushed {
+                            full_ref: format!("refs/heads/{remote_branch}"),
+                            tracking: set_upstream.then(|| local.clone()),
+                            remote: remote.clone(),
+                            object,
+                        };
+                        new_there(action, &mut said);
+                    }
+                    Ok(said)
                 });
             }
             PushWhat::BranchUpTo {
@@ -520,12 +552,16 @@ impl App {
                     if !git::is_ancestor(repo, &hash, &branch_ref) {
                         return Err(git::Error::Cli(format!("{at} is no longer on {local}")));
                     }
-                    git::push_commit(repo, &remote, &hash, &remote_branch)?;
+                    let is_new = git::push_commit(repo, &remote, &hash, &remote_branch)?;
                     let mut said = format!("Pushed {local} up to {at} to {remote}/{remote_branch}.");
+                    let mut tracks = false;
                     if set_upstream {
                         let upstream = format!("{remote}/{remote_branch}");
                         match git::set_upstream(repo, &local, Some(&upstream)) {
-                            Ok(()) => said.push_str(&format!(" {local} tracks it now.")),
+                            Ok(()) => {
+                                tracks = true;
+                                said.push_str(&format!(" {local} tracks it now."))
+                            }
                             Err(e) => said.push_str(&format!(" Tracking not set: {e}")),
                         }
                     }
@@ -536,14 +572,34 @@ impl App {
                             if stay == 1 { "" } else { "s" }
                         ));
                     }
+                    if is_new {
+                        let action = UndoAction::Pushed {
+                            full_ref: format!("refs/heads/{remote_branch}"),
+                            tracking: tracks.then(|| local.clone()),
+                            remote: remote.clone(),
+                            object: hash.clone(),
+                        };
+                        new_there(action, &mut said);
+                    }
                     Ok(said)
                 });
             }
             PushWhat::Tag { remote, name } => {
                 let label = format!("Pushing tag {name} to {remote}");
                 self.start_net_job(label, pushed, move |repo| {
-                    git::push_tag(repo, &remote, &name)?;
-                    Ok(format!("Pushed tag {name} to {remote}."))
+                    let object = git::tag_object(repo, &name);
+                    let is_new = git::push_tag(repo, &remote, &name)?;
+                    let mut said = format!("Pushed tag {name} to {remote}.");
+                    if let (true, Some(object)) = (is_new, object) {
+                        let action = UndoAction::Pushed {
+                            full_ref: format!("refs/tags/{name}"),
+                            tracking: None,
+                            remote: remote.clone(),
+                            object,
+                        };
+                        new_there(action, &mut said);
+                    }
+                    Ok(said)
                 });
             }
         }
@@ -779,6 +835,66 @@ mod tests {
         refs.select_by(row as isize - current as isize);
     }
 
+    /// A push that creates the branch or the tag on the remote is
+    /// recorded: `U` asks with DANGER and deletes it there again, and the
+    /// branch that tracks it since tracks nothing. A push to a branch the
+    /// remote has is not recorded. The remote moved since the push: the
+    /// undo is refused and nothing is deleted.
+    #[test]
+    fn u_takes_back_a_push_that_created_the_ref_on_the_remote() {
+        let (mut app, dir) = app("net-push-undo");
+        let origin = dir.parent().unwrap().join("origin.git");
+        let on_origin = |full_ref: &str| git::ref_hash(&origin, full_ref);
+        let push = |app: &mut App, group: RefGroup, name: &str| {
+            select(app, group, name);
+            press(app, KeyCode::Char('w'));
+            press(app, KeyCode::Enter);
+            finish(app);
+        };
+        let undo = |app: &mut App| {
+            press(app, KeyCode::Char('U'));
+            let Mode::Confirm(action, yes) = app.mode().clone() else {
+                panic!("no question: {}", status(app));
+            };
+            assert!(!yes && action.is_dangerous(), "it reaches the remote: DANGER, No preselected");
+            press(app, KeyCode::Char('y'));
+            finish(app);
+            action.prompt_lines().join("\n")
+        };
+
+        // topic is on origin already, one commit behind: nothing to take back.
+        push(&mut app, RefGroup::Local, "topic");
+        assert_eq!(on_origin("refs/heads/topic"), git::ref_hash(&dir, "refs/heads/topic"));
+        assert!(!status(&app).contains("U: undo"), "{}", status(&app));
+        assert_eq!(app.undo.len(), 0);
+
+        // done was never pushed.
+        push(&mut app, RefGroup::Local, "done");
+        assert!(status(&app).ends_with("U: undo"), "{}", status(&app));
+        assert!(on_origin("refs/heads/done").is_some());
+        assert_eq!(git::upstream_of(&dir, "done").as_deref(), Some("origin/done"));
+        let entry = app.undo.last().unwrap().clone();
+        assert_eq!(entry.action.title(), "Pushed branch done to origin (new there)");
+        let text = undo(&mut app);
+        assert!(text.contains("Deletes it on origin again"), "{text}");
+        assert_eq!(on_origin("refs/heads/done"), None, "{}", status(&app));
+        assert_eq!(git::upstream_of(&dir, "done"), None);
+        assert!(status(&app).contains("Deleted branch done on origin again. done tracks nothing again."), "{}", status(&app));
+        assert!(git::ref_hash(&dir, "refs/heads/done").is_some(), "the local branch stays");
+        assert_eq!(app.undo.len(), 0);
+
+        // A tag; somebody moves it on the remote before the undo.
+        push(&mut app, RefGroup::Tag, "v1");
+        assert!(status(&app).ends_with("U: undo"), "{}", status(&app));
+        let moved = git::ref_hash(&dir, "refs/heads/main").unwrap();
+        run(&origin, &["update-ref", "refs/tags/v1", &moved]);
+        undo(&mut app);
+        assert!(status(&app).contains("changed since the push; nothing deleted"), "{}", status(&app));
+        assert_eq!(on_origin("refs/tags/v1"), Some(moved));
+        assert_eq!(app.undo.len(), 1, "the entry stays");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// Let the background command end and its result land.
     fn finish(app: &mut App) {
         for _ in 0..500 {
@@ -971,7 +1087,7 @@ mod tests {
         assert!(text.contains(&format!("Push main to origin/main up to {}?", &second[..7])), "{text}");
         assert!(text.contains("\"local 2\" (Tester)"), "{text}");
         assert!(text.contains("2 commits go, 2 newer stay local."), "{text}");
-        assert!(text.contains("A push cannot be undone from ghh."), "{text}");
+        assert!(text.contains("U can undo it only when it creates the branch there."), "{text}");
         press(&mut app, KeyCode::Char('n'));
         assert!(app.net_job.is_none());
         assert_eq!(on_origin("refs/heads/main"), before);
@@ -1346,7 +1462,7 @@ mod tests {
         let text = question(&app);
         assert!(text.contains("Push topic to origin/topic?"), "{text}");
         assert!(text.contains("1 to push, but 1 behind: git will refuse."), "{text}");
-        assert!(text.contains("A push cannot be undone from ghh."), "{text}");
+        assert!(text.contains("U can undo it only when it creates the branch there."), "{text}");
         press(&mut app, KeyCode::Char('n'));
         assert!(app.net_job.is_none(), "No starts nothing");
 
@@ -1366,7 +1482,7 @@ mod tests {
         assert!(confirm_is(&app, false, true));
         let text = question(&app);
         assert!(text.contains("Push tag v2 to origin?"), "{text}");
-        assert!(text.contains("A push cannot be undone from ghh."), "{text}");
+        assert!(text.contains("U can undo it only when it creates the tag there."), "{text}");
         press(&mut app, KeyCode::Char('n'));
         assert!(app.net_job.is_none());
         assert_eq!(git::tag_object(&origin, "v2"), None, "not pushed");

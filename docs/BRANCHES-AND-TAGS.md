@@ -385,9 +385,10 @@ message for annotated tags.
 | Delete unmerged local branch | DANGER confirm | No | how many commits become unreachable |
 | Delete the main branch | DANGER confirm | No | that it is the main branch |
 | Undo | confirm | Yes | the change taken back, when it was made, what comes back |
-| Push a branch or a tag | confirm | Yes | where to, how many commits or "first push"; cannot be undone from ghh |
+| Push a branch or a tag | confirm | Yes | where to, how many commits or "first push"; that `U` can undo it only when it creates the branch or tag there |
 | Delete on the remote (branch, tag) | DANGER confirm | No | gone for everyone using the remote; what is local stays |
 | Undo of a delete on the remote | DANGER confirm | No | it is pushed back; needs the network |
+| Undo of a push that created the branch or tag | DANGER confirm | No | it is deleted on the remote again; needs the network |
 | Fetch | none | — | status line: what was updated, new, pruned |
 | Delete local tag | confirm | No | tagged commit; a pushed tag stays on the remote |
 | Create tag, rename tag | popup with a name to type | first answer | where it points; name taken or invalid |
@@ -740,7 +741,11 @@ a tag pushes the tag.
   DANGER, No preselected, with a lease — where the settings allow it
   (not for the main branch and for tags by default):
   [README](../README.md#force-push-after-a-refused-push).
-- A push cannot be undone from ghh; the confirm says so.
+- A push that creates the branch or the tag on the remote can be taken
+  back: the status line then ends with `U: undo`, and the undo deletes it
+  there again (see [Undo](#undo)). A push to a branch the remote already
+  has cannot be undone from ghh. The confirm says so in one line: whether
+  the remote has it is known only once git has asked it.
 
 #### Push only up to a commit
 
@@ -753,7 +758,7 @@ ten local commits, the cursor on the fourth, four go and six stay local.
 │  Push feature to origin/feature up to 7c1d2aa?        │
 │  "search: tabs" (Ned Flanders)                        │
 │  4 commits go, 6 newer stay local.                    │
-│  A push cannot be undone from ghh.                    │
+│  U can undo it only when it creates the branch there. │
 └───────────────────────────────────────────────────────┘
 ```
 
@@ -785,9 +790,14 @@ commits are still in this repository.
 `U` takes back the last change made through ghh: a deleted branch comes
 back, a rename is reversed, a switch goes back; a squash, an edit of a
 commit or a move is taken back (the branch returns to the commit it was
-at), a dropped stash returns to the stash list, and changes discarded
-in staging (`x`, `X`) are back in their files. It asks first and says
-exactly what will happen; pressing it again takes back the change before.
+at), a dropped or popped stash returns to the stash list, and changes
+discarded in staging (`x`, `X`) are back in their files. A commit made
+in staging is taken back with its changes staged again, a stash made
+there is popped, the changes of an applied stash are taken out of the
+files, and a push that created a branch or a tag on the remote is
+deleted there. It asks first and says exactly what will happen; pressing
+it again takes back the change before. What has no undo, and why, is
+listed [below](#what-cannot-be-undone).
 
 View `0` (key `u`, from every view) shows everything that is recorded, newest first, and any line
 can be undone on its own, in any order:
@@ -824,7 +834,10 @@ about (on a terminal of 100 columns or more; `v` hides it):
 | branch or tag deleted / created, deleted on the remote | the commit it pointed at: header, stat, diff |
 | rename, upstream | `No file changes: only the name or the upstream changed.` |
 | squash, edit of a commit, move | what differs between the branch before and after the rewrite — often nothing: a squash or a new message changes no file |
-| dropped stash | the changes of the stash |
+| dropped, popped, applied or newly made stash | the changes of the stash |
+| commit made in staging | what the commit changed |
+| rewrite, fixup or commit on a detached HEAD | what differs between HEAD before and after |
+| push that created a branch or tag | the commit it holds on the remote: header, stat, diff |
 | changes discarded in staging | the discarded changes: of the discarded files only, what was not staged. Other changed files and what was staged are not shown; the discard left them alone |
 
 It is read in the background, so moving through the list stays quick. A
@@ -865,8 +878,44 @@ the rewritten history, and a push then asks about a force-push. A move
 that stopped on a conflict is recorded when the rebase has ended; an
 aborted one is not.
 
+On a detached HEAD the same rewrites, a fixup (`m` in staging) and a new
+commit are recorded too ("Edited commit a1b2c3d on a detached HEAD"):
+the undo moves HEAD itself back, and HEAD stays detached. It can be
+undone while HEAD is still detached and on the commit the change left.
+
+A commit made in staging ("Committed a1b2c3d on main") is undone with
+`git reset --soft`: the branch is back on the commit before, and what
+the commit held is staged again. Not while another commit was made on
+top. When the commit was pushed since, the undo is local and the confirm
+says that the remote keeps it. The first commit of a repository is not
+recorded: there is nothing to go back to.
+
 A dropped stash is put back with `git stash store`: the same stash,
-its changes and message, as the newest in the list.
+its changes and message, as the newest in the list. A popped stash
+(`p` in the Stashes view) is put back the same way; what the pop wrote
+into the files stays there.
+
+A stash made in staging (`W`) is undone by popping it: the changes are
+in the working tree again, staged again when it was a stash of the
+staged changes alone. When git cannot apply it (the files were changed
+since) nothing is done and the stash stays.
+
+An applied stash (`a` in the Stashes view) is undone by taking its
+changes out of the working tree again: ghh keeps a snapshot of the
+uncommitted changes before the apply and one after it. The files of
+the stash are written as they were before, their index entries too, and
+new files the stash brought are deleted; the stash itself was never
+taken out of the list. It is refused once one of those files was
+changed again after the apply: the undo would overwrite that.
+
+A push that created the branch or the tag on the remote ("Pushed branch
+topic to origin (new there)") is undone by deleting it there again,
+after a DANGER confirm, in the background. It is deleted only while the
+remote still holds what the push put there (`git push
+--force-with-lease=<ref>:<commit> <remote> :<ref>`): when somebody
+pushed to it since, nothing is deleted. A branch that tracks it since
+that push tracks nothing again. A push to a branch the remote already
+had is not recorded.
 
 Changes discarded in staging are written back from a snapshot ghh made
 before the discard (`git restore --source=<snapshot> --worktree`): only
@@ -878,14 +927,17 @@ Each line is checked on its own, so an old "Deleted branch" can come back
 while newer changes stay as they are. A line that depends on where you
 are — a switch — can only be undone while you are still on that branch;
 it is shown as blocked, with the reason. The states are read when the
-view opens, after every change made in ghh and on `r`.
+view opens, after every change made in ghh, on `r`, and when the watch
+(`watch_secs`) sees that HEAD, a branch, a tag or the working tree
+changed outside ghh. A stash made or dropped outside is not seen by the
+watch: `r` checks again.
 
 | Action | Undo does | Limits |
 |---|---|---|
 | Delete local branch | recreates it at the same commit, with what it tracked | the branch's own reflog is gone |
 | Rename branch | renames it back | the old name must still be free |
 | Create branch | deletes it | not when it moved since, or is checked out |
-| Switch | switches back | refused while there are uncommitted changes: commit or stash them first |
+| Switch | switches back; uncommitted changes go along (the confirm says so) | a change that cannot go there is kept in the stash list, and the status line says so |
 | Switch with "stash them" | switches back and applies that stash | on a conflict the stash is kept |
 | Switch with "discard" | switches back and restores the discarded changes | untracked files were never touched |
 | Set upstream | sets it back | not when it was changed again since |
@@ -893,7 +945,26 @@ view opens, after every change made in ghh and on `r`.
 | Rename tag | renames it back | the old name must still be free |
 | Create tag | deletes it | not when it was moved since |
 | Delete on the remote (branch, tag) | pushes it back, after a DANGER confirm, in the background | only while the commits are still in this repository; needs the network; refused when it exists there again; what others did meanwhile is not restored |
-| Fetch with prune, push | not undoable | push says so before it runs; ghh never force-pushes |
+| Commit in staging | moves the branch back, the changes staged | not with a commit on top; the first commit of a repository is not recorded |
+| Stash made in staging | pops it (staged again for a stash of the staged changes) | not when the stash left the list; git refuses when the files changed since |
+| Stash pop | puts the stash back into the list | the files keep what the pop wrote |
+| Stash apply | takes the changes out of the files again | refused when a file of the stash was changed since |
+| Stash drop | puts the stash back into the list | it comes back as the newest |
+| Rewrite, fixup, commit on a detached HEAD | moves HEAD back | only while HEAD is detached and where the change left it |
+| Push that created the branch or tag | deletes it on the remote, after a DANGER confirm, in the background | needs the network; refused when the remote moved since |
+
+### What cannot be undone
+
+| Action | Why not | Instead |
+|---|---|---|
+| Push to a branch the remote already has | taking it back is a force-push over what others may have pulled | a refused push offers the force-push, where the settings allow it |
+| Fetch with prune | the pruned remote-tracking refs only mirror the remote | the next fetch shows what is there |
+| Stage, unstage (`Space`, `a`, `A`) | the opposite key takes it back at once | `Space`, `A`, `a` |
+| Submodule added from a nested repository (`Space`) | `Space` on the staged row takes it back, with its `.gitmodules` change | `Space`, or `A` |
+| Abort of a move, a pull or a cherry-pick | nothing was changed | — |
+| A changed setting | it is changed back where it was changed | the Options view (`O`) |
+| A forgotten undo entry (`x`, `X`) | forgetting gives the way back up; both ask first | — |
+| An undo itself (redo) | not built | do the action again |
 
 ```mermaid
 flowchart TD
@@ -926,8 +997,6 @@ flowchart TD
 - After a change the status line ends with `U: undo`. `U` works in
   every view; `u` opens the list of all recorded changes.
 - There is no redo: do the action again.
-- Undo for squash, edit, move and stash drop comes separately, with the
-  same key.
 
 ## Rules that always hold
 

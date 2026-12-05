@@ -220,7 +220,7 @@ differs from the screen:
 | file list | row 0 (`set_working_tree`); in staging its file list, cursor kept on the file (`apply_outside_change`) |
 | stamp only | the row 0 patch is dropped and loaded again, in staging the diff of the selected file; scroll kept |
 | labels, HEAD the same | `ref_labels` swapped |
-| HEAD | a notice on the status line; `r` runs `reload_history`, the same background loader as at startup |
+| HEAD | a notice on the status line; `r` runs `reload_history`, the same background loader as at startup. With `watch_reload` the watch runs it itself: when two readings in a row have the same HEAD, the reading is not `busy` (a rebase or the like under way, `index.lock` held) and `App::list_idle` (commit list on screen, nothing over it, no job running); once per HEAD |
 
 One reading at a time; the wait before the next is at least ten times
 what the reading took, so a large working tree is polled less often.

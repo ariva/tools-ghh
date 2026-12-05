@@ -226,6 +226,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "How often ghh looks for changes made outside it (files, commits, a branch switch) while the commit list is shown. 0 = never; r still reloads.",
     },
     Setting {
+        key: "watch_reload",
+        group: "Loading",
+        label: "Reload the list when HEAD moved outside",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: true,
+        text: "A commit, pull, rebase or branch switch made outside ghh (another terminal, another ghh): yes loads the commit list again by itself, once HEAD stands still for two checks and no rebase or merge is under way. no: the status line says so and r reloads. Files and labels follow by themselves either way.",
+    },
+    Setting {
         key: "view",
         group: "Looks",
         label: "Commit list view",

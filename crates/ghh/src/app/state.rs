@@ -446,6 +446,7 @@ impl App {
             working_tree: Default::default(),
             repo_watch: crate::app::features::repo_watch::RepoWatchState::new(
                 settings.resolved.watch_secs,
+                settings.resolved.watch_reload == Some(true),
             ),
             drawn_scroll: Default::default(),
             view_status: Default::default(),
@@ -641,6 +642,7 @@ impl App {
             .unwrap_or(TraceLevel::Info);
         self.debug_show_events = resolved.debug_events().unwrap_or(true);
         self.repo_watch.set_interval(resolved.watch_secs);
+        self.repo_watch.reload = resolved.watch_reload == Some(true);
         self.undo.set_keep(resolved.undo_keep);
         self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
         self.apply_image_preview();

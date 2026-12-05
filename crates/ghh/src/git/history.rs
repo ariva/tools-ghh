@@ -1447,7 +1447,7 @@ pub fn get_commit_diff(repo_path: &Path, hash: &str) -> Result<String> {
     let repo = Repository::discover(repo_path)?;
     let (_, diff) = commit_with_diff(&repo, hash)?;
     // Without a limit there is always a text.
-    Ok(patch_text(repo_path, hash, &diff, None)?.text.unwrap_or_default())
+    Ok(patch_text(&repo, repo_path, hash, &diff, None)?.text.unwrap_or_default())
 }
 
 /// Everything the panes show about a commit and the list does not carry,
@@ -1465,7 +1465,7 @@ pub fn get_commit_details(
     let (commit, diff) = commit_with_diff(&repo, hash)?;
     // Comparing the files' contents is the expensive part: the lines are
     // counted while the patch is written, not in a second comparison.
-    let patch = patch_text(repo_path, hash, &diff, max_diff_lines)?;
+    let patch = patch_text(&repo, repo_path, hash, &diff, max_diff_lines)?;
     let stats = match patch.counted {
         Some((inserted, deleted)) => stats_of(&diff, inserted, deleted),
         None => diff_stats(&diff)?,
@@ -1509,6 +1509,7 @@ struct Patch {
 /// more lines (the walk stops at that line), and binary files are not
 /// described.
 fn patch_text(
+    repo: &Repository,
     repo_path: &Path,
     hash: &str,
     diff: &git2::Diff,
@@ -1561,6 +1562,11 @@ fn patch_text(
     if output.is_empty() {
         output = format!("(no diff for commit {hash})");
     }
+    // The sizes of the text files cost no git call: they are there at
+    // once, also in a patch read ahead.
+    let blobs: Vec<git2::Oid> =
+        diff.deltas().flat_map(|delta| [delta.old_file().id(), delta.new_file().id()]).collect();
+    let output = super::binary::add_sizes_in(repo, output, false, &blobs);
     if max_lines.is_some() && super::binary::has_binaries(&output) {
         return Ok(Patch {
             text: Some(output),

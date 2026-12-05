@@ -71,7 +71,7 @@ pub fn stash_patch(repo_path: &Path, hash: &str) -> Result<String> {
         repo_path,
         &["stash", "show", "-p", "--include-untracked", hash],
     )?;
-    Ok(super::binary::describe_binaries(
+    Ok(super::binary::describe_files(
         repo_path,
         patch,
         &super::binary::BinarySides::Revs {

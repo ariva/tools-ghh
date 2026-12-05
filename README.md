@@ -360,6 +360,21 @@ the diff:
   Each search block has "Find…" and, while a search is kept, next,
   previous, only the matches / all, and drop: what `/`, `n`, `N`, `z`
   and `Z` do.
+- A text file in a diff has a line with its size under its header, before
+  and after and the difference:
+
+  ```text
+  diff --git a/src/app.rs b/src/app.rs
+  index d8649da..3e75765 100644
+  size 12.4 KB → 12.9 KB (+512 B)
+  ```
+
+  A new file: `size 12.9 KB (new)`; a deleted one: `size 12.4 KB
+  (deleted)`; `(same)` when only the content changed. Where the version
+  after is the file on disk (not staged, untracked) the line ends with
+  when it was written: `on disk 2026-12-04 08:10`. A committed version has
+  no time of its own (git keeps none; the commit's date is in the Details
+  pane). The line is found by the search of the diff like any other.
 - A binary file in a diff (commit, staging, row 0, stash, the changes of
   a branch or an undo entry) is named with its size and date, before and
   after, instead of git's bare "Binary files differ":

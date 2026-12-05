@@ -576,6 +576,9 @@ fn line_style(line: &str) -> Style {
         Style::default().fg(Color::Cyan)
     // A binary file: its name, the version before and the one
     // after (`git::binary`), in the colours of a diff.
+    // The sizes of a text file, under its header.
+    } else if line.starts_with(crate::git::binary::SIZE_LINE) {
+        Style::default().fg(crate::ui::helpers::MUTED)
     } else if line.starts_with("Binary file ") {
         Style::default().fg(Color::Yellow)
     } else if line.starts_with("  before  ") {

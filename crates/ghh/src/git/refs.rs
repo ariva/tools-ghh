@@ -817,7 +817,7 @@ pub enum ChangesOf {
 /// The text of `what`, patch included; an error when an object it names
 /// is gone.
 pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
-    use super::binary::{BinarySides, describe_binaries};
+    use super::binary::{BinarySides, describe_files};
     let (patch, sides) = match what {
         ChangesOf::Commit(rev) => (
             git(
@@ -847,7 +847,7 @@ pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
             },
         ),
     };
-    Ok(describe_binaries(repo_path, patch, &sides))
+    Ok(describe_files(repo_path, patch, &sides))
 }
 
 /// Hidden ref that keeps `hash` from garbage collection while an undo

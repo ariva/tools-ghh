@@ -139,6 +139,10 @@ pub enum RefOp {
         paths: Vec<String>,
         unstage_all: bool,
     },
+    /// Staging: throw away the unstaged changes of `paths` (DANGER).
+    Discard {
+        paths: Vec<String>,
+    },
 }
 
 /// What an option of the choice popup does when accepted.
@@ -964,6 +968,7 @@ impl App {
             RefOp::SubmoduleTakeBack { paths, unstage_all } => {
                 self.execute_submodule_take_back(paths, unstage_all)
             }
+            RefOp::Discard { paths } => self.execute_discard(paths),
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
             RefOp::DeleteOnRemote {
                 remote,

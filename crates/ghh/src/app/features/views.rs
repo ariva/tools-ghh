@@ -151,6 +151,8 @@ impl App {
                     ("A: unstage all", !inside),
                     ("a: stage all in folder", inside),
                     ("A: unstage all in folder", inside),
+                    ("x: discard file", true),
+                    ("X: discard all", true),
                     ("W: stash", true),
                     ("\\: untracked as folders", !folds),
                     ("\\: untracked as files", folds),

@@ -60,7 +60,7 @@ pub use reorder::{
 pub use staging::{
     amend_staged, last_commit,
     change_stats_of, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, load_status_with_nested_repos, IndexJob,
-    working_tree_patch, FoldedStatus, fold_untracked, untracked_folder_note, untracked_folders,
+    restore_worktree, working_tree_patch, FoldedStatus, fold_untracked, untracked_folder_note, untracked_folders,
 };
 // The app stages through `IndexJob`; its tests also at once.
 #[cfg(test)]

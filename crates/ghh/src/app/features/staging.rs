@@ -36,6 +36,9 @@ const NOTHING_TO_STASH: &str = "Nothing to stash: no uncommitted changes.";
 /// Shown when `W` finds only untracked files: a stash does not take those.
 const ONLY_NEW_FILES: &str = "Nothing to stash: only new files, and none is staged.";
 
+/// Shown when `x` / `X` find no unstaged change of a tracked file.
+const NOTHING_TO_DISCARD: &str = "Nothing to discard: no unstaged changes of tracked files.";
+
 /// Shown when only the staged changes were to be stashed and none are
 /// staged any more.
 const NOTHING_STAGED_TO_STASH: &str = "Nothing stashed: no staged changes.";
@@ -673,7 +676,7 @@ impl App {
                 && staging.selected_file().is_some_and(|file| file.stage_state == git::StageState::UntrackedDir)
         });
         let writes = match key.code {
-            KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W') => plain,
+            KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W' | 'x' | 'X') => plain,
             KeyCode::Enter => !on_folder,
             _ => false,
         };
@@ -713,6 +716,10 @@ impl App {
             }
             KeyCode::Char('W') if plain => {
                 self.request_stash();
+                return false;
+            }
+            KeyCode::Char(key @ ('x' | 'X')) if plain => {
+                self.request_discard(key == 'X');
                 return false;
             }
             // A nested repository, or a submodule that is not committed
@@ -1044,6 +1051,108 @@ impl App {
             let _ = job.job.stop();
         }
         false
+    }
+
+    /// `x`: ask to throw away the unstaged changes of the file under the
+    /// cursor. `X` (`all`): of every file, inside a folder of those below
+    /// it. A row that has none to throw away says why. What is staged
+    /// and new files are never part of it.
+    fn request_discard(&mut self, all: bool) {
+        use git::StageState::{NestedRepo, Staged, Unstaged, Untracked, UntrackedDir};
+        let repo = self.repo_path.clone();
+        let Some(staging) = self.staging.as_mut() else {
+            return;
+        };
+        // A file of a merge under way is not to be judged alone.
+        if let Some(operation) = git::operation_in_progress(&repo) {
+            staging.status_msg =
+                Some(format!("A {operation} is in progress: no discard from here. Finish or abort it first."));
+            return;
+        }
+        // A file in conflict has no version in the index to go back to.
+        let has_changes = |file: &git::FileStatus| file.stage_state == Unstaged && file.status_char != 'U';
+        let folder = staging.folder().map(String::from);
+        let paths: Vec<String> = match (all, staging.selected_file()) {
+            (true, _) => (staging.all_files.iter())
+                .filter(|file| has_changes(file) && file.path.starts_with(folder.as_deref().unwrap_or("")))
+                .map(|file| file.path.clone())
+                .collect(),
+            (false, Some(file)) if has_changes(file) => vec![file.path.clone()],
+            (false, Some(file)) => {
+                let path = &file.path;
+                staging.refusal = Some(match file.stage_state {
+                    Staged => format!("{path} is staged: x discards only what is not. Space unstages it first."),
+                    Untracked | UntrackedDir => {
+                        format!("{path} is new, git has no copy of it: x does not delete it.")
+                    }
+                    NestedRepo => format!("{path} is a git repository, not a file: nothing to discard."),
+                    Unstaged => format!("{path} is in conflict: resolve it first, nothing to discard."),
+                });
+                return;
+            }
+            (false, None) => Vec::new(),
+        };
+        if paths.is_empty() {
+            staging.status_msg = Some(NOTHING_TO_DISCARD.into());
+            return;
+        }
+        let fit = |text: String| crate::ui::helpers::truncate(&text, 60);
+        let lines = match (&paths[..], folder) {
+            ([one], _) if !all => vec![
+                "Discard the changes that are not staged?".into(),
+                fit(format!("  {one}")),
+                "The file goes back to what is staged, or to the last".into(),
+                "commit. U brings the changes back.".into(),
+            ],
+            (_, folder) => vec![
+                format!(
+                    "Discard all changes that are not staged ({})?",
+                    match paths.len() {
+                        1 => "1 file".to_string(),
+                        files => format!("{files} files"),
+                    }
+                ),
+                fit(match folder {
+                    Some(folder) => format!("  in {folder}"),
+                    None => format!("  {}", paths.join(", ")),
+                }),
+                "The files go back to what is staged, or to the last".into(),
+                "commit. New files stay. U brings the changes back.".into(),
+            ],
+        };
+        // DANGER, and `-y` never answers it.
+        self.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: crate::app::features::ref_actions::RefOp::Discard { paths },
+                lines,
+                danger: true,
+            },
+            false,
+        ));
+    }
+
+    /// The discard question was answered Yes. The changes are kept in a
+    /// snapshot first, for `U`: without one nothing is thrown away.
+    pub(crate) fn execute_discard(&mut self, paths: Vec<String>) {
+        let repo = self.repo_path.clone();
+        let what = crate::app::features::undo::files_words(&paths);
+        let said = match git::snapshot_changes(&repo) {
+            Err(e) => format!("Nothing discarded, the changes could not be kept for an undo: {e}"),
+            Ok(None) => NOTHING_TO_DISCARD.into(),
+            Ok(Some(snapshot)) => match git::restore_worktree(&repo, None, &paths) {
+                Ok(()) => {
+                    self.undo.record(&repo, crate::app::features::undo::UndoAction::Discarded { snapshot, paths });
+                    format!("Discarded the changes of {what} that were not staged. U: undo")
+                }
+                // git checks the paths before it writes; should it have
+                // written some all the same, the snapshot has them.
+                Err(e) => format!("Error: {e}. The changes as they were: git stash apply {snapshot}"),
+            },
+        };
+        self.say_in_staging(said);
+        // A reading started before the discard would put the old list back.
+        self.repo_watch.discard_pending();
+        self.refresh_staging();
     }
 
     /// `W`: ask what to stash (what a plain `git stash` takes, or only
@@ -3316,6 +3425,92 @@ mod tests {
         app.execute_context_menu_action();
         assert_eq!(folder(&app).as_deref(), Some("new/"));
         crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+        cleanup(&dir);
+    }
+
+    /// `x` throws away the unstaged changes of the file under the cursor,
+    /// `X` of every file. Both ask first, as DANGER with No selected;
+    /// what is staged and new files stay; `U` brings the changes back.
+    #[test]
+    fn x_discards_what_is_not_staged_after_a_danger_question_and_u_undoes_it() {
+        let dir = dirty("discard-keys");
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "staged\nnot staged\n").unwrap();
+        let mut app = open(&dir);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let refusal = |app: &App| app.staging.as_ref().unwrap().refusal.clone().unwrap_or_default();
+        use git::StageState::{Staged, Unstaged, Untracked};
+        let all = [
+            ("a.txt".to_string(), Staged),
+            ("a.txt".to_string(), Unstaged),
+            ("b.txt".to_string(), Unstaged),
+            ("n.txt".to_string(), Untracked),
+        ];
+        assert_eq!(states(&app), all);
+
+        // Rows with nothing to discard say why, and ask nothing.
+        key(&mut app, KeyCode::Char('x'));
+        assert!(refusal(&app).contains("a.txt is staged"), "{}", refusal(&app));
+        pick(&mut app, "n.txt");
+        key(&mut app, KeyCode::Char('x'));
+        assert!(refusal(&app).contains("x does not delete it"), "{}", refusal(&app));
+        assert!(matches!(app.mode(), Mode::Staging));
+
+        // The unstaged row of a.txt: asked, and No is an Enter away.
+        pick(&mut app, "a.txt");
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Char('x'));
+        let (text, danger, yes) = question(&app);
+        assert!(text.contains("a.txt") && text.contains("U brings the changes back"), "{text}");
+        assert!(danger && !yes);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(read("a.txt").as_deref(), Some("staged\nnot staged\n"), "No: nothing happened");
+
+        key(&mut app, KeyCode::Char('x'));
+        key(&mut app, KeyCode::Char('y'));
+        assert!(said(&app).contains("Discarded the changes of a.txt"), "{}", said(&app));
+        assert_eq!(read("a.txt").as_deref(), Some("staged\n"));
+        app.finish_staging_reading();
+        assert_eq!(states(&app), [all[0].clone(), all[2].clone(), all[3].clone()]);
+        // The Undo view shows what was thrown away and no more: not b.txt,
+        // which was changed too but left alone, not what a.txt has staged.
+        let discarded = app.undo.entries().last().unwrap().action.changes().unwrap();
+        let shown = git::changes_text(&dir, &discarded).unwrap();
+        assert!(shown.contains("a.txt") && shown.contains("\n+not staged"), "{shown}");
+        assert!(!shown.contains("b.txt") && !shown.contains("\n+staged"), "{shown}");
+
+        // Changed again since: the undo would overwrite that, so it is refused.
+        std::fs::write(dir.join("a.txt"), "staged\nlater\n").unwrap();
+        key(&mut app, KeyCode::Char('U'));
+        let refused = app.status_message.clone().unwrap_or_default();
+        assert!(refused.contains("the undo would overwrite them"), "{refused}");
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+
+        key(&mut app, KeyCode::Char('U'));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(read("a.txt").as_deref(), Some("staged\nnot staged\n"), "{:?}", app.status_message);
+        app.finish_staging_reading();
+        assert_eq!(states(&app), all);
+
+        // X: every unstaged change; the deleted file is back, the new one stays.
+        key(&mut app, KeyCode::Char('X'));
+        let (text, danger, yes) = question(&app);
+        assert!(text.contains("(2 files)") && text.contains("a.txt, b.txt"), "{text}");
+        assert!(danger && !yes);
+        key(&mut app, KeyCode::Char('y'));
+        assert!(said(&app).contains("Discarded the changes of 2 files"), "{}", said(&app));
+        assert_eq!((read("a.txt").as_deref(), read("b.txt").is_some(), read("n.txt").as_deref()), (Some("staged\n"), true, Some("new\n")));
+        app.finish_staging_reading();
+        assert_eq!(states(&app), [all[0].clone(), all[3].clone()]);
+
+        key(&mut app, KeyCode::Char('X'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), NOTHING_TO_DISCARD);
+
+        key(&mut app, KeyCode::Char('U'));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!((read("a.txt").as_deref(), read("b.txt")), (Some("staged\nnot staged\n"), None));
         cleanup(&dir);
     }
 }

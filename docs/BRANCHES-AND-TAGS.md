@@ -644,7 +644,8 @@ commits are still in this repository.
 `U` takes back the last change made through ghh: a deleted branch comes
 back, a rename is reversed, a switch goes back; a squash, an edit of a
 commit or a move is taken back (the branch returns to the commit it was
-at), and a dropped stash returns to the stash list. It asks first and says
+at), a dropped stash returns to the stash list, and changes discarded
+in staging (`x`, `X`) are back in their files. It asks first and says
 exactly what will happen; pressing it again takes back the change before.
 
 View `0` (key `u`, from every view) shows everything that is recorded, newest first, and any line
@@ -682,6 +683,7 @@ about (on a terminal of 100 columns or more; `v` hides it):
 | rename, upstream | `No file changes: only the name or the upstream changed.` |
 | squash, edit of a commit, move | what differs between the branch before and after the rewrite — often nothing: a squash or a new message changes no file |
 | dropped stash | the changes of the stash |
+| changes discarded in staging | the discarded changes: of the discarded files only, what was not staged. Other changed files and what was staged are not shown; the discard left them alone |
 
 It is read in the background, so moving through the list stays quick. A
 commit that is no longer in the repository is said so in the pane.
@@ -723,6 +725,12 @@ aborted one is not.
 
 A dropped stash is put back with `git stash store`: the same stash,
 its changes and message, as the newest in the list.
+
+Changes discarded in staging are written back from a snapshot ghh made
+before the discard (`git restore --source=<snapshot> --worktree`): only
+the discarded files, as they were, not staged; the index stays. It is
+refused while one of those files has unstaged changes again, and while a
+merge or a rebase is in progress.
 
 Each line is checked on its own, so an old "Deleted branch" can come back
 while newer changes stay as they are. A line that depends on where you

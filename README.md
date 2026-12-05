@@ -354,7 +354,7 @@ the diff:
 
   | Menu | Entries |
   |---|---|
-  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage (staging); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
+  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage, Discard changes (staging; the second only on a file with changes that are not staged); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
   | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the first line shown, and with wrapped lines too); in the commit list the copy entries of the commit |
   | a commit in the list | as before, and the search of the commits |
 
@@ -569,6 +569,21 @@ numbered 0, above the newest commit:
   shows the stash, `p` there puts it back. Refused while a merge or a
   rebase is in progress. The key is also the last entry of the line
   under the panes: `… │ Enter: commit │ m: fixup │ W: stash`.
+- In staging: `x` discards the changes of the file under the cursor that
+  are not staged: the file goes back to what is staged, or to the last
+  commit when nothing of it is staged (`git restore --worktree`); a
+  deleted file is back. `X` does it for every file, inside a folder for
+  the files in it. What is staged and new files are never touched. Both
+  ask first, in a DANGER popup with No preselected, and name the file or
+  how many files. A row that has nothing to discard says why and asks
+  nothing: a staged row (`Space` unstages it first), a new file (git has
+  no copy of it, so `x` does not delete it), a file in conflict. Refused
+  while a merge or a rebase is in progress. `U` brings the changes back,
+  not staged: ghh keeps a snapshot of the uncommitted changes
+  (`git stash create`, no entry in the stash list) with the undo entry.
+  The undo is refused while a discarded file has unstaged changes again,
+  which it would overwrite. In the menu of a file (`.` or a right
+  click): "Discard changes".
 - It is not a commit: edit, squash, move, `m`, `b` and `t` do nothing on it, and
   search does not match it. `\` there does not open a merge: it folds the
   untracked folders of the row, or lists every file again (see above).

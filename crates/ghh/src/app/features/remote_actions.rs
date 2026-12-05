@@ -100,6 +100,8 @@ pub(crate) enum NetDone {
     UndoDone { id: String },
     /// A rebase / merge step of a pull ended: see how.
     PullStep,
+    /// A cherry-pick, or its continuation, ended: see how.
+    PickStep,
     /// The fetch of a pull (`F`): go on with the pull itself.
     Pull {
         branch: String,
@@ -202,6 +204,7 @@ impl App {
                         remote_branch,
                     } => return self.pull_after_fetch(branch, remote, remote_branch),
                     NetDone::PullStep => return self.pull_step_done(said),
+                    NetDone::PickStep => return self.pick_step_done(said),
                     NetDone::ForceOffer(what) => return self.ask_force_push(what, said),
                     NetDone::Refresh | NetDone::Pushed(_) => {}
                     NetDone::Record(action) => self.undo.record(&repo, action),

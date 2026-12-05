@@ -31,6 +31,8 @@ pub struct RefsMemo {
     pub sort: String,
     /// The filter text; empty: none.
     pub filter: String,
+    /// The filter of the commits pane; empty: none.
+    pub commit_filter: String,
     /// Selected ref (full name) of each list.
     pub local: Option<String>,
     pub remote: Option<String>,
@@ -324,6 +326,7 @@ impl App {
         let group = refs.group;
         self.refs_memo.sort = refs.sort.label().to_string();
         self.refs_memo.filter = refs.filter.clone();
+        self.refs_memo.commit_filter = refs.side.commit_filter.clone();
         *self.refs_memo.selected_of(group) = selected;
     }
 
@@ -345,6 +348,7 @@ impl App {
             refs.sort = sort;
         }
         refs.filter = memo.filter.clone();
+        refs.side.commit_filter = memo.commit_filter.clone();
         refs.rebuild_rows();
         refs.select_named(self.refs_memo.selected_of(refs.group).as_deref());
     }

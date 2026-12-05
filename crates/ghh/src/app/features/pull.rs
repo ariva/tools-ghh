@@ -87,6 +87,36 @@ pub(crate) fn unfinished_notice(state: &PullState) -> String {
     )
 }
 
+/// What ghh stashed for an operation goes back when it ends, whichever
+/// way: what to say about it. Empty when nothing was stashed.
+pub(crate) fn put_stash_back(repo: &std::path::Path, stash: &Option<String>) -> String {
+    match stash {
+        None => String::new(),
+        Some(hash) => match git::stash_pop_hash(repo, hash) {
+            Ok(()) => " Your changes are back.".to_string(),
+            Err(e) => format!(" Your changes are in the stash (S): {e}"),
+        },
+    }
+}
+
+/// The lines of a conflict popup about the files: up to three named,
+/// and how they are resolved.
+pub(crate) fn conflict_lines(files: &[String]) -> Vec<String> {
+    if files.is_empty() {
+        return vec!["No file is in conflict any more: continue.".into()];
+    }
+    let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
+    let more = match files.len().saturating_sub(shown.len()) {
+        0 => String::new(),
+        n => format!(", and {n} more"),
+    };
+    vec![
+        format!("In conflict: {}{more}", shown.join(", ")),
+        "Resolve them in your editor, then mark each".into(),
+        "resolved in staging (5, Space).".into(),
+    ]
+}
+
 /// The first 7 characters of a hash, as shown in messages.
 fn short(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
@@ -302,13 +332,7 @@ impl App {
             None
         };
         // What ghh stashed goes back, whether the pull went through or not.
-        let put_back = |stashed: &Option<String>| match stashed {
-            None => String::new(),
-            Some(hash) => match git::stash_pop_hash(&repo, hash) {
-                Ok(()) => " Your changes are back.".to_string(),
-                Err(e) => format!(" Your changes are in the stash (S): {e}"),
-            },
-        };
+        let put_back = |stashed: &Option<String>| put_stash_back(&repo, stashed);
         if let Err(e) = git::fast_forward(&repo, &upstream_ref) {
             let back = put_back(&stashed);
             return self.after_ref_change(format!("Pull failed, nothing changed: {e}.{back}"));
@@ -566,13 +590,7 @@ impl App {
         let repo = self.repo_path.clone();
         self.pull_state = None;
         PullState::forget(&repo);
-        match &state.stash {
-            None => String::new(),
-            Some(hash) => match git::stash_pop_hash(&repo, hash) {
-                Ok(()) => " Your changes are back.".to_string(),
-                Err(e) => format!(" Your changes are in the stash (S): {e}"),
-            },
-        }
+        put_stash_back(&repo, &state.stash)
     }
 
     /// `F` while a pull is unfinished: the conflict popup again — or, when
@@ -592,24 +610,13 @@ impl App {
             return;
         };
         let files = git::conflict_files(&self.repo_path);
-        let shown: Vec<&str> = files.iter().take(3).map(String::as_str).collect();
-        let more = match files.len().saturating_sub(shown.len()) {
-            0 => String::new(),
-            n => format!(", and {n} more"),
-        };
         let mut lines: Vec<String> = note.into_iter().collect();
         lines.push(format!(
             "The {} with {} stopped on a conflict.",
             state.way(),
             state.upstream
         ));
-        if files.is_empty() {
-            lines.push("No file is in conflict any more: continue.".into());
-        } else {
-            lines.push(format!("In conflict: {}{more}", shown.join(", ")));
-            lines.push("Resolve them in your editor, then mark each".into());
-            lines.push("resolved in staging (5, Space).".into());
-        }
+        lines.extend(conflict_lines(&files));
         self.open_choice(RefChoice {
             title: format!("Pull {}: conflict", state.branch),
             lines,

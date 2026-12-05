@@ -15,6 +15,7 @@ pub mod history_load;
 pub mod input_history;
 pub mod move_commit;
 pub mod options;
+pub mod pick;
 pub mod pictures;
 pub mod pull;
 pub mod ref_actions;

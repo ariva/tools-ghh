@@ -1160,7 +1160,7 @@ impl App {
     /// too: its Cancel leaves everything as it is.
     fn request_stash(&mut self) {
         let repo = self.repo_path.clone();
-        let pull_open = self.pull_state.is_some();
+        let how = self.how_to_end_operation();
         let Some(staging) = self.staging.as_mut() else {
             return;
         };
@@ -1168,11 +1168,7 @@ impl App {
         // of the working tree: the operation is finished first.
         if let Some(operation) = git::operation_in_progress(&repo) {
             staging.status_msg = Some(format!(
-                "A {operation} is in progress: no stash from here. {}",
-                match pull_open {
-                    true => "F continues or aborts the pull.",
-                    false => "Finish or abort it first.",
-                }
+                "A {operation} is in progress: no stash from here. {how}"
             ));
             return;
         }
@@ -1307,13 +1303,10 @@ impl App {
         // A commit made now would end a merge as an ordinary commit and
         // break a rebase: the operation is finished where it was started.
         if let Some(operation) = git::operation_in_progress(&self.repo_path) {
+            let how = self.how_to_end_operation();
             if let Some(s) = self.staging.as_mut() {
                 s.status_msg = Some(format!(
-                    "A {operation} is in progress: no commit from here. {}",
-                    match self.pull_state {
-                        Some(_) => "F continues or aborts the pull.",
-                        None => "Finish or abort it first.",
-                    }
+                    "A {operation} is in progress: no commit from here. {how}"
                 ));
             }
             return false;
@@ -1544,8 +1537,23 @@ impl App {
 impl App {
     /// Open the message editor for a new commit, in edit mode. It starts
     /// with the message of a commit that was not confirmed, when there is
-    /// one.
+    /// one. Not while a merge, rebase or cherry-pick is open: a commit
+    /// would be refused after the message was typed (`request_commit`).
+    /// A cherry-pick of ghh is continued instead: that is the commit
+    /// wanted at this point.
     pub(crate) fn enter_commit_message_editor(&mut self) {
+        if self.pick_state.is_some() {
+            return self.resume_pick();
+        }
+        if let Some(operation) = git::operation_in_progress(&self.repo_path) {
+            let how = self.how_to_end_operation();
+            if let Some(staging) = self.staging.as_mut() {
+                staging.status_msg = Some(format!(
+                    "A {operation} is in progress: no commit from here. {how}"
+                ));
+            }
+            return;
+        }
         let current = self
             .staging
             .as_ref()

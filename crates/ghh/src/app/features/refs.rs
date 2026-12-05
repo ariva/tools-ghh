@@ -15,11 +15,18 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 /// Commits shown in the preview pane.
-pub(crate) const PREVIEW_COMMITS: usize = 30;
+pub(crate) const PREVIEW_COMMITS: usize = 500;
+
+/// Said when a key is about the commit of the commits pane and the pane
+/// is not on screen: nothing is done to a commit that cannot be seen.
+pub(crate) const COMMITS_HIDDEN: &str =
+    "The commits are not shown (v, or a terminal of 100 columns): no commit to act on.";
 
 /// The order of a list (`o` goes to the next one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +94,18 @@ pub struct RefsSide {
     pub files: DiffFiles,
     /// The changes being read, with the commit they are for.
     pub(crate) changes_rx: Option<(String, Receiver<Vec<String>>)>,
+    /// The filter of the commits pane (`/` there): only commits of the
+    /// selected ref that match all its words are shown. Empty: none.
+    pub commit_filter: String,
+    /// The filter is being typed into.
+    pub commit_filter_input: bool,
+    /// Cursor in `commit_filter`, in characters.
+    pub commit_filter_cursor: usize,
+    /// The filter `RefsState::preview` was read with.
+    pub preview_filter: String,
+    /// Set to end the reading of a preview nobody waits for any more (a
+    /// filter that was typed on); each reading gets its own.
+    preview_stop: Arc<AtomicBool>,
 }
 
 /// The Refs screen. One state serves the three lists (views 2, 3, 4):
@@ -127,8 +146,8 @@ pub struct RefsState {
     merge_rx: Option<Receiver<HashMap<String, MergeInfo>>>,
     /// The answer of the remote about its tags, while it is awaited.
     remote_tags_rx: Option<Receiver<git::Result<git::RemoteTagHashes>>>,
-    /// The preview being read, with the ref it is for.
-    preview_rx: Option<(String, Receiver<Vec<RefLogLine>>)>,
+    /// The preview being read, with the ref and the filter it is for.
+    preview_rx: Option<(String, String, Receiver<Vec<RefLogLine>>)>,
 }
 
 /// What is known about the tags of the remote (`git ls-remote --tags`).
@@ -584,20 +603,31 @@ impl RefsState {
                 }
             }
         }
-        if let Some((name, rx)) = self.preview_rx.take() {
+        if let Some((name, filter, rx)) = self.preview_rx.take() {
             match rx.try_recv() {
                 Ok(lines) => {
                     self.preview = lines;
                     self.preview_for = Some(name);
+                    self.side.preview_filter = filter;
                     // Another ref may have fewer commits: the cursor stays inside.
                     self.select_commit_by(0);
                 }
-                Err(TryRecvError::Empty) => self.preview_rx = Some((name, rx)),
+                Err(TryRecvError::Empty) => self.preview_rx = Some((name, filter, rx)),
                 Err(TryRecvError::Disconnected) => {}
             }
         }
         let wanted = self.selected().map(|entry| entry.full_name.clone());
-        if self.preview_rx.is_none() && wanted != self.preview_for {
+        // A reading for another ref or another filter: nobody waits for
+        // it. With a filter it may walk the whole history, so it is told
+        // to stop rather than waited for.
+        if let Some((name, filter, _)) = &self.preview_rx
+            && (Some(name) != wanted.as_ref() || *filter != self.side.commit_filter)
+        {
+            self.side.preview_stop.store(true, Ordering::Relaxed);
+            self.preview_rx = None;
+        }
+        let shown = wanted == self.preview_for && self.side.commit_filter == self.side.preview_filter;
+        if self.preview_rx.is_none() && !shown {
             match wanted {
                 Some(name) => self.spawn_preview(repo_path, name),
                 None => {
@@ -617,14 +647,24 @@ impl RefsState {
             self.main.clone(),
             full_name.clone(),
         );
+        let filter = self.side.commit_filter.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.side.preview_stop = stop.clone();
         let (tx, rx) = mpsc::channel();
+        let wanted = filter.clone();
         thread::spawn(move || {
-            let lines = git::ref_log(&repo_path, &name, base.as_deref(), PREVIEW_COMMITS)
+            let lines = git::ref_log(&repo_path, &name, base.as_deref(), PREVIEW_COMMITS, &wanted, &stop)
                 .inspect_err(|e| tracing::debug!("preview of {name} failed: {e}"))
                 .unwrap_or_default();
             let _ = tx.send(lines);
         });
-        self.preview_rx = Some((full_name, rx));
+        self.preview_rx = Some((full_name, filter, rx));
+    }
+
+    /// The commits pane is being read: with a filter that can take a
+    /// while, and the pane says so.
+    pub fn preview_reading(&self) -> bool {
+        self.preview_rx.is_some()
     }
 }
 
@@ -694,7 +734,18 @@ impl App {
     /// text there, not keys (`h`, `q`, `D`).
     pub(crate) fn refs_filter_input(&self) -> bool {
         matches!(self.mode(), Mode::Refs)
-            && self.refs.as_ref().is_some_and(|refs| refs.filter_input)
+            && (self.refs.as_ref())
+                .is_some_and(|refs| refs.filter_input || refs.side.commit_filter_input)
+    }
+
+    /// `/` on the commits pane, and "Filter the commits" of its menu:
+    /// type into the filter of the pane.
+    pub(crate) fn open_commit_filter(&mut self) {
+        if let Some(refs) = self.refs.as_mut() {
+            refs.side.focus = RefsFocus::Commits;
+            refs.side.commit_filter_input = true;
+            refs.side.commit_filter_cursor = refs.side.commit_filter.chars().count();
+        }
     }
 
     /// Once per main loop turn while the screen is open.
@@ -731,6 +782,30 @@ impl App {
                     let edit = edit_line(&mut refs.filter, &mut refs.filter_cursor, key);
                     if edit == LineEdit::Changed {
                         refs.rebuild_rows();
+                    }
+                }
+            }
+            return false;
+        }
+        // The same for the filter of the commits pane. What it shows is
+        // read again by `poll`, which sees that the text changed.
+        if refs.side.commit_filter_input {
+            match key.code {
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
+                KeyCode::Enter => refs.side.commit_filter_input = false,
+                KeyCode::Esc => {
+                    refs.side.commit_filter_input = false;
+                    refs.side.commit_filter.clear();
+                    refs.side.commit_filter_cursor = 0;
+                }
+                KeyCode::Down => refs.select_commit_by(1),
+                KeyCode::Up => refs.select_commit_by(-1),
+                _ => {
+                    let side = &mut refs.side;
+                    let edit = edit_line(&mut side.commit_filter, &mut side.commit_filter_cursor, key);
+                    // Other commits: the cursor on the newest that matches.
+                    if edit == LineEdit::Changed {
+                        side.selected = 0;
                     }
                 }
             }
@@ -773,7 +848,10 @@ impl App {
             // Esc goes back one step at a time: focus to the list, then the
             // filter off, then out of the screen.
             KeyCode::Esc | KeyCode::Backspace => {
-                if refs.side.focus != RefsFocus::List {
+                if refs.side.focus == RefsFocus::Commits && !refs.side.commit_filter.is_empty() {
+                    refs.side.commit_filter.clear();
+                    refs.side.selected = 0;
+                } else if refs.side.focus != RefsFocus::List {
                     refs.side.focus = RefsFocus::List;
                 } else if !refs.filter.is_empty() {
                     refs.filter.clear();
@@ -808,6 +886,7 @@ impl App {
             KeyCode::PageUp | KeyCode::Char('P') => step(refs, -page),
             KeyCode::Home | KeyCode::Char('g') => step(refs, isize::MIN),
             KeyCode::End | KeyCode::Char('G') => step(refs, isize::MAX),
+            KeyCode::Char('/') if refs.side.focus == RefsFocus::Commits => self.open_commit_filter(),
             KeyCode::Char('/') => {
                 refs.filter_input = true;
                 refs.filter_cursor = refs.filter.chars().count();
@@ -848,6 +927,15 @@ impl App {
             KeyCode::Char('^') => self.ask_upstream(),
             KeyCode::Char('w') => self.ask_push(),
             KeyCode::Char('X') => self.ask_delete_on_remote(),
+            KeyCode::Char('c') => self.ask_pick(),
+            // The menu of the commit selected in the commits pane, at the
+            // pane's corner: from the list of refs too, as `c`.
+            KeyCode::Char('.') => match side {
+                Some((_, commits, ..)) => {
+                    self.open_pane_commit_menu(commits.x.saturating_add(1), commits.y.saturating_add(1))
+                }
+                None => self.status_message = Some(COMMITS_HIDDEN.into()),
+            },
             _ => {}
         }
         false
@@ -876,7 +964,13 @@ impl App {
                         .position(|&index| state.entries[index].full_name == name)
                 }) {
                     state.select_row(row);
+                    // The same ref: the pane and the commit the user was
+                    // on stay too (a cherry-pick, then the next one).
+                    state.side.focus = old.side.focus;
+                    state.side.selected = old.side.selected;
                 }
+                state.side.hidden = old.side.hidden;
+                state.side.commit_filter = old.side.commit_filter;
                 self.refs = Some(state);
             }
             Err(e) => {
@@ -1441,6 +1535,80 @@ mod tests {
         cleanup(&dir);
     }
 
+    /// `/` on the commits pane filters the commits of the branch, read
+    /// from its whole history; on the list it stays the filter of the refs.
+    #[test]
+    fn slash_on_the_commits_filters_them() {
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+        let (mut app, dir) = app("refs-commit-filter");
+        press(&mut app, KeyCode::Char('B'));
+        go_to(&mut app, "topic");
+        // The pane shows what was read for the ref and the filter of now.
+        let settle = |app: &mut App| {
+            for _ in 0..500 {
+                app.maybe_poll_refs();
+                let refs = refs(app);
+                if refs.preview_for.as_deref() == Some("refs/heads/topic")
+                    && refs.side.preview_filter == refs.side.commit_filter
+                    && !refs.preview_reading()
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the commits were not read");
+        };
+        settle(&mut app);
+        assert_eq!(refs(&app).preview.len(), 3);
+
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.refs_filter_input() && !refs(&app).filter_input);
+        // Letters are text: `q` does not quit, `c` does not pick.
+        for letter in "c q ONE".chars() {
+            assert!(!press(&mut app, KeyCode::Char(letter)));
+        }
+        assert_eq!(refs(&app).side.commit_filter, "c q ONE");
+        for _ in 0..7 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        for letter in "ONE".chars() {
+            press(&mut app, KeyCode::Char(letter));
+        }
+        settle(&mut app);
+        let subjects = |app: &App| -> Vec<String> {
+            refs(app).preview.iter().map(|commit| commit.subject.clone()).collect()
+        };
+        assert_eq!(subjects(&app), ["topic one"]);
+        assert_eq!(refs(&app).side.selected, 0, "the cursor is on the first match");
+        // Enter keeps the filter and gives the keys back to the pane.
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.refs_filter_input());
+        assert_eq!(refs(&app).side.focus, RefsFocus::Commits);
+        press(&mut app, KeyCode::Char('c'));
+        assert!(matches!(app.mode(), Mode::Confirm(..)), "c asks about the commit found");
+        press(&mut app, KeyCode::Esc);
+
+        // Another branch: the same text filters that one.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(refs(&app).side.commit_filter, "", "Esc on the pane drops the filter first");
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('z'));
+        settle(&mut app);
+        assert!(subjects(&app).is_empty());
+        // Esc while typing clears it.
+        press(&mut app, KeyCode::Esc);
+        settle(&mut app);
+        assert_eq!(subjects(&app).len(), 3);
+        // Esc again: back to the list, where `/` is the filter of the refs.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(refs(&app).side.focus, RefsFocus::List);
+        press(&mut app, KeyCode::Char('/'));
+        assert!(refs(&app).filter_input && !refs(&app).side.commit_filter_input);
+        cleanup(&dir);
+    }
+
     /// Tab walks list, commits, files and changes where the terminal is wide
     /// enough for them, and the moving keys go to the pane that has the
     /// focus; on a narrow terminal there is only the list.
@@ -1491,9 +1659,16 @@ mod tests {
         assert_eq!(state(&app).0, RefsFocus::Files);
         press(&mut app, KeyCode::BackTab);
         assert_eq!(state(&app).0, RefsFocus::Commits);
-        // The filter is typed for the list.
+        // On the commits `/` is their own filter; from the files or the
+        // changes it is typed for the list.
+        press(&mut app, KeyCode::Char('/'));
+        assert_eq!(state(&app).0, RefsFocus::Commits);
+        assert!(refs(&app).side.commit_filter_input);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Char('/'));
         assert_eq!(state(&app).0, RefsFocus::List);
+        assert!(refs(&app).filter_input);
         press(&mut app, KeyCode::Esc);
 
         // Narrow: no side panes, so nothing to focus.

@@ -480,6 +480,14 @@ pub enum ContextMenuAction {
     FolderUp,
     /// Hand the terminal to `$VISUAL` / `$EDITOR` with the file.
     OpenInEditor,
+    // About the commit under the cursor of the commits pane (branches
+    // and tags views).
+    /// Cherry-pick it into the checked-out branch (`c` there); asks first.
+    PickCommit,
+    PaneCommitCopyHash,
+    PaneCommitCopySubject,
+    /// Open the filter of the commits pane (`/` there).
+    PaneCommitFilter,
 }
 
 impl ContextMenuAction {
@@ -499,30 +507,46 @@ impl ContextMenuAction {
         )
     }
 
-    /// Which block of the menu the entry is in; a separator is drawn
-    /// between two blocks. 0: what the menus always had.
-    pub fn block(self) -> u8 {
+    /// The section of the menu the entry is in. A separator is drawn
+    /// between two sections and carries the name of the one under it;
+    /// "" is a section without a name (the dynamic entries).
+    pub fn section(self) -> &'static str {
         match self {
+            Self::CopySelection | Self::PasteClipboard => "",
+            Self::CopyHash
+            | Self::CopyAuthor
+            | Self::CopyCommitMessage
+            | Self::CopyChangedFiles
+            | Self::CopyAllInfo
+            | Self::CopyDiffPatch
+            | Self::PaneCommitCopyHash
+            | Self::PaneCommitCopySubject => "copy",
+            Self::GotoMergeCommit | Self::DrillIntoMerge => "merge",
+            Self::ViewDetails | Self::HideDetails | Self::ShowRefsHere => "view",
+            Self::NewBranchHere | Self::NewTagHere => "create",
+            Self::PushUpToHere | Self::Pull => "remote",
+            // The fence between "look" and "touch".
+            Self::EditCommit | Self::SquashFromHere | Self::ResetSoftHere => "rewrites history",
             Self::FindInDiff
             | Self::GoToLine
             | Self::DiffFindNext
             | Self::DiffFindPrevious
             | Self::DiffFindOnly
             | Self::DiffFindAll
-            | Self::DiffFindDrop => 1,
+            | Self::DiffFindDrop => "find in diff",
             Self::FindFile
             | Self::FileFindNext
             | Self::FileFindPrevious
             | Self::FileFindOnly
             | Self::FileFindAll
-            | Self::FileFindDrop => 2,
+            | Self::FileFindDrop => "find file",
             Self::SearchCommits
             | Self::GoTo
             | Self::SearchNext
             | Self::SearchPrevious
             | Self::SearchOnly
             | Self::SearchAll
-            | Self::SearchDrop => 3,
+            | Self::SearchDrop => "search",
             Self::CopyFilePath
             | Self::CopyFileFullPath
             | Self::CopyFileName
@@ -534,8 +558,10 @@ impl ContextMenuAction {
             | Self::DiscardFile
             | Self::OpenFolder
             | Self::FolderUp
-            | Self::OpenInEditor => 4,
-            _ => 0,
+            | Self::OpenInEditor => "file",
+            // Sections of their own, under the copy entries of the commit.
+            Self::PickCommit => "apply",
+            Self::PaneCommitFilter => "find",
         }
     }
 
@@ -577,6 +603,10 @@ impl ContextMenuAction {
             Self::OpenFolder => "Open folder  Enter",
             Self::FolderUp => "Up one folder  Esc",
             Self::OpenInEditor => "Open in editor",
+            Self::PickCommit => "Cherry-pick into the current branch\u{2026}  c",
+            Self::PaneCommitCopyHash => "Copy full hash",
+            Self::PaneCommitCopySubject => "Copy subject",
+            Self::PaneCommitFilter => "Filter the commits\u{2026}  /",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",
             Self::CopyHash => "Copy hash",
@@ -617,20 +647,17 @@ pub struct ContextMenuState {
 
 impl ContextMenuState {
     /// A separator row is drawn under entry `index`: after a dynamic
-    /// entry, before the details entry, and before the first entry that
-    /// rewrites history. Never under the last entry.
+    /// entry and between two sections. Never under the last entry.
     pub fn has_separator_after(&self, index: usize) -> bool {
         index + 1 < self.actions.len()
             && (self.actions[index].is_dynamic()
-                || matches!(
-                    self.actions[index + 1],
-                    ContextMenuAction::ViewDetails | ContextMenuAction::HideDetails
-                )
-                // Between two blocks (the search of a pane, the entries of a file).
-                || self.actions[index].block() != self.actions[index + 1].block()
-                // The danger fence: safe actions above, history-rewriting below.
-                || (!self.actions[index].is_destructive()
-                    && self.actions[index + 1].is_destructive()))
+                || self.actions[index].section() != self.actions[index + 1].section())
+    }
+
+    /// The text on the separator under entry `index`: the name of the
+    /// section that starts there ("" when it has none).
+    pub fn separator_label(&self, index: usize) -> &'static str {
+        self.actions.get(index + 1).map_or("", |next| next.section())
     }
 
     /// Rows inside the menu's border: the entries and the separators.
@@ -965,6 +992,9 @@ mod menu_and_view_tests {
         ]);
         let separators: Vec<bool> = (0..5).map(|index| state.has_separator_after(index)).collect();
         assert_eq!(separators, [true, true, true, false, false]);
+        // Each separator names the section under it.
+        let labels: Vec<&str> = (0..5).map(|index| state.separator_label(index)).collect();
+        assert_eq!(labels, ["copy", "view", "rewrites history", "rewrites history", ""]);
         assert_eq!(state.content_line_count(), 8);
         let rows: Vec<Option<usize>> = (0..9)
             .map(|row| state.action_index_at_content_row(row))
@@ -1013,6 +1043,10 @@ mod menu_and_view_tests {
             EditCommit,
             SquashFromHere,
             ResetSoftHere,
+            PickCommit,
+            PaneCommitCopyHash,
+            PaneCommitCopySubject,
+            PaneCommitFilter,
         ];
         let mut labels = std::collections::HashSet::new();
         for action in all {
@@ -1037,6 +1071,7 @@ mod menu_and_view_tests {
         assert!(NewTagHere.label(true).ends_with("(t)"));
         assert!(PushUpToHere.label(true).ends_with("(w)"));
         assert!(Pull.label(true).ends_with(" F"));
+        assert!(PickCommit.label(true).ends_with(" c"));
     }
 
     /// `l` goes focused, graph, simple and around; `L` the other way; the

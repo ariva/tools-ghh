@@ -133,19 +133,21 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     }
     render_details(frame, state, details_rect);
 
-    // The filter line takes the status row while it is typed into.
-    if let Some(state) = app.refs.as_ref().filter(|state| state.filter_input) {
-        const LABEL: &str = "Filter: ";
+    // The filter line takes the status row while it is typed into: the
+    // one of the refs, or the one of the commits pane.
+    let typed = app.refs.as_ref().and_then(|state| {
+        if state.side.commit_filter_input {
+            Some(("Filter commits: ", &state.side.commit_filter, state.side.commit_filter_cursor))
+        } else {
+            (state.filter_input).then_some(("Filter: ", &state.filter, state.filter_cursor))
+        }
+    });
+    if let Some((label, text, cursor)) = typed {
         const HINT: &str = "   Enter: keep  Esc: clear";
         // What the row leaves for the text; a long filter scrolls in it.
-        let room = usize::from(chunks[3].width).saturating_sub(LABEL.len() + HINT.len());
-        let mut spans = vec![Span::styled(LABEL, Style::default().fg(Color::Yellow))];
-        spans.extend(crate::ui::helpers::cursor_spans(
-            &state.filter,
-            state.filter_cursor,
-            room,
-            Style::default(),
-        ));
+        let room = usize::from(chunks[3].width).saturating_sub(label.len() + HINT.len());
+        let mut spans = vec![Span::styled(label, Style::default().fg(Color::Yellow))];
+        spans.extend(crate::ui::helpers::cursor_spans(text, cursor, room, Style::default()));
         spans.push(Span::styled(HINT, Style::default().fg(crate::ui::helpers::MUTED)));
         frame.render_widget(Paragraph::new(Line::from(spans)), chunks[3]);
     } else {
@@ -444,11 +446,27 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         .as_deref()
         .and_then(|full| state.entries.iter().find(|entry| entry.full_name == full))
         .map(|entry| entry.name.clone());
+    let filter = &state.side.commit_filter;
     let title = match &shown_for {
-        Some(name) => format!(
+        Some(name) if filter.is_empty() => format!(
             " {} \u{b7} last {} commits ",
             fit_path(name, 30),
             state.preview.len().min(PREVIEW_COMMITS)
+        ),
+        // With a filter: how many commits of the whole history match,
+        // "500+" when more than the pane holds. What is on screen can
+        // still be the answer to the text before this one.
+        Some(name) => format!(
+            " {} \u{b7} \"{}\": {} ",
+            fit_path(name, 30),
+            truncate(filter, 20),
+            match state.preview.len() {
+                _ if state.preview_reading() || *filter != state.side.preview_filter =>
+                    "searching\u{2026}".to_string(),
+                0 => "none".to_string(),
+                n if n >= PREVIEW_COMMITS => format!("{PREVIEW_COMMITS}+"),
+                n => n.to_string(),
+            }
         ),
         None => " Commits ".to_string(),
     };
@@ -853,6 +871,7 @@ mod tests {
             },
         );
         state.preview = vec![RefLogLine {
+            hash: "7c1d2aa".into(),
             short_hash: "7c1d2aa".into(),
             date: "2026-11-25 23:29".into(),
             author: "Ned".into(),
@@ -1205,6 +1224,31 @@ mod tests {
         refs.filter = "zzz".into();
         refs.rebuild_rows();
         assert!(draw(&mut app, 160).contains("Nothing matches the filter"));
+    }
+
+    /// The commits pane says what its filter found, and the status row is
+    /// the filter line while it is typed.
+    #[test]
+    fn commit_filter_is_named_in_the_title_and_typed_in_the_status_row() {
+        let mut app = app_with_refs("commit-filter");
+        let refs = app.refs.as_mut().unwrap();
+        refs.side.commit_filter = "tab".into();
+        refs.side.preview_filter = "tab".into();
+        let found = draw(&mut app, 160);
+        assert!(found.contains("feature/search \u{b7} \"tab\": 1 "), "{found}");
+
+        let refs = app.refs.as_mut().unwrap();
+        refs.preview.clear();
+        assert!(draw(&mut app, 160).contains("\"tab\": none "));
+
+        // Typed on: what is shown is still the answer to "tab".
+        let refs = app.refs.as_mut().unwrap();
+        refs.side.commit_filter = "tabs".into();
+        refs.side.commit_filter_input = true;
+        refs.side.commit_filter_cursor = 4;
+        let typing = draw(&mut app, 160);
+        assert!(typing.contains("\"tabs\": searching\u{2026} "), "{typing}");
+        assert!(typing.contains("Filter commits: tabs") && typing.contains("Enter: keep  Esc: clear"), "{typing}");
     }
 
     /// A click lands on the row it is on: border and header are not rows.

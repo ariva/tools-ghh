@@ -8,8 +8,10 @@
 
 use super::{Error, Result};
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Which of the three lists of the Refs screen a ref belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +72,8 @@ pub struct MergeInfo {
 /// One line of the preview pane.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefLogLine {
+    /// The full hash: what an action on the commit (a cherry-pick) names.
+    pub hash: String,
     pub short_hash: String,
     /// Committer date, `2026-11-25 23:29` in local time.
     pub date: String,
@@ -315,54 +319,108 @@ pub(crate) fn merge_info_plain(
         .collect())
 }
 
-/// The last `limit` commits of `full_name`, newest first, those missing
-/// from `base` marked.
+/// Does a commit match the filter of the commits pane? Every word of
+/// `words` (lower case) must be in the subject or the author, whatever
+/// their case, or be the start of the hash.
+fn log_line_matches(words: &[String], hash: &str, author: &str, subject: &str) -> bool {
+    let (author, subject) = (author.to_lowercase(), subject.to_lowercase());
+    (words.iter())
+        .all(|word| subject.contains(word) || author.contains(word) || hash.starts_with(word))
+}
+
+/// The records of the commits of `full_name`, newest first, at most
+/// `limit`. Without words: the newest ones. With words: the whole history
+/// is read as git writes it and only matching commits are kept; the
+/// reading ends at `limit` matches, or when `stop` is set (the result is
+/// not wanted any more).
+fn log_records(
+    repo_path: &Path,
+    full_name: &str,
+    limit: usize,
+    words: &[String],
+    stop: &AtomicBool,
+) -> Result<Vec<String>> {
+    let date = format!("--date={DATE_FORMAT}");
+    let format = "--format=%H%x1f%h%x1f%cd%x1f%an%x1f%s";
+    if words.is_empty() {
+        let out = git(
+            repo_path,
+            &["log", "-n", &limit.to_string(), &date, format, full_name, "--"],
+        )?;
+        return Ok(out.lines().map(String::from).collect());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["log", &date, format, full_name, "--"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut found = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        // Bytes, not `lines()`: a subject that is not UTF-8 must not end
+        // the reading.
+        for record in BufReader::new(out).split(b'\n') {
+            if stop.load(Ordering::Relaxed) || found.len() >= limit {
+                break;
+            }
+            let record = String::from_utf8_lossy(&record?).into_owned();
+            let mut fields = record.split(FIELD);
+            let (hash, author, subject) = (fields.next(), fields.nth(2), fields.next());
+            if let (Some(hash), Some(author), Some(subject)) = (hash, author, subject)
+                && log_line_matches(words, hash, author, subject)
+            {
+                found.push(record);
+            }
+        }
+    }
+    // Enough was read: git is not left writing into a closed pipe.
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(found)
+}
+
+/// The commits of `full_name` for the commits pane, newest first, at most
+/// `limit`, those missing from `base` marked. `filter`: only commits that
+/// match all its words (subject, author, start of the hash), looked for in
+/// the whole history; empty: the newest commits. `stop` ends a filtered
+/// reading early.
 pub fn ref_log(
     repo_path: &Path,
     full_name: &str,
     base: Option<&str>,
     limit: usize,
+    filter: &str,
+    stop: &AtomicBool,
 ) -> Result<Vec<RefLogLine>> {
-    let limit = limit.to_string();
+    let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    let limit_text = limit.to_string();
     // Hashes on the ref and not on the base. The base itself, or no base
-    // at all, marks nothing. The same limit is enough: the log below
-    // shows no more lines than that.
+    // at all, marks nothing. Without a filter the same limit is enough:
+    // the log shows no more lines than that. A match of a filter can be
+    // anywhere in the history, so all of them are read.
     let only_here: HashSet<String> = match base {
-        Some(base) if base != full_name => git(
-            repo_path,
-            &[
-                "rev-list",
-                "-n",
-                &limit,
-                &format!("{base}..{full_name}"),
-                "--",
-            ],
-        )?
-        .lines()
-        .map(String::from)
-        .collect(),
+        Some(base) if base != full_name => {
+            let range = format!("{base}..{full_name}");
+            let mut args = vec!["rev-list"];
+            if words.is_empty() {
+                args.extend(["-n", &limit_text]);
+            }
+            args.extend([range.as_str(), "--"]);
+            git(repo_path, &args)?.lines().map(String::from).collect()
+        }
         _ => HashSet::new(),
     };
-    let out = git(
-        repo_path,
-        &[
-            "log",
-            "-n",
-            &limit,
-            &format!("--date={DATE_FORMAT}"),
-            "--format=%H%x1f%h%x1f%cd%x1f%an%x1f%s",
-            full_name,
-            "--",
-        ],
-    )?;
-    Ok(out
-        .lines()
+    Ok(log_records(repo_path, full_name, limit, &words, stop)?
+        .iter()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split(FIELD).collect();
             let [hash, short_hash, date, author, subject] = fields[..] else {
                 return None;
             };
             Some(RefLogLine {
+                hash: hash.to_string(),
                 short_hash: short_hash.to_string(),
                 date: date.to_string(),
                 author: author.to_string(),
@@ -1099,7 +1157,11 @@ mod tests {
     #[test]
     fn ref_log_marks_what_is_not_in_main() {
         let dir = repo("log");
-        let lines = ref_log(&dir, "refs/heads/topic", Some("refs/heads/main"), 30).unwrap();
+        let stop = AtomicBool::new(false);
+        let ref_log = |name: &str, base: Option<&str>, limit: usize| {
+            ref_log(&dir, name, base, limit, "", &stop)
+        };
+        let lines = ref_log("refs/heads/topic", Some("refs/heads/main"), 30).unwrap();
         let shown: Vec<(&str, bool)> = lines
             .iter()
             .map(|line| (line.subject.as_str(), line.only_here))
@@ -1111,9 +1173,50 @@ mod tests {
         assert_eq!(lines[0].author, "Tester");
         assert_eq!(lines[0].date.len(), 16);
 
-        let main = ref_log(&dir, "refs/heads/main", Some("refs/heads/main"), 30).unwrap();
+        let main = ref_log("refs/heads/main", Some("refs/heads/main"), 30).unwrap();
         assert!(main.iter().all(|line| !line.only_here));
-        assert_eq!(ref_log(&dir, "refs/heads/main", None, 1).unwrap().len(), 1);
+        assert_eq!(ref_log("refs/heads/main", None, 1).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The filter of the commits pane: every word, in the subject or the
+    /// author whatever the case, or the start of the hash; through the
+    /// whole history, up to the limit.
+    #[test]
+    fn ref_log_filter_looks_through_the_whole_history() {
+        let dir = repo("log-filter");
+        run(&dir, &["checkout", "-q", "topic"]);
+        for n in 0..40 {
+            let (who, what) = if n % 2 == 0 { ("Ann", "even") } else { ("Bob", "odd") };
+            let author = format!("--author={who} <a@b>");
+            run(&dir, &["commit", "-q", "--allow-empty", &author, "-m", &format!("fill {what} n{n}")]);
+        }
+        let stop = AtomicBool::new(false);
+        let found = |filter: &str, limit: usize| -> Vec<String> {
+            ref_log(&dir, "refs/heads/topic", Some("refs/heads/main"), limit, filter, &stop)
+                .unwrap()
+                .into_iter()
+                .map(|line| line.subject)
+                .collect()
+        };
+        // Under 40 newer commits, past any limit of rows.
+        assert_eq!(found("TOPIC", 30), ["topic two", "topic one"]);
+        assert_eq!(found("one topic", 30), ["topic one"], "both words, any order");
+        assert_eq!(found("ann", 100).len(), 20, "the author");
+        // "n38": no start of a hash, as a bare number could be.
+        assert_eq!(found("ann n38", 100), ["fill even n38"]);
+        assert_eq!(found("fill", 7).len(), 7, "the newest up to the limit");
+        assert_eq!(found("fill", 7)[0], "fill odd n39");
+        assert!(found("nothing-like-it", 30).is_empty());
+        // The root commit is in main: found, and not marked.
+        let root = ref_log(&dir, "refs/heads/topic", Some("refs/heads/main"), 30, "root", &stop).unwrap();
+        assert_eq!((root.len(), root[0].only_here), (1, false));
+        let hash = &root[0].hash;
+        assert_eq!(found(&hash[..9], 30), ["root"], "the start of the hash");
+        assert!(found(&hash[5..14], 30).is_empty(), "not its middle");
+        // Told to stop: what was found so far, here nothing.
+        stop.store(true, Ordering::Relaxed);
+        assert!(found("fill", 30).is_empty());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

@@ -350,7 +350,9 @@ the diff:
 - A menu on every file and every diff: `.` with the focus in the pane,
   or a right click (on a file: the menu is about the file under the
   mouse, the pick stays where it is). An entry that can do nothing here
-  is left out.
+  is left out. Every menu is in sections; the line above a section names
+  it (`── copy ──`, `── search ──`, `── rewrites history ──` above the
+  red entries of the commit list).
 
   | Menu | Entries |
   |---|---|
@@ -681,6 +683,11 @@ three lists — local branches, remote branches, tags (`2` `3` `4`, see
   column, where a file picked shows only its changes; once more: the diff). `PgUp`/`PgDn`,
   `p`/`P` and `g`/`G` drive the pane that has the focus. `v` hides and shows both panes; below 100 columns they are
   hidden and the list has the whole width.
+- Up to 500 commits of the ref are in that pane. `/` with the focus on
+  it filters them — every word in the subject or the author, or the
+  start of the hash — through the whole history of the ref, not only the
+  rows shown; the title says how many match. `Enter` keeps the filter,
+  `Esc` clears it.
 - `y` copies the name, `r` reads the lists again, `Esc` goes back.
 
 Changing branches:
@@ -694,6 +701,8 @@ Changing branches:
 | `R` | rename the local branch or the tag |
 | `d` | delete the local branch or the local tag |
 | `^` | set what the local branch tracks |
+| `c` | cherry-pick the commit selected in the commits pane into the checked-out branch |
+| `.` | the menu of that commit: copy the hash or the subject, cherry-pick, filter the commits |
 | `U` | undo the last change (in every view) |
 | `u` | the undo list, view `0` (from every view) |
 
@@ -736,6 +745,18 @@ Changing branches:
   are) and the reason shown. A conflict stops the pull without losing
   anything: resolve in your editor, mark resolved in staging (`Space`),
   `F` continues — or aborts back to exactly before. `U` undoes a pull.
+- Cherry-pick: `Tab` to the commits of a branch (local, remote) or a
+  tag, the cursor on a commit, `c` — or `.` / a right click on the commit,
+  "Cherry-pick into the current branch…". From the list of refs `c` and
+  `.` are about the commit selected in the pane (the newest at first). ghh asks, naming the commit and
+  the branch you are on, then copies the commit onto that branch
+  (`git cherry-pick <commit>`). Uncommitted changes are stashed first and
+  put back afterwards. A merge commit is not picked; a commit whose
+  changes the branch already has makes no empty commit. A conflict stops
+  the pick without losing anything: resolve in your editor, mark resolved
+  in staging (`Space`), then `c` — in any view; in staging `Enter` too —
+  continues, or cancels back to exactly before. The status line of every
+  view says so until then, also after a restart. `U` undoes a pick.
 - A branch or a tag at any commit: in the commit list `b` (branch) or
   `t` (tag) on the commit asks for the name — the same popups as `n` and
   `t` in the branches and tags views and as "New branch here…" / "New

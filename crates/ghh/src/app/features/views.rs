@@ -106,6 +106,7 @@ impl App {
                     ("Enter: switch", true),
                     ("-: previous", true),
                     ("/: filter", true),
+                    ("c: cherry-pick", true),
                     ("n: branch", true),
                     ("t: tag", true),
                     ("R: rename", local || tags),
@@ -329,6 +330,9 @@ impl App {
             KeyCode::Char('U') => self.request_undo(),
             KeyCode::Char('f') => self.fetch_remotes(),
             KeyCode::Char('F') => self.pull(),
+            // Only while a cherry-pick is unfinished: `c` is a key of
+            // its own in the views (staging: commit).
+            KeyCode::Char('c') if self.pick_state.is_some() => self.resume_pick(),
             KeyCode::Char('-') => self.switch_to_previous_branch(),
             _ => return false,
         }
@@ -1336,6 +1340,7 @@ mod tests {
         let refs = app.refs.as_mut().unwrap();
         refs.preview = (0..30)
             .map(|n| crate::git::RefLogLine {
+                hash: format!("{n:07}"),
                 short_hash: format!("{n:07}"),
                 date: String::new(),
                 author: String::new(),

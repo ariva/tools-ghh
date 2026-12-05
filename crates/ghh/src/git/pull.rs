@@ -9,7 +9,7 @@ use std::process::Command;
 /// Outcome text of a command that may stop on a conflict: stopping is not
 /// an error of ghh, the caller looks at the repository to see what
 /// happened. `Err` only when git could not be run.
-fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
@@ -28,7 +28,7 @@ fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
 
 /// A command that has to work: what it printed, or git's stderr as the
 /// error when it failed.
-fn checked(repo_path: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn checked(repo_path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)

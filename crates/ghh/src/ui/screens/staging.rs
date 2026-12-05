@@ -344,7 +344,7 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
         None => return,
     };
     // A pull stopped on a conflict: this is where its files are resolved.
-    let pull_notice = (app.pull_state.as_ref()).map(crate::app::features::pull::unfinished_notice);
+    let pull_notice = app.unfinished_notice();
     // A stage that runs beside the UI: what it does and for how long.
     let job_note = app.staging_job_note();
     let status_text = (staging.refusal.as_deref())

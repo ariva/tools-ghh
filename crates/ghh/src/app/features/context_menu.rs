@@ -313,6 +313,42 @@ impl App {
         }
     }
 
+    /// The menu of the commit under the cursor of the commits pane
+    /// (branches and tags views), at cell (`x`, `y`).
+    pub(crate) fn open_pane_commit_menu(&mut self, x: u16, y: u16) {
+        let on_commit = (self.refs.as_ref())
+            .is_some_and(|refs| refs.preview.get(refs.side.selected).is_some());
+        if !on_commit {
+            self.status_message = Some("No commit selected.".into());
+            return;
+        }
+        self.open_context_menu(
+            x,
+            y,
+            // Three sections: copy, cherry-pick, the filter of the pane.
+            vec![
+                ContextMenuAction::PaneCommitCopyHash,
+                ContextMenuAction::PaneCommitCopySubject,
+                ContextMenuAction::PickCommit,
+                ContextMenuAction::PaneCommitFilter,
+            ],
+        );
+    }
+
+    /// Copy the full hash, or the subject, of that commit.
+    fn copy_pane_commit(&mut self, hash: bool) {
+        let Some(commit) = (self.refs.as_ref())
+            .and_then(|refs| refs.preview.get(refs.side.selected))
+        else {
+            return;
+        };
+        let text = if hash { commit.hash.clone() } else { commit.subject.clone() };
+        self.status_message = Some(match self.write_clipboard_text(&text) {
+            true => format!("Copied: {text}"),
+            false => "Clipboard copy unavailable.".into(),
+        });
+    }
+
     // ── App impl: running an entry ────────────────
 
     /// Run the selected entry. The menu is closed first, whatever the entry.
@@ -388,6 +424,11 @@ impl App {
             ContextMenuAction::NewTagHere => self.ask_new_ref_at_selected_commit(true),
             ContextMenuAction::PushUpToHere => self.ask_push_up_to_selected(),
             ContextMenuAction::Pull => self.pull(),
+            ContextMenuAction::PickCommit => self.ask_pick(),
+            ContextMenuAction::PaneCommitFilter => self.open_commit_filter(),
+            ContextMenuAction::PaneCommitCopyHash | ContextMenuAction::PaneCommitCopySubject => {
+                self.copy_pane_commit(action == ContextMenuAction::PaneCommitCopyHash)
+            }
             ContextMenuAction::ResetSoftHere => self.ask_reset_soft_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {

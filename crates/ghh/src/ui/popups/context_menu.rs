@@ -1,5 +1,5 @@
 //! Context menu: the list of actions for what was right-clicked, each
-//! with its shortcut, the destructive ones set apart under a fence.
+//! with its shortcut, in sections named on the line above each.
 
 use crate::app::{ContextMenuAction, ContextMenuState};
 use ratatui::{
@@ -11,8 +11,8 @@ use ratatui::{
 };
 
 /// Draws the menu into `area` (from `App::context_menu_rect`): one row an
-/// action as `- <shortcut> [<label>]`, and a separator row where the menu
-/// has one. The selected row is filled; a destructive action is red; paste
+/// action as `- <shortcut> [<label>]`, and a separator row with the name of
+/// the section under it. The selected row is filled; a destructive action is red; paste
 /// is greyed out when there is no clipboard.
 pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuState) {
     frame.render_widget(Clear, area);
@@ -53,21 +53,12 @@ pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuStat
             Span::raw(" "),
         ]));
         if menu.has_separator_after(index) {
-            // The danger fence gets a label; ordinary separators stay plain.
-            let danger_fence = !action.is_destructive()
-                && menu
-                    .actions
-                    .get(index + 1)
-                    .is_some_and(|next| next.is_destructive());
+            // "── name ───": the name of the section under the line, cut
+            // when the menu is narrower than it.
             let width = usize::from(area.width.saturating_sub(2));
-            let line = if danger_fence {
-                let label = " destructive ";
-                format!(
-                    "──{label}{}",
-                    "─".repeat(width.saturating_sub(label.chars().count() + 2))
-                )
-            } else {
-                "─".repeat(width)
+            let line: String = match menu.separator_label(index) {
+                "" => "─".repeat(width),
+                label => format!("── {label} {}", "─".repeat(width)).chars().take(width).collect(),
             };
             lines.push(Line::from(Span::styled(
                 line,
@@ -115,13 +106,13 @@ mod tests {
             .collect();
         let all = rows.join("\n");
         assert!(all.contains("Copy hash"), "menu content missing:\n{all}");
-        assert!(all.contains("destructive"), "fence label missing:\n{all}");
+        assert!(all.contains("── rewrites history ─"), "fence label missing:\n{all}");
         assert!(
             all.contains("Edit commit"),
             "destructive entry missing:\n{all}"
         );
         assert!(all.contains("Squash from here"), "entry missing:\n{all}");
-        let fence_row = rows.iter().position(|r| r.contains("destructive")).unwrap();
+        let fence_row = rows.iter().position(|r| r.contains("rewrites history")).unwrap();
         let edit_row = rows.iter().position(|r| r.contains("Edit commit")).unwrap();
         let copy_row = rows.iter().position(|r| r.contains("Copy hash")).unwrap();
         assert!(

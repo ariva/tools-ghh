@@ -166,6 +166,8 @@ pub struct App {
     pub settings_checked: std::time::Instant,
     /// A pull whose rebase / merge stopped on a conflict (`F` goes on).
     pub pull_state: Option<crate::app::features::pull::PullState>,
+    /// A cherry-pick that stopped on a conflict (`c` goes on).
+    pub pick_state: Option<crate::app::features::pick::PickState>,
     /// The uncommitted changes, for the "Uncommitted changes" row on top
     /// of the list and its details.
     pub working_tree: crate::app::features::working_tree::WorkingTreeState,
@@ -356,6 +358,8 @@ impl App {
         // as batches arrive (see `history_load`).
         let commit_sort = git::CommitSort::default();
         let head_hash = git::head_commit_hash(&repo_path);
+        // A cherry-pick an earlier ghh left on a conflict: said at once.
+        let pick_state = crate::app::features::pick::PickState::load(&repo_path);
         let ref_labels = git::load_ref_labels(&repo_path);
         let preload = crate::app::features::diff_preload::Preload::start(repo_path.clone());
         // Before the load starts: it asks which library reads the commits.
@@ -422,6 +426,7 @@ impl App {
             file_search_background_from: crate::app::features::search::FILE_SEARCH_BACKGROUND_FROM,
             net_job: None,
             pull_state: None,
+            pick_state,
             session_pending: None,
             session_cursor_moved: false,
             details_kept: Vec::new(),

@@ -35,7 +35,15 @@ impl App {
                 }
             }
             Mode::Refs => {
-                if let Some(refs) = self.refs.as_mut().filter(|refs| refs.filter_input) {
+                if let Some(refs) = self.refs.as_mut().filter(|refs| refs.side.commit_filter_input) {
+                    let side = &mut refs.side;
+                    crate::app::editor::line::insert_text(
+                        &mut side.commit_filter,
+                        &mut side.commit_filter_cursor,
+                        &text,
+                    );
+                    side.selected = 0;
+                } else if let Some(refs) = self.refs.as_mut().filter(|refs| refs.filter_input) {
                     crate::app::editor::line::insert_text(
                         &mut refs.filter,
                         &mut refs.filter_cursor,

@@ -481,6 +481,22 @@ impl App {
             return Some(false);
         }
 
+        // A commit of the commits pane (branches and tags views): the
+        // click selects it, the menu is about it.
+        if right_click
+            && matches!(self.mode(), Mode::Refs)
+            && let Some((_, commits_rect, ..)) = self.refs_regions()
+            && Self::rect_contains(commits_rect, mouse.column, mouse.row)
+            && let Some(row) = crate::app::layout::refs_commit_row_at(commits_rect, mouse.row)
+            && let Some(refs) = self.refs.as_mut()
+            && refs.preview_scroll + row < refs.preview.len()
+        {
+            refs.side.focus = crate::app::features::refs::RefsFocus::Commits;
+            refs.side.selected = refs.preview_scroll + row;
+            self.open_pane_commit_menu(mouse.column, mouse.row);
+            return Some(false);
+        }
+
         // A files pane, in any view: the menu of the file under the
         // click (the pick stays where it is), and the search of the pane.
         if right_click
@@ -1609,6 +1625,7 @@ mod tests {
         assert_eq!((files.x, files.y, patch.right()), (changes.x, changes.y, changes.right()));
         let refs = app.refs.as_mut().unwrap();
         refs.preview = vec![crate::git::RefLogLine {
+            hash: "1234567".into(),
             short_hash: "1234567".into(),
             date: String::new(),
             author: String::new(),
@@ -2117,7 +2134,7 @@ mod tests {
         let text = rows.join("\n");
         assert!(text.contains(" Menu "));
         assert!(text.contains("- 1 [Copy hash]"));
-        assert!(text.contains("── destructive "), "the fence above the rewriting items");
+        assert!(text.contains("── rewrites history "), "the fence above the rewriting items");
     }
 
     /// The line that fences the rewriting items off is no item.
@@ -2309,7 +2326,7 @@ mod tests {
         right_click(&mut app, 99, 2 + 17);
         let rect = app.context_menu_rect().unwrap();
         assert!(rect.right() <= 100 && rect.bottom() <= 30, "{rect:?}");
-        assert_eq!(usize::from(rect.height), 19 + 3 + 2, "items, separators, border");
+        assert_eq!(usize::from(rect.height), 19 + 6 + 2, "items, separators, border");
         let rows = screen(&mut app, 100, 30);
         assert!(rows.join("\n").contains("Reset branch to here"));
     }

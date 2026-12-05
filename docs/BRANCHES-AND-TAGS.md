@@ -14,12 +14,14 @@ tool today.
 | From the commit list: branch or tag at the selected commit, refs at a commit | built |
 | Lists follow changes made outside; branches of other worktrees marked | built |
 | Remote actions: fetch with prune, push, delete on the remote, undo of that delete | built |
+| Cherry-pick of a commit of the commits pane, with its conflicts; filter of that pane | built |
 
 A part marked planned is the agreed design, not yet in the tool; where a
 section mixes both, the planned bits say so.
 
 - [Looking](#looking): [open](#open-the-screen) · [columns](#columns) · [filter](#filter) · [sort](#sort) · [preview and details](#preview-and-details) · [keys](#keys-today)
 - [Changing](#changing): [switch](#switch) · [remote branch](#check-out-a-remote-branch) · [uncommitted changes](#uncommitted-changes) · [create, rename, delete](#create-rename-delete) · [tags](#tags) · [confirmations](#confirmations)
+- [Cherry-pick](#cherry-pick): [a conflict](#a-conflict-of-a-cherry-pick) · [filter the commits](#filter-the-commits)
 - [Remote](#remote): [fetch](#fetch) · [pull](#pull) · [push](#push) · [delete on the remote](#delete-on-the-remote)
 - [Undo](#undo)
 - [Rules that always hold](#rules-that-always-hold)
@@ -126,7 +128,8 @@ The cursor stays on its ref when the order changes.
 
 ### Preview and details
 
-- Right pane: the last 30 commits of the selected ref. This is the ref's
+- Right pane: the last 500 commits of the selected ref (`/` there
+  [filters them](#filter-the-commits) through its whole history). This is the ref's
   own history: a branch that is not merged has no rows in the commit
   list, but it has them here. `+` marks a commit that is not in the main
   branch. `Tab` moves the focus there, then `j`/`k`, `p`/`P`, `g`/`G`
@@ -181,6 +184,8 @@ The cursor stays on its ref when the order changes.
 | `-`, `U` (in every view) | switch to the previous branch; undo the last branch change |
 | `u` | the undo list, view `0` |
 | `Enter` | switch to the branch; check out the tag |
+| `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick is unfinished, in every view: continue or cancel it |
+| `.`, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject · `apply`: cherry-pick · `find`: filter the commits |
 | `n`, `t`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
 | `f`, `w`, `X` | fetch, push, delete on the remote — see [Remote](#remote) |
 | `2` `3` `4` | local branches / remote branches / tags |
@@ -190,11 +195,11 @@ The cursor stays on its ref when the order changes.
 | mouse drag on a border | resize: list / right panes, commits / changes, details; saved on quit (`splits.refs`) |
 | `Tab` | focus: list / commits / files / changes of the selected commit |
 | `v` | hide / show the commits and the changes |
-| `/` | filter; `Enter` keeps it, `Esc` clears it |
+| `/` | filter the refs; with the focus on the commits: [filter the commits](#filter-the-commits). `Enter` keeps it, `Esc` clears it |
 | `o` | sort |
 | `y` | copy the name |
 | `r` | read the lists again |
-| `Esc`, `Backspace` | from the commits or the changes: back to the list; then clears a filter; then back to the commit list |
+| `Esc`, `Backspace` | on the commits: their filter off first; from the commits or the changes: back to the list; then clears the filter of the refs; then back to the commit list |
 | `h` / `?` | help |
 
 The first line of the screen names only the keys that act on the list
@@ -386,6 +391,142 @@ message for annotated tags.
 | Fetch | none | — | status line: what was updated, new, pruned |
 | Delete local tag | confirm | No | tagged commit; a pushed tag stays on the remote |
 | Create tag, rename tag | popup with a name to type | first answer | where it points; name taken or invalid |
+
+## Cherry-pick
+
+`c` copies one commit onto the branch that is checked out
+(`git cherry-pick <commit>`). The commit is pointed at in the commits
+pane: select a branch (local or remote) or a tag, `Tab` to its commits,
+put the cursor on one — `/` [finds it](#filter-the-commits) — and press
+`c`. The same from the commit's menu (`.` or a right click on it):
+"Cherry-pick into the current branch…", in a section of its own under
+the copy entries. `c` and `.` act on the commit selected in the pane
+also while the focus is on the list of refs (the newest commit of the
+ref, until the cursor in the pane is moved); the question names the
+commit before anything happens.
+
+```text
+┌ Confirm ───────────────────────────────────────────────────┐
+│                                                            │
+│  Cherry-pick into main?                                    │
+│  7c1d2aa "search: tabs"                                    │
+│  (Ned, 2026-12-01 10:12)                                   │
+│  from origin/feature/search                                │
+│  Your 2 uncommitted changes are stashed first              │
+│  and put back afterwards.                                  │
+│                                                            │
+│    Yes       No                                            │
+└────────────────────────────────────────────────────────────┘
+```
+
+- Yes is preselected. A commit the branch already has can be picked
+  again (after a revert): the question says `main already has this
+  commit: picking it makes a second copy.` and No is preselected.
+- Uncommitted changes are stashed before the pick and put back when it
+  ends, whichever way. A stash that does not go back stays in the stash
+  list and the status line names it (`S`).
+- It runs in the background: `Cherry-picking 7c1d2aa into main… (1 s)`,
+  then `Picked 7c1d2aa into main (now 3f9e2b1). U: undo`. The screen
+  stays on the branch and the commit, for the next one.
+- The commit changes nothing here (the branch already has its changes):
+  no empty commit is made — `Nothing picked: main already has the changes
+  of 7c1d2aa.`
+- `U` puts the branch back where it was (one entry in the undo list:
+  `Cherry-picked 7c1d2aa on main`).
+
+Not picked, with the reason on the status line:
+
+| Situation | Status line |
+|---|---|
+| the commits pane is not on screen (`v`, or under 100 columns) | `The commits are not shown (v, or a terminal of 100 columns): no commit to act on.` |
+| the selected branch is the checked-out one | `main is the branch you are on: its commits are already here.` |
+| a merge commit | `7c1d2aa is a merge: not picked. Its commits can be picked one by one.` |
+| detached HEAD | `Not on a branch (detached HEAD): nothing to cherry-pick into.` |
+| a rebase, merge, … in progress | `Cannot cherry-pick: a rebase is in progress. Finish or abort it first.` |
+| a pull unfinished | `A pull is unfinished: F continues or aborts it first.` |
+
+```mermaid
+flowchart TD
+    A[c] --> B{cherry-pick unfinished?}
+    B -- yes --> K[Conflict popup]
+    B -- no --> B2{commits pane on screen?}
+    B2 -- no --> B3[Says: the commits are not shown]
+    B2 -- yes --> C{detached, operation in progress,<br>a merge, the branch you are on?}
+    C -- yes --> C1[Refused: status line says why]
+    C -- no --> D[Question: commit, branch,<br>what happens to uncommitted changes]
+    D -- no --> Z[Nothing changed]
+    D -- yes --> E[stash if anything is uncommitted;<br>git cherry-pick, background]
+    E -- changes nothing --> E1[taken back; stash back;<br>Nothing picked]
+    E -- git refuses --> E2[stash back; git's reason; nothing changed]
+    E -- conflict --> K
+    E -- done --> R[stash back; undo entry; lists reload;<br>Picked ... U: undo]
+    K -- decide later --> L[red notice on every status line;<br>c reopens] --> K
+    K -- continue, files still in conflict --> K
+    K -- continue --> R
+    K -- cancel the pick --> M[git cherry-pick --abort; stash back;<br>as before c]
+```
+
+### A conflict of a cherry-pick
+
+The same three steps as for a [pull](#a-conflict): resolve in your
+editor, mark resolved in staging, continue.
+
+```text
+┌ Cherry-pick into main: conflict ───────────────────────────┐
+│                                                            │
+│  7c1d2aa "search: tabs" (Ned)                              │
+│  stopped on a conflict.                                    │
+│  In conflict: src/search.rs, src/ui/list.rs                │
+│  Resolve them in your editor, then mark each               │
+│  resolved in staging (5, Space).                           │
+│                                                            │
+│    Continue          (needs every conflict resolved)       │
+│    Cancel the pick   (everything as it was before)         │
+│  > Decide later      (c reopens this)                      │
+│                                                            │
+└────────────────────────────────────────────────────────────┘
+```
+
+- Continue is refused while a file is in conflict (`Not continued: 1
+  file is still in conflict.`); with none left it is the preselected
+  answer and makes the commit, with the message of the picked one.
+- Cancel the pick: `git cherry-pick --abort`, then the stash back. The
+  branch, the files and the uncommitted changes are exactly as before
+  `c`.
+- Decide later (`Esc`): every status line says, in red, `Cherry-pick
+  into main is unfinished (stopped on a conflict). c: continue or
+  cancel`.
+- `c` reopens the popup from every view while the pick is unfinished. In
+  staging, where the last file was just marked resolved, `c` and `Enter`
+  (there: commit) do the same: no commit message is typed for a commit
+  git would refuse.
+- Meanwhile nothing else moves the branch: no commit and no stash from
+  staging, no switch, pull, reset, edit, squash or move.
+- ghh closed in between: what it needs is in `.git/ghh/pick.json` (the
+  branch, where it was, the stash, the commit). The next ghh shows the
+  notice at once. Continued or aborted in a shell meanwhile: `c` tidies
+  up (the stash goes back; a pick that went through gets its undo
+  entry).
+
+### Filter the commits
+
+`/` with the focus on the commits pane opens the filter of that pane on
+the status row (`Filter commits: …`); with the focus anywhere else `/`
+is the filter of the refs.
+
+- What matches: every word typed must be in the subject or the author
+  of the commit, whatever the case, or be the start of its hash.
+- It looks through the whole history of the selected ref, read beside
+  the UI, and shows the newest 500 commits that match. The title of the
+  pane says what was found: `feature/search · "null": 4`, `"fix": 500+`,
+  `"xyz": none`, and `searching…` while git still reads (on a very large
+  repository a text that matches nothing takes some seconds).
+- The pane narrows as you type, the cursor on the newest match; `↑` /
+  `↓` move it meanwhile. `Enter` keeps the filter and gives the keys
+  back to the pane (`c` picks the commit found); `Esc` clears it.
+- The filter belongs to the pane: select another ref and the same text
+  filters that one. `Esc` on the pane drops it. It is kept in the
+  session with the filter of the refs.
 
 ## Remote
 

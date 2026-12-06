@@ -27,7 +27,7 @@
       more: [
         { label: "Views", link: "../README.md#views-1--7-9-0" },
         { label: "Changed files beside the diff", link: "../README.md#changed-files-beside-the-diff" },
-        { label: "ghh on the Linux kernel", link: "../README.md#ghh-on-the-linux-kernel" },
+        { label: "ghh on the Linux kernel", link: "../README.md#ghh-on-the-linux-kernel-some-stats" },
         { label: "Stats for nerds", link: "STATS-FOR-NERDS.md" },
       ],
       features: [

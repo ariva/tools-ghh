@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[On the Linux kernel](#ghh-on-the-linux-kernel) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-9-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-9-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -26,14 +26,14 @@ any order, also after a restart.
 key is answered within milliseconds, on a history of a million commits
 too. The Linux kernel, 1.5 million commits: first page in ~50 ms, the whole
 history in a few seconds, and you work while it loads. More numbers:
-[ghh on the Linux kernel](#ghh-on-the-linux-kernel).
+[ghh on the Linux kernel](#ghh-on-the-linux-kernel-some-stats).
 
 ![ghh on a made-up repository: the commit list and its diff pane with a text found in it, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, a cherry-pick, a revert and the delete of that commit, the undo list, the options, a switch to another repository, staging with a commit, a fixup and a stash, a changed picture](docs/assets/demo.gif)
 
 **Every feature with a picture: [docs/FEATURES.md](docs/FEATURES.md).** At
 the command line: `ghh features`.
 
-## ghh on the Linux kernel
+## ghh on the Linux kernel (some stats)
 
 The Linux kernel repository: 1.5 million commits, 20 years, a 6.7 GB
 pack. ghh opens it like any other.

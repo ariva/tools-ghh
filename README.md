@@ -1090,7 +1090,7 @@ last on top, and opens another one without leaving ghh:
 | `j` / `k`, `g` / `G`, `PgUp` / `PgDn` | move; the wheel too, a click selects |
 | `/` | filter by words of the name or the path; `Esc` clears it |
 | `Enter`, double click | open the repository under the cursor |
-| `a` | add a repository by its path: "Add and open" or "Add only" |
+| `a` | add a repository by its path, `Tab` completes it: "Add and open" or "Add only" |
 | `x` | take the row off the list (asks first) |
 | `r` | read the list again |
 | `Tab` / `Shift+Tab` | the keys go to the next / previous pane: list, commits, files, changes |
@@ -1105,6 +1105,20 @@ last on top, and opens another one without leaving ghh:
   left it ([Start where you left](#start-where-you-left)). The terminal
   stays as it is. Coming back, the first repository opens where it was
   left: in this list.
+- `a` asks for the path of a repository; any folder inside it will do.
+  `~` is the home folder, a path that is not absolute starts at the
+  repository that is open (`~user` and `$VAR` are not expanded). The
+  input starts with the folder the open repository is in. Under it
+  stand the folders the path could go on with, git repositories among
+  them in green, and `Tab` completes as a shell does: to the one folder
+  that matches, with `/`, or as far as all that match share; with
+  nothing to complete it moves to the answers, as `↓` does. Names match
+  as typed, and without regard to case when nothing does; folders that
+  start with `.` are offered after a `.`. The same row says what is at
+  the path while it is typed: `Repository: <root>` (green; the root is
+  what is listed), `Not a git repository` (gray: a folder with nothing
+  below it to offer), `No such folder` (red). `Enter` checks again and
+  keeps the popup open with the reason when the path cannot be added.
 - The last column is the path, the home folder as `~`, cut where the
   list ends; a list too narrow for it shows name, branch and time only.
   The pane beside the list has the whole path.

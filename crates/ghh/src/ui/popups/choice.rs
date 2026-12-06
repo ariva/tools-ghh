@@ -104,6 +104,8 @@ pub fn render_choice_popup(
         // complete; Ctrl with the arrows moves between them always).
         if crate::app::features::input_history::kind_of(choice).is_some() {
             "  \u{2191}\u{2193} earlier names   Tab complete   Enter accept   Esc cancel"
+        } else if choice.title == crate::app::features::repos::ADD_TITLE {
+            "  Tab complete   \u{2191}\u{2193} choose   Enter accept   Esc cancel"
         } else if choice.input.is_some() {
             "  \u{2191}\u{2193} choose   type the name   Enter accept   Esc cancel"
         } else {
@@ -132,6 +134,7 @@ mod tests {
             candidates: vec!["feature/coupons".into(), "hotfix/coupon-fix".into()],
             typed: "coup".into(),
             limit: 0,
+            ..Default::default()
         };
         let line = crate::ui::helpers::offer_line(&offer, 66);
         let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
@@ -147,6 +150,7 @@ mod tests {
             candidates: (0..9).map(|n| format!("feature/number-{n}")).collect(),
             typed: String::new(),
             limit: 0,
+            ..Default::default()
         };
         let text: String = (crate::ui::helpers::offer_line(&many, 66).spans.iter())
             .map(|span| span.content.as_ref())
@@ -159,6 +163,7 @@ mod tests {
             candidates: vec!["a".repeat(60), "short".into()],
             typed: String::new(),
             limit: 0,
+            ..Default::default()
         };
         let text = crate::ui::helpers::offer_line(&long, 100).to_string();
         assert!(text.contains(&format!("{}...   short", "a".repeat(37))), "{text}");
@@ -328,5 +333,64 @@ mod tests {
         };
         let text = draw(&branch).0;
         assert!(text.contains("earlier names   Tab complete   Enter accept"), "{text}");
+    }
+
+    /// The add popup of the Repositories view: what is at the typed path
+    /// in its colour, then the folders with the repositories among them
+    /// green; Tab is named first among the keys.
+    #[test]
+    fn a_path_input_says_what_is_at_the_path() {
+        use crate::app::features::input_history::{Note, Offer};
+        use ratatui::style::Color;
+        let choice = RefChoice {
+            title: crate::app::features::repos::ADD_TITLE.into(),
+            lines: Vec::new(),
+            input: Some(("Path".into(), "~/dev/".into())),
+            cursor: 6,
+            error: None,
+            options: vec![ChoiceOption {
+                label: "Add and open".into(),
+                danger: false,
+                action: ChoiceAction::Cancel,
+            }],
+            selected: 0,
+        };
+        let area = Rect::new(0, 0, 100, 30);
+        // The text of the screen, and the text drawn in `color`.
+        let draw = |offer: &Offer, color: Color| -> (String, String) {
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal
+                .draw(|frame| render_choice_popup(frame, &choice, area, &Default::default(), offer))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let text = |only: Option<Color>| -> String {
+                (buffer.content().iter())
+                    .filter(|cell| only.is_none_or(|color| cell.fg == color))
+                    .map(|cell| cell.symbol())
+                    .collect()
+            };
+            (text(None), text(Some(color)).trim().to_string())
+        };
+        let offer = |note: Option<(Note, &str)>, candidates: &[&str]| Offer {
+            candidates: candidates.iter().map(|name| name.to_string()).collect(),
+            note: note.map(|(kind, text)| (kind, text.to_string())),
+            repositories: vec!["tools-x/".into()],
+            ..Default::default()
+        };
+        let (text, green) = draw(&offer(Some((Note::Good, "Repository: ~/dev/tools-x")), &["src/"]), Color::Green);
+        assert!(text.contains("Repository: ~/dev/tools-x   Suggestions: src/"), "{text}");
+        assert!(green.starts_with("Repository: ~/dev/tools-x"), "{green}");
+        assert!(text.contains("Tab complete   \u{2191}\u{2193} choose   Enter accept   Esc cancel"), "{text}");
+        let (text, green) = draw(&offer(None, &["docs/", "tools-x/"]), Color::Green);
+        assert!(text.contains("Suggestions: docs/   tools-x/"), "{text}");
+        assert!(green.contains("tools-x/") && !green.contains("docs/"), "the repository only: {green}");
+        let (_, red) = draw(&offer(Some((Note::Bad, "No such folder")), &[]), Color::Red);
+        assert_eq!(red, "No such folder");
+        let (_, muted) = draw(&offer(Some((Note::Quiet, "Not a git repository")), &[]), crate::ui::helpers::MUTED);
+        assert!(muted.contains("Not a git repository"), "{muted}");
+        // A note that fills the row leaves no room for half a candidate.
+        let long = format!("Repository: ~/{}", "deep/".repeat(12));
+        let (text, _) = draw(&offer(Some((Note::Good, &long)), &["src/"]), Color::Green);
+        assert!(!text.contains("Suggestions"), "{text}");
     }
 }

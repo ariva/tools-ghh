@@ -1090,6 +1090,7 @@ impl App {
                     choice.error = None;
                     // Typed over a candidate: a draft of its own again.
                     self.input_walk = None;
+                    self.refresh_path_offer();
                 }
             }
         }

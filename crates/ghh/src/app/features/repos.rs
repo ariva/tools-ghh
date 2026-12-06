@@ -10,6 +10,7 @@
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
+use crate::app::features::input_history::{Note, Offer};
 use crate::app::features::ref_actions::{ChoiceAction, RefChoice, RefOp, option};
 use crate::app::features::refs::{RefsFocus, RefsState};
 use crate::app::models::{ConfirmAction, ContextMenuAction, Mode};
@@ -242,6 +243,92 @@ fn typed_path(text: &str, base: &Path) -> PathBuf {
         },
         // `join` keeps an absolute path as it is.
         _ => base.join(text),
+    }
+}
+
+/// Title of the add popup. `input_history.rs` and the popup's drawing
+/// tell the path input by it.
+pub(crate) const ADD_TITLE: &str = "Add repository";
+
+/// What is typed, cut after its last `/`: the folder to look in (as
+/// typed) and the start of a name in it.
+fn split_typed(text: &str) -> (&str, &str) {
+    text.split_at(text.rfind('/').map_or(0, |at| at + 1))
+}
+
+/// The folders the typed path could go on with, sorted, each as its
+/// name with `/` at the end. A name matches when it starts with the last
+/// part of `text`: case as typed, and when no folder does, case ignored.
+/// Folders that start with `.` only when that part does. A folder that
+/// cannot be read gives none.
+fn path_candidates(text: &str, base: &Path) -> Vec<String> {
+    // Bounded: a key must not wait for a folder of 100 000 entries.
+    const MOST_READ: usize = 20_000;
+    const MOST: usize = 500;
+    let (head, part) = split_typed(text);
+    let Ok(entries) = std::fs::read_dir(typed_path(head, base)) else {
+        return Vec::new();
+    };
+    let lower = part.to_lowercase();
+    let mut names: Vec<String> = (entries.flatten().take(MOST_READ))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let wanted = name.to_lowercase().starts_with(&lower) && (part.starts_with('.') || !name.starts_with('.'));
+            // A link is followed (one `stat`) only when its name matches.
+            let folder = wanted
+                && (entry.file_type().ok())
+                    .is_some_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
+            folder.then_some(name)
+        })
+        .collect();
+    if names.iter().any(|name| name.starts_with(part)) {
+        names.retain(|name| name.starts_with(part));
+    }
+    names.sort();
+    names.truncate(MOST);
+    names.into_iter().map(|name| format!("{name}/")).collect()
+}
+
+/// What stands under the input of the add popup for the path typed: the
+/// folders it could go on with (repositories among them marked) and what
+/// is at the path itself. Advice only: `add_repo` checks again on Enter.
+fn path_offer(text: &str, base: &Path) -> Offer {
+    let candidates = path_candidates(text, base);
+    let (head, part) = split_typed(text);
+    let folder = typed_path(head, base);
+    // ponytail: a `.git` entry is the mark (one `stat` per candidate); a
+    // bare repository is not marked. `Repository::open` if that matters.
+    let repositories = (candidates.iter())
+        .filter(|name| folder.join(name).join(".git").exists())
+        .cloned()
+        .collect();
+    let path = typed_path(text, base);
+    let note = if text.is_empty() {
+        None
+    } else if path.is_dir() {
+        match git::repo_root(&path) {
+            Ok(root) => {
+                // The popup has 54 cells for the root: a long one keeps
+                // its end, where the name of the repository is.
+                let root = crate::ui::helpers::short_path(&root.to_string_lossy());
+                let root = crate::ui::helpers::fit_path(&root, 52);
+                Some((Note::Good, format!("Repository: {root}")))
+            }
+            // Folders below it are the way down to a repository.
+            Err(_) if candidates.is_empty() => Some((Note::Quiet, "Not a git repository".into())),
+            Err(_) => None,
+        }
+    } else if candidates.is_empty() {
+        Some((Note::Bad, "No such folder".into()))
+    } else {
+        None
+    };
+    Offer {
+        candidates,
+        typed: part.to_string(),
+        note,
+        repositories,
+        ..Default::default()
     }
 }
 
@@ -571,15 +658,19 @@ impl App {
         self.switch_request = Some(root);
     }
 
-    /// `a`: the popup that takes the path of a repository to add.
+    /// `a`: the popup that takes the path of a repository to add. The
+    /// input starts with the folder the open repository is in: its
+    /// neighbours are suggested at once.
     fn ask_add_repo(&mut self) {
+        let parent = self.repo_path.parent().unwrap_or(Path::new("/")).to_string_lossy();
+        let start = format!("{}/", crate::ui::helpers::short_path(&parent).trim_end_matches('/'));
         self.open_choice(RefChoice {
-            title: "Add repository".into(),
+            title: ADD_TITLE.into(),
             lines: vec![
                 "A folder of the repository; ~ is the home folder, a path".into(),
                 "that is not absolute starts at the repository that is open.".into(),
             ],
-            input: Some(("Path".into(), String::new())),
+            input: Some(("Path".into(), start)),
             cursor: 0,
             error: None,
             options: vec![
@@ -589,6 +680,54 @@ impl App {
             ],
             selected: 0,
         });
+        // The folder may have changed since the popup was open last.
+        self.add_offer = None;
+        self.refresh_path_offer();
+    }
+
+    /// The path in the add popup changed: find again what stands under
+    /// it. Once per change, not per frame: it reads a folder and looks
+    /// for a repository.
+    pub(crate) fn refresh_path_offer(&mut self) {
+        let text = (self.ref_choice.as_ref())
+            .filter(|choice| choice.title == ADD_TITLE)
+            .and_then(|choice| Some(choice.input.as_ref()?.1.clone()));
+        match text {
+            None => self.add_offer = None,
+            Some(text) if self.add_offer.as_ref().is_some_and(|(typed, _)| *typed == text) => {}
+            Some(text) => {
+                let offer = path_offer(&text, &self.repo_path);
+                self.add_offer = Some((text, offer));
+            }
+        }
+    }
+
+    /// `Tab` in the add popup, as a shell completes a path: the input
+    /// grows to what its candidates share, the whole name and `/` when
+    /// there is one. `Some(false)`: nothing to grow, the key is the
+    /// popup's. `None`: another popup.
+    pub(crate) fn complete_path(&mut self) -> Option<bool> {
+        self.refresh_path_offer();
+        let (text, offer) = self.add_offer.as_ref()?;
+        let (head, part) = split_typed(text);
+        let first = offer.candidates.first().map_or("", String::as_str);
+        let shared = (offer.candidates.iter())
+            .map(|name| first.chars().zip(name.chars()).take_while(|(a, b)| a == b).count())
+            .min()
+            .unwrap_or(0);
+        if shared <= part.chars().count() {
+            return Some(false);
+        }
+        let grown = format!("{head}{}", first.chars().take(shared).collect::<String>());
+        if let Some(choice) = self.ref_choice.as_mut()
+            && let Some((_, input)) = choice.input.as_mut()
+        {
+            *input = grown;
+            choice.cursor = input.chars().count();
+            choice.error = None;
+        }
+        self.refresh_path_offer();
+        Some(true)
     }
 
     /// The path typed into the add popup. The repository it is in goes
@@ -1028,9 +1167,11 @@ mod tests {
         let error = |app: &App| app.ref_choice.as_ref().unwrap().error.clone().unwrap_or_default();
         let add = |app: &mut App, path: &str, answer: usize| {
             press(app, KeyCode::Char('a'));
+            // Over the folder the input starts with.
+            app.process_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
             type_text(app, path);
             for _ in 0..answer {
-                press(app, KeyCode::Tab);
+                press(app, KeyCode::Down);
             }
             press(app, KeyCode::Enter);
         };
@@ -1107,6 +1248,117 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.switch_request.as_deref(), Some(two.as_path()));
         assert!(!app.quit_now && app.repos.is_some());
+        cleanup(&[&one, &two]);
+    }
+
+    /// A scratch tree: `Alpha/`, `alpine/`, `beta/`, `.hidden/`, a file
+    /// `alfile`, a link `allink` to `beta/`, and a repository `gitty/`.
+    fn tree(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ghh-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["Alpha", "alpine/sub", "beta", ".hidden", "gitty/src"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::write(dir.join("alfile"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("beta"), dir.join("allink")).unwrap();
+        git2::Repository::init(dir.join("gitty")).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// Folders only (a link to one too), by the start of the name: case
+    /// as typed, case ignored when nothing matches; hidden ones on a `.`.
+    #[test]
+    fn folders_are_candidates_for_the_typed_path() {
+        let dir = tree("path-candidates");
+        let found = |text: &str| path_candidates(text, &dir);
+        #[cfg(unix)]
+        assert_eq!(found(""), ["Alpha/", "allink/", "alpine/", "beta/", "gitty/"]);
+        #[cfg(unix)]
+        assert_eq!(found("al"), ["allink/", "alpine/"], "the file alfile is none; Alpha is another case");
+        assert_eq!(found("Al"), ["Alpha/"]);
+        assert_eq!(found("ALP"), ["Alpha/", "alpine/"], "nothing as typed: case ignored");
+        assert_eq!(found("."), [".hidden/"]);
+        assert_eq!(found("alpine/"), ["sub/"], "relative: starts at the base");
+        assert_eq!(found(&format!("{}/be", dir.display())), ["beta/"], "absolute");
+        assert!(found("zz").is_empty());
+        assert!(found("no-such-folder/").is_empty(), "cannot be read: none");
+        assert!(found("alfile/").is_empty());
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_dir()) {
+            assert_eq!(path_candidates("~/", &dir), path_candidates(&format!("{}/", home.display()), &dir));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The row under the input, by what the typed path is.
+    #[test]
+    fn the_typed_path_is_checked_while_it_is_typed() {
+        let dir = tree("path-offer");
+        let note = |text: &str| path_offer(text, &dir).note;
+        assert_eq!(note(""), None, "nothing typed: suggestions only");
+        let root = crate::ui::helpers::short_path(dir.join("gitty").to_str().unwrap());
+        assert_eq!(note("gitty"), Some((Note::Good, format!("Repository: {root}"))));
+        assert_eq!(note("gitty/src/"), Some((Note::Good, format!("Repository: {root}"))), "inside: its root");
+        assert_eq!(note("alpine/"), None, "no repository, folders below: they are suggested");
+        assert_eq!(path_offer("alpine/", &dir).candidates, ["sub/"]);
+        assert_eq!(note("beta/"), Some((Note::Quiet, "Not a git repository".into())));
+        assert_eq!(note("al"), None, "no folder, but the start of two");
+        assert_eq!(note("zz"), Some((Note::Bad, "No such folder".into())));
+        // Repositories among the suggestions are marked; the typed part
+        // is what is picked out in them.
+        let offer = path_offer("", &dir);
+        assert_eq!(offer.repositories, ["gitty/"]);
+        assert_eq!(path_offer("gitty/s", &dir).typed, "s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `a` starts with the folder the open repository is in. Tab grows
+    /// the path to what the candidates share, completes a single one
+    /// with `/`, and moves to the answers when there is nothing to grow.
+    #[test]
+    fn tab_completes_the_path_in_the_add_popup() {
+        let (mut app, one, two) = app("repos-tab");
+        let input = |app: &App| app.ref_choice.as_ref().unwrap().input.as_ref().unwrap().1.clone();
+        let chosen = |app: &App| app.ref_choice.as_ref().unwrap().selected;
+        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('a'));
+        let parent = crate::ui::helpers::short_path(one.parent().unwrap().to_str().unwrap());
+        assert_eq!(input(&app), format!("{parent}/"));
+        let dir = tree("path-tab");
+        let retype = |app: &mut App, text: &str| {
+            app.process_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            type_text(app, &format!("{}/{text}", dir.display()));
+        };
+        let typed = |app: &App| input(app).strip_prefix(&format!("{}/", dir.display())).unwrap().to_string();
+        // Two folders start with it: the input grows to what they share.
+        retype(&mut app, "a");
+        let offer = app.choice_offer();
+        assert_eq!((offer.candidates.len(), offer.note.is_none()), (2, true), "{offer:?}");
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "al");
+        assert_eq!(chosen(&app), 0);
+        // Nothing more to grow: Tab is the answers'.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!((typed(&app), chosen(&app)), ("al".to_string(), 1));
+        // One candidate: the whole name and `/`.
+        retype(&mut app, "");
+        assert_eq!(app.choice_offer().repositories, ["gitty/"], "marked among the folders");
+        type_text(&mut app, "gi");
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "gitty/");
+        let said = app.choice_offer().note.unwrap();
+        assert_eq!(said.0, Note::Good);
+        assert!(said.1.starts_with("Repository: "), "{said:?}");
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "gitty/src/", "the only folder below");
+        // No folder starts with it: said while typing, and again by
+        // Enter, which names what was typed.
+        type_text(&mut app, "zz");
+        assert_eq!(app.choice_offer().note, Some((Note::Bad, "No such folder".into())));
+        press(&mut app, KeyCode::Enter);
+        let error = app.ref_choice.as_ref().unwrap().error.clone().unwrap_or_default();
+        assert!(error.starts_with("No such folder: ") && error.ends_with("gitty/src/zz"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
         cleanup(&[&one, &two]);
     }
 

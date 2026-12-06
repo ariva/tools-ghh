@@ -33,6 +33,7 @@ impl App {
                     crate::app::editor::line::insert_text(name, &mut choice.cursor, &text);
                     choice.error = None;
                 }
+                self.refresh_path_offer();
             }
             Mode::Repos => {
                 if let Some(view) = self.repos.as_mut().filter(|view| view.side.side.commit_filter_input) {

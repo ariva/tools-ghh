@@ -22,6 +22,22 @@ pub struct Offer {
     /// The most characters of one candidate that are shown
     /// (`suggestion_width`); 0: the default.
     pub limit: usize,
+    /// What is said about the typed text itself, before the candidates:
+    /// the add popup of the Repositories view says what is at the path.
+    pub note: Option<(Note, String)>,
+    /// The candidates that are git repositories: drawn green.
+    pub repositories: Vec<String>,
+}
+
+/// How a note of an `Offer` is meant, which is its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Note {
+    /// What was hoped for is there (green).
+    Good,
+    /// Nothing wrong yet (gray).
+    Quiet,
+    /// What is typed cannot be taken (red).
+    Bad,
 }
 
 /// `suggestion_width` when the settings say nothing.
@@ -154,6 +170,10 @@ impl App {
     /// candidate that starts with it. `false`: nothing to complete (the
     /// key is the popup's then).
     pub(crate) fn complete_choice(&mut self) -> bool {
+        // The path of the add popup is completed from the folders on disk.
+        if let Some(completed) = self.complete_path() {
+            return completed;
+        }
         let Some((kind, typed)) = (self.ref_choice.as_ref())
             .and_then(|choice| Some((kind_of(choice)?, choice.input.as_ref()?.1.clone())))
         else {
@@ -210,6 +230,14 @@ impl App {
         let Some(choice) = self.ref_choice.as_ref() else {
             return Offer::default();
         };
+        // A path: the folders it could go on with, found when it changed.
+        if choice.title == crate::app::features::repos::ADD_TITLE {
+            let offer = self.add_offer.as_ref().map(|(_, offer)| offer.clone()).unwrap_or_default();
+            return Offer {
+                limit: self.suggestion_width(),
+                ..offer
+            };
+        }
         let Some(kind) = kind_of(choice) else {
             return Offer::default();
         };
@@ -225,6 +253,7 @@ impl App {
             candidates: self.candidates_for(kind, &typed),
             typed,
             limit: self.suggestion_width(),
+            ..Default::default()
         }
     }
 
@@ -267,6 +296,7 @@ impl App {
             candidates,
             typed,
             limit: self.suggestion_width(),
+            ..Default::default()
         }
     }
 

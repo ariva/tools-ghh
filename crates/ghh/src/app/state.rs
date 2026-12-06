@@ -169,6 +169,9 @@ pub struct App {
     pub input_history: crate::app::editor::history::InputHistory,
     /// A walk through it (`↑` / `↓`) in the input that is open.
     pub input_walk: Option<crate::app::editor::history::Walk>,
+    /// The add popup of the Repositories view: the path it was found
+    /// for and what stands under the input for it (`refresh_path_offer`).
+    pub add_offer: Option<(String, crate::app::features::input_history::Offer)>,
     /// A move of a commit that is under way: the branch's tip before it
     /// and what is done, for the undo entry when the rebase has ended.
     pub move_before: Option<(String, String)>,
@@ -476,6 +479,7 @@ impl App {
             picture_pane: 0,
             input_history: Default::default(),
             input_walk: None,
+            add_offer: None,
             subject_tab: None,
             move_before: None,
             preload,

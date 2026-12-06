@@ -650,20 +650,42 @@ pub fn highlight_question(line: &str, refs: &RefKinds, base: Style) -> Vec<Span<
 /// The row of suggestions under an input, as the search popup draws
 /// them: the candidates in gray with the typed words picked out, `...`
 /// when not all of them fit in `width`. A walk through the history shows
-/// where it is instead. Nothing offered: an empty line.
+/// where it is instead. A note about the typed text stands before the
+/// candidates. Nothing offered: an empty line.
 pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usize) -> Line<'static> {
     let gray = Style::default().fg(Color::Gray);
     if let Some(walking) = &offer.walking {
         return Line::styled(format!("  {}", truncate(walking, width.saturating_sub(2))), gray);
     }
-    if offer.candidates.is_empty() {
-        return Line::raw("");
-    }
     const LABEL: &str = "  Suggestions: ";
+    let mut spans = Vec::new();
+    let mut used = 0;
+    if let Some((kind, text)) = &offer.note {
+        use crate::app::features::input_history::Note;
+        let color = match kind {
+            Note::Good => Color::Green,
+            Note::Quiet => MUTED,
+            Note::Bad => Color::Red,
+        };
+        let shown = format!("  {}", truncate(text, width.saturating_sub(2)));
+        used = shown.chars().count();
+        spans.push(Span::styled(shown, Style::default().fg(color)));
+        // The note goes first: candidates only where one of them has room.
+        if used + LABEL.len() + 12 > width {
+            return Line::from(spans);
+        }
+        if !offer.candidates.is_empty() {
+            spans.push(Span::raw(" "));
+            used += 1;
+        }
+    }
+    if offer.candidates.is_empty() {
+        return Line::from(spans);
+    }
     let hit = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
     let words: Vec<String> = offer.typed.to_lowercase().split_whitespace().map(String::from).collect();
-    let mut spans = vec![Span::styled(LABEL, gray)];
-    let mut used = LABEL.len();
+    spans.push(Span::styled(LABEL, gray));
+    used += LABEL.len();
     for (index, candidate) in offer.candidates.iter().enumerate() {
         // Longest a candidate may be: the setting, or the default when
         // the offer carries no limit (0).
@@ -672,6 +694,11 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
             limit => limit,
         };
         let length = candidate.chars().count().min(most);
+        // A git repository among the folders of a path stands out.
+        let plain = match offer.repositories.contains(candidate) {
+            true => Style::default().fg(Color::Green),
+            false => gray,
+        };
         // Whole candidates only, and room for the "..." after them.
         if used + length + 5 > width && index > 0 {
             spans.push(Span::styled("...", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
@@ -699,7 +726,7 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
             }
         }
         for (at, ch) in shown.chars().enumerate() {
-            let style = if covered.get(at) == Some(&true) { hit } else { gray };
+            let style = if covered.get(at) == Some(&true) { hit } else { plain };
             spans.push(Span::styled(ch.to_string(), style));
         }
         spans.push(Span::raw("   "));

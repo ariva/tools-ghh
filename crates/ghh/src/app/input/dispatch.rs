@@ -47,7 +47,7 @@ impl App {
             && !asked
             && !key.modifiers.contains(KeyModifiers::CONTROL)
             && !answering_quit
-            && self.ask_about_session_conflict()
+            && self.ask_about_session_conflict(None)
         {
             return false;
         }
@@ -100,6 +100,7 @@ impl App {
             Mode::Normal | Mode::Squash | Mode::Move => self.show_commit_diff,
             Mode::Staging | Mode::Stash | Mode::UndoList => true,
             Mode::Refs => self.refs.as_ref().is_some_and(|refs| !refs.side.hidden),
+            Mode::Repos => self.repos.as_ref().is_some_and(|view| !view.side.side.hidden),
             _ => false,
         }
     }
@@ -230,6 +231,14 @@ impl App {
             self.show_about = false;
             return false;
         }
+        // "Repository switched": Enter and Esc close it, every other key
+        // is swallowed; none is a key of the screen behind.
+        if self.switched_notice.is_some() {
+            if matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+                self.switched_notice = None;
+            }
+            return false;
+        }
         // Help: its close keys close it, the list keys scroll it, any other
         // key is swallowed.
         if self.show_help {
@@ -327,7 +336,8 @@ impl App {
                 | Mode::EditCommitField
                 | Mode::RefChoice
         ) || self.refs_filter_input()
-            || self.options_typing();
+            || self.options_typing()
+            || self.repos_typing();
         if is_debugger_key(key) && !typing {
             self.toggle_debugger();
             return false;
@@ -360,6 +370,7 @@ impl App {
             Mode::RefChoice => self.handle_ref_choice(key),
             Mode::UndoList => self.handle_undo_list(key),
             Mode::Options => self.handle_options(key),
+            Mode::Repos => self.handle_repos(key),
             Mode::Squash => self.handle_squash(key),
             Mode::Move => self.handle_move(key),
             Mode::SquashMessage => self.handle_squash_message(key),

@@ -123,9 +123,10 @@ pub fn render_debugger(frame: &mut Frame, app: &mut App) {
             total
         )
     };
+    let rest = super::details::render_repo_name(frame, app, chunks[2], false);
     frame.render_widget(
         Paragraph::new(status).style(Style::default().fg(crate::ui::helpers::MUTED)),
-        chunks[2],
+        rest,
     );
 
     // Keep the scroll at what was drawn: `g` and `k` may leave it far
@@ -245,7 +246,7 @@ mod drawing_tests {
         assert!(rows[1].contains(" Events (0)"), "{:?}", rows[1]);
         assert!(log_rows(&rows).is_empty());
         assert!(
-            rows[11].starts_with("No events yet. Interact with the app to generate events."),
+            rows[11].starts_with(&crate::ui::screens::details::named(&app, "No events yet. Interact with the app to generate events.")),
             "{:?}",
             rows[11]
         );
@@ -286,7 +287,7 @@ mod drawing_tests {
         assert!(log[1].contains("[SCRN] commit-list → staging"), "{:?}", log[1]);
         assert!(log[2].contains("[ACT ] staging") && log[2].ends_with("commit-created"));
         assert!(log[3].ends_with("[TRC ] [ERR] it broke"), "{:?}", log[3]);
-        assert!(rows[11].starts_with("Showing 1-4 of 4"), "{:?}", rows[11]);
+        assert!(rows[11].starts_with(&crate::ui::screens::details::named(&app, "Showing 1-4 of 4")), "{:?}", rows[11]);
         assert!(rows[11].contains("G: latest  g: oldest"));
     }
 
@@ -362,7 +363,7 @@ mod drawing_tests {
         let text = rows.join("\n");
         assert!(!text.contains("PRESSED-KEY") && text.contains("a-warning"));
         assert!(rows[1].contains(" Events (1)"), "{:?}", rows[1]);
-        assert!(rows[11].starts_with("Showing 1-1 of 1"));
+        assert!(rows[11].starts_with(&crate::ui::screens::details::named(&app, "Showing 1-1 of 1")));
     }
 
     /// More events than rows: the newest are shown; scrolling back shows
@@ -378,19 +379,19 @@ mod drawing_tests {
         let log = log_rows(&rows);
         assert_eq!(log.len(), 8);
         assert!(log[0].ends_with("event-12") && log[7].ends_with("event-19"));
-        assert!(rows[11].starts_with("Showing 13-20 of 20"), "{:?}", rows[11]);
+        assert!(rows[11].starts_with(&crate::ui::screens::details::named(&app, "Showing 13-20 of 20")), "{:?}", rows[11]);
 
         app.event_bus.scroll = 5;
         let rows = screen(&mut app, 120, 12);
         let log = log_rows(&rows);
         assert!(log[0].ends_with("event-07") && log[7].ends_with("event-14"));
-        assert!(rows[11].starts_with("Showing 8-15 of 20"), "{:?}", rows[11]);
+        assert!(rows[11].starts_with(&crate::ui::screens::details::named(&app, "Showing 8-15 of 20")), "{:?}", rows[11]);
 
         app.event_bus.scroll_to_start();
         let rows = screen(&mut app, 120, 12);
         let log = log_rows(&rows);
         assert!(log[0].ends_with("event-00") && log[7].ends_with("event-07"));
-        assert!(rows[11].starts_with("Showing 1-8 of 20"), "{:?}", rows[11]);
+        assert!(rows[11].starts_with(&crate::ui::screens::details::named(&app, "Showing 1-8 of 20")), "{:?}", rows[11]);
     }
 
     /// `g` shows the oldest events; the next `j` moves one row towards the

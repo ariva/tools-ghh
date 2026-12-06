@@ -75,16 +75,17 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `views`, `stash`, `context_menu`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `views`, `stash`, `context_menu`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
-| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `debugger` |
+| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `debugger` |
 | `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `help` |
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
 | `events/` | `AppEvent`, `EventBus` (ring buffer of the last 500 events) |
 | `tracer.rs` | `tracing` setup: log file plus a layer that forwards into the event bus |
 | `settings.rs` | global and per-repository settings ([SETTINGS.md](SETTINGS.md)): files, merge order, the surgical save, `changed_on_disk` |
 | `settings_list.rs` | the list of settings (key, label, kind, range, default, text) and `get` / `set` by key; `app/features/options.rs` is the view over it |
+| `recent.rs` | `ghh-repos.json`: the repositories ghh was opened in, most recent first; `app/features/repos.rs` is the view over it, `main.rs` (`open_app`, `close_app`, `switch_repository`) does the switch |
 | `faq.rs` | `ghh faq`: parses the compiled-in [FAQ.md](FAQ.md), filters, prints text or JSON. CLI only: no `git/`, `app/`, `ui/` |
 | `stats/` | timing collector and report behind `--stats` |
 | `automation/` | `--auto`: scripted key input from a string or a file |
@@ -196,6 +197,9 @@ after 17.2 s.
 Measured with `--stats` (the `startup.history.*` lines). A run with
 `--auto` keeps no session: none is read, none is written. `--fresh`
 alone only skips the restore; an interactive run still saves on quit.
+An interactive test run (tmux) takes `--no-save`, and `--config-dir
+<scratch folder>` when it needs settings or a list of its own: it then
+leaves nothing in the user's list of repositories, settings or sessions.
 
 ```bash
 script -qec "./target/release/ghh --path <repo> --fresh --stats \

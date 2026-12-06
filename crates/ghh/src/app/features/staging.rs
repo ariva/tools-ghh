@@ -185,6 +185,13 @@ pub struct StagingJob {
     quit_asked: bool,
 }
 
+impl StagingJob {
+    /// What the job is doing, for a line that says why something waits.
+    pub(crate) fn doing(&self) -> String {
+        self.work.doing()
+    }
+}
+
 /// The status row says nothing about a job younger than this.
 const STAGING_NOTE_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
 

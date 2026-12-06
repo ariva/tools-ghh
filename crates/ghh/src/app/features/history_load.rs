@@ -125,6 +125,7 @@ impl App {
     pub fn maybe_finish_history_load(&mut self) {
         self.maybe_poll_repo();
         self.maybe_poll_refs();
+        self.maybe_poll_repos();
         self.maybe_poll_undo_changes();
         self.maybe_reload_settings();
         self.maybe_refit_pictures();

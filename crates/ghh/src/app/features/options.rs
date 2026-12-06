@@ -624,7 +624,8 @@ mod tests {
     fn app_with_settings(name: &str, global: &str) -> (App, PathBuf) {
         let dir = std::env::temp_dir().join(format!("ghh-options-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("repo")).unwrap();
+        // A repository: settings are written for nothing else.
+        git2::Repository::init(dir.join("repo")).unwrap();
         if !global.is_empty() {
             std::fs::write(dir.join("ghh-settings.json"), global).unwrap();
         }
@@ -868,6 +869,18 @@ mod tests {
         // out of its way only where it changed the size itself: it did not.
         first.reload_settings_if_changed();
         assert_eq!(first.splits.list_pct, 61);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ghh started in a folder that is no repository: no entry for it in
+    /// the settings file, on quit or from the Options view.
+    #[test]
+    fn a_folder_that_is_no_repository_gets_no_settings_entry() {
+        let (mut app, dir) = app_with_settings("plain", "");
+        std::fs::remove_dir_all(dir.join("repo").join(".git")).unwrap();
+        app.show_commit_diff = false;
+        app.save_settings();
+        assert!(!dir.join("ghh-settings.json").exists() || on_file(&dir).repos.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

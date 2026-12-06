@@ -108,6 +108,9 @@ impl InputHistory {
     /// Write the lists to the file (nothing without one). A failure is
     /// ignored and not reported.
     fn save(&self) {
+        if !crate::settings::saving() {
+            return;
+        }
         let Some(file) = &self.file else {
             return;
         };

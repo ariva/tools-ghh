@@ -149,6 +149,16 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
     Line::from(spans)
 }
 
+/// A folder as the Repositories view and the "Repository switched"
+/// popup show it: the home folder is `~`.
+pub fn short_path(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
 /// A file path cut to `room` characters with the file name kept, for every
 /// pane that lists files: `.../` and the trailing directories that fit as a
 /// whole (`.../features/staging.rs`). A file name too long even for that

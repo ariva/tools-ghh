@@ -34,6 +34,20 @@ impl App {
                     choice.error = None;
                 }
             }
+            Mode::Repos => {
+                if let Some(view) = self.repos.as_mut().filter(|view| view.side.side.commit_filter_input) {
+                    let side = &mut view.side.side;
+                    crate::app::editor::line::insert_text(
+                        &mut side.commit_filter,
+                        &mut side.commit_filter_cursor,
+                        &text,
+                    );
+                    side.selected = 0;
+                } else if let Some(view) = self.repos.as_mut().filter(|view| view.filter_input) {
+                    crate::app::editor::line::insert_text(&mut view.filter, &mut view.filter_cursor, &text);
+                    view.refresh_rows();
+                }
+            }
             Mode::Refs => {
                 if let Some(refs) = self.refs.as_mut().filter(|refs| refs.side.commit_filter_input) {
                     let side = &mut refs.side;
@@ -74,6 +88,7 @@ impl App {
             Mode::SquashMessage => self.squash_msg.is_some(),
             Mode::RefChoice => (self.ref_choice.as_ref()).is_some_and(|choice| choice.input.is_some()),
             Mode::Refs => self.refs_filter_input(),
+            Mode::Repos => self.repos_typing(),
             _ => false,
         }
     }

@@ -174,7 +174,7 @@ impl App {
         let mut actions = Vec::new();
         if let Some(file) = file {
             let path = pane.paths[file].clone();
-            let root = git::worktree_root(&self.repo_path);
+            let root = self.files_root();
             actions.push(ContextMenuAction::CopyFilePath);
             if root.is_some() {
                 actions.push(ContextMenuAction::CopyFileFullPath);
@@ -182,7 +182,12 @@ impl App {
             // A folder (`dir/`) has no name of a file and no history of
             // its own.
             if !path.ends_with('/') {
-                actions.extend([ContextMenuAction::CopyFileName, ContextMenuAction::FindFileInHistory]);
+                actions.push(ContextMenuAction::CopyFileName);
+                // The history searched is the one of the open repository:
+                // not offered for a file of another one.
+                if !matches!(self.mode(), Mode::Repos) {
+                    actions.push(ContextMenuAction::FindFileInHistory);
+                }
             }
             if folder_row {
                 actions.push(ContextMenuAction::OpenFolder);
@@ -336,30 +341,44 @@ impl App {
     /// The menu of the commit under the cursor of the commits pane
     /// (branches and tags views), at cell (`x`, `y`).
     pub(crate) fn open_pane_commit_menu(&mut self, x: u16, y: u16) {
-        let on_commit = (self.refs.as_ref())
-            .is_some_and(|refs| refs.preview.get(refs.side.selected).is_some());
-        if !on_commit {
+        if self.pane_commit().is_none() {
             self.status_message = Some("No commit selected.".into());
             return;
         }
-        self.open_context_menu(
-            x,
-            y,
-            // Three sections: copy, cherry-pick, the filter of the pane.
-            vec![
-                ContextMenuAction::PaneCommitCopyHash,
-                ContextMenuAction::PaneCommitCopySubject,
-                ContextMenuAction::PickCommit,
-                ContextMenuAction::PaneCommitFilter,
-            ],
-        );
+        // Three sections: copy, cherry-pick, the filter of the pane.
+        let mut actions = vec![
+            ContextMenuAction::PaneCommitCopyHash,
+            ContextMenuAction::PaneCommitCopySubject,
+        ];
+        // A commit of another repository (Repositories view) is not
+        // picked into this one.
+        if !matches!(self.mode(), Mode::Repos) {
+            actions.push(ContextMenuAction::PickCommit);
+        }
+        actions.push(ContextMenuAction::PaneCommitFilter);
+        self.open_context_menu(x, y, actions);
+    }
+
+    /// The working tree the files of the pane on screen are in: of the
+    /// open repository, or of the one under the cursor of the
+    /// Repositories view. `None`: a bare repository.
+    fn files_root(&self) -> Option<std::path::PathBuf> {
+        match (self.mode(), self.repos.as_ref().and_then(|view| view.selected())) {
+            (Mode::Repos, Some(row)) => git::worktree_root(std::path::Path::new(&row.path)),
+            _ => git::worktree_root(&self.repo_path),
+        }
+    }
+
+    /// The commit under the cursor of the commits pane: of the branches
+    /// and tags views, or of the Repositories view.
+    fn pane_commit(&self) -> Option<&crate::git::RefLogLine> {
+        let pane = self.side_refs()?;
+        pane.preview.get(pane.side.selected)
     }
 
     /// Copy the full hash, or the subject, of that commit.
     fn copy_pane_commit(&mut self, hash: bool) {
-        let Some(commit) = (self.refs.as_ref())
-            .and_then(|refs| refs.preview.get(refs.side.selected))
-        else {
+        let Some(commit) = self.pane_commit() else {
             return;
         };
         let text = if hash { commit.hash.clone() } else { commit.subject.clone() };
@@ -453,6 +472,14 @@ impl App {
             ContextMenuAction::PaneCommitCopyHash | ContextMenuAction::PaneCommitCopySubject => {
                 self.copy_pane_commit(action == ContextMenuAction::PaneCommitCopyHash)
             }
+            ContextMenuAction::RepoCopyName
+            | ContextMenuAction::RepoCopyPath
+            | ContextMenuAction::RepoCopyBranch
+            | ContextMenuAction::RepoCopyOrigin
+            | ContextMenuAction::RepoCopyInfo
+            | ContextMenuAction::RepoOpen
+            | ContextMenuAction::RepoAdd
+            | ContextMenuAction::RepoForget => self.run_repo_menu_action(action),
             ContextMenuAction::ResetSoftHere => self.ask_reset_soft_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {
@@ -474,7 +501,7 @@ impl App {
         let Some(MenuFile { path, line }) = self.menu_file.take() else {
             return;
         };
-        let root = git::worktree_root(&self.repo_path);
+        let root = self.files_root();
         if let Some(text) = file_copy_text(action, root.as_deref(), &path, line) {
             self.status_message = Some(match self.write_clipboard_text(&text) {
                 true => format!("Copied: {text}"),

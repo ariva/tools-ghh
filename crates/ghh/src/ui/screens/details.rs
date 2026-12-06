@@ -211,7 +211,9 @@ pub fn render_details(
 
 /// Status row of the commit list.
 pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
-    frame.render_widget(Paragraph::new(status_line_content(app)), area);
+    let line = status_line_content(app);
+    let area = render_repo_name(frame, app, area, line.width() == 0);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 /// Status row of the views that are not the commit list (branches and
@@ -220,7 +222,38 @@ pub fn render_status(frame: &mut Frame, app: &App, area: Rect) {
 /// search position with its keys, the hint of a collapsed row, the
 /// loading count — is not shown there: none of it acts in those views.
 pub fn render_view_status(frame: &mut Frame, app: &App, area: Rect) {
-    frame.render_widget(Paragraph::new(status_line(app, false)), area);
+    let line = status_line(app, false);
+    let area = render_repo_name(frame, app, area, line.width() == 0);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+/// Columns the repository's name gets at most in the status row.
+const REPO_NAME_WIDTH: usize = 24;
+
+/// The repository ghh is in, first in the status row `area` of every
+/// view, then `  |  ` unless nothing follows (`alone`). Returns what is
+/// left of the row for the messages. Drawn however narrow the row is:
+/// where one is comes before what was said.
+pub(crate) fn render_repo_name(frame: &mut Frame, app: &App, area: Rect, alone: bool) -> Rect {
+    let muted = Style::default().fg(crate::ui::helpers::MUTED);
+    let mut name = Line::styled(crate::ui::helpers::truncate(&app.repo_name, REPO_NAME_WIDTH), muted);
+    // `--no-save`: said beside the name for the whole run.
+    if !crate::settings::saving() {
+        name.push_span(Span::styled(" [no-save]", Style::default().fg(Color::Yellow)));
+    }
+    if !alone {
+        name.push_span(Span::styled("  |  ", muted));
+    }
+    let width = (name.width() as u16).min(area.width);
+    frame.render_widget(Paragraph::new(name), area);
+    Rect::new(area.x + width, area.y, area.width - width, area.height)
+}
+
+/// For tests of whole status rows: `text` as the row shows it, after
+/// the repository's name.
+#[cfg(test)]
+pub(crate) fn named(app: &App, text: &str) -> String {
+    format!("{}  |  {text}", crate::ui::helpers::truncate(&app.repo_name, REPO_NAME_WIDTH))
 }
 
 /// Compute the status bar content for the main commit-list view.

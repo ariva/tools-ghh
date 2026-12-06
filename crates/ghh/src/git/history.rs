@@ -38,7 +38,8 @@ pub fn load_ref_labels(repo_path: &Path) -> HashMap<String, Vec<RefLabel>> {
     let mut map: HashMap<String, Vec<RefLabel>> = HashMap::new();
     // A repository that cannot be read has no labels: the list is drawn
     // without them, no error.
-    let Ok(repo) = Repository::open(repo_path) else {
+    // `discover`: a folder inside the repository has the labels too.
+    let Ok(repo) = Repository::discover(repo_path) else {
         return map;
     };
     let head_branch = repo
@@ -1710,6 +1711,10 @@ mod tests {
                 .iter()
                 .any(|l| l.kind == RefKind::Tag && l.name == "v1")
         );
+        // Asked from a folder inside the repository: the same labels.
+        let inside = dir.join("a/b");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert_eq!(super::load_ref_labels(&inside), labels);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

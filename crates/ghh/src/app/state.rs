@@ -148,6 +148,23 @@ pub struct App {
     pub interactive: bool,
     /// The open Options view (`Mode::Options`).
     pub options: Option<crate::app::features::options::OptionsState>,
+    /// The open Repositories view (`Mode::Repos`).
+    pub repos: Option<crate::app::features::repos::ReposState>,
+    /// The file the list of repositories is kept in (`recent::file`).
+    pub repos_file: PathBuf,
+    /// Asked for by the Repositories view: the root of the repository to
+    /// open in place of this one. The main loop takes it, closes this
+    /// `App` as a quit does and builds the next.
+    pub switch_request: Option<PathBuf>,
+    /// That root while the question about another ghh's session is open
+    /// for the switch: its answer goes on with it.
+    pub(crate) switch_pending: Option<PathBuf>,
+    /// Open after a switch from another repository (Repositories view):
+    /// the popup that says from where to where.
+    pub switched_notice: Option<crate::app::features::repos::SwitchedNotice>,
+    /// The folder name of the repository's root (`git::repo_root`): at
+    /// the start of the status row and in the terminal's title.
+    pub repo_name: String,
     /// What was typed before as messages, branch names and tag names.
     pub input_history: crate::app::editor::history::InputHistory,
     /// A walk through it (`↑` / `↓`) in the input that is open.
@@ -248,10 +265,10 @@ pub struct App {
     /// the view on screen. Each view has its own (`view_status`).
     pub status_message: Option<String>,
     /// The status line of each view that is not on screen, by its number
-    /// (1-8): put aside when the view is left, shown again when it comes
+    /// (1-9): put aside when the view is left, shown again when it comes
     /// back. What the commit list has to say while another view is open
     /// (the history is loaded, the session restored) waits here too.
-    pub(crate) view_status: [Option<String>; 9],
+    pub(crate) view_status: [Option<String>; 10],
     /// The view `status_message` belongs to, and what it last said there:
     /// known from the end of the last key or click, so that a popup in
     /// between does not lose it.
@@ -360,6 +377,14 @@ impl App {
         // History loads in the background; the UI starts empty and fills in
         // as batches arrive (see `history_load`).
         let commit_sort = git::CommitSort::default();
+        // A folder inside the repository is the repository: everything
+        // below works from its root, whatever path came in (a start, a
+        // switch). What is no repository keeps its path and its errors.
+        let repo_path = git::repo_root(&repo_path).unwrap_or(repo_path);
+        let repo_name = (git::repo_root(&repo_path).ok())
+            .or_else(|| repo_path.canonicalize().ok())
+            .and_then(|root| Some(root.file_name()?.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| repo_path.to_string_lossy().into_owned());
         let head_hash = git::head_commit_hash(&repo_path);
         // A cherry-pick an earlier ghh left on a conflict: said at once.
         let pick_state = crate::app::features::pick::PickState::load(&repo_path);
@@ -441,6 +466,12 @@ impl App {
             confirm_quit: false,
             interactive: false,
             options: None,
+            repos: None,
+            repos_file: crate::recent::file(),
+            switch_request: None,
+            switch_pending: None,
+            switched_notice: None,
+            repo_name,
             settings_checked: std::time::Instant::now(),
             picture_pane: 0,
             input_history: Default::default(),
@@ -740,8 +771,14 @@ impl App {
     /// Write the settings of this repository: on quit, and at once after
     /// a change in the Options view. Only what this ghh changed is put
     /// over what the files say now — another ghh's change of another
-    /// setting stays.
+    /// setting stays. Nothing is written for a folder that is no
+    /// repository.
     pub fn save_settings(&mut self) {
+        // ghh started in a folder that is no repository: no entry for
+        // it (the list of repositories was once seeded from them).
+        if crate::git::repo_root(&self.repo_path).is_err() {
+            return;
+        }
         let canonical = self
             .repo_path
             .canonicalize()
@@ -952,6 +989,7 @@ impl App {
             Mode::Options | Mode::Confirm(ConfirmAction::RestoreOptions { .. }, _) => {
                 ScreenId::Options
             }
+            Mode::Repos => ScreenId::Repos,
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,
             Mode::Squash => ScreenId::SquashPicker,
             Mode::Move

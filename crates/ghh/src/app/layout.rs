@@ -301,6 +301,49 @@ pub(crate) fn options_regions_in(area: Rect, splits: Splits, show_about: bool) -
     (rows[0], about, rows[1])
 }
 
+/// "Repository switched" popup in the middle of `area`, and its Close
+/// button: on the last row inside the border, where
+/// `ui::popups::switched` draws it.
+pub(crate) fn switched_popup_rects_in(area: Rect) -> (Rect, Rect) {
+    let (width, height) = (64.min(area.width), 12.min(area.height));
+    let popup = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    // Centred in the popup; `intersection`: a popup too small for the
+    // button has none to click.
+    let button = Rect::new(
+        popup.x + popup.width.saturating_sub(9) / 2,
+        popup.bottom().saturating_sub(2),
+        9,
+        1,
+    )
+    .intersection(popup);
+    (popup, button)
+}
+
+/// Repositories view, shaped like the Refs screen: the list; beside it
+/// the last commits of the selected repository and, under them, the
+/// changes of the selected commit; the details.
+///
+/// The side column is empty (width 0) when hidden with `v` or when the
+/// terminal is narrower than `SIDE_PANES_FROM` columns.
+pub(crate) fn repos_regions_in(area: Rect, splits: Splits, show_side: bool) -> (Rect, Rect, Rect, Rect) {
+    let sizes = splits.repos;
+    let (list, beside, details) =
+        list_side_details(area, sizes, show_side && area.width >= SIDE_PANES_FROM);
+    let side = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(sizes.top_pct),
+            Constraint::Percentage(100 - sizes.top_pct),
+        ])
+        .split(beside);
+    (list, side[0], side[1], details)
+}
+
 /// Terminal width from which the Undo and the Refs views have room for
 /// the panes beside their list.
 const SIDE_PANES_FROM: u16 = 100;
@@ -458,6 +501,11 @@ impl App {
         Some(options_regions_in(Self::screen_area()?, self.splits, show))
     }
 
+    pub(crate) fn repos_regions(&self) -> Option<(Rect, Rect, Rect, Rect)> {
+        let show = self.repos.as_ref().is_some_and(|view| !view.side.side.hidden);
+        Some(repos_regions_in(Self::screen_area()?, self.splits, show))
+    }
+
     pub(crate) fn refs_regions(&self) -> Option<(Rect, Rect, Rect, Rect)> {
         let show = self.refs.as_ref().is_some_and(|refs| !refs.side.hidden);
         Some(refs_regions_in(Self::screen_area()?, self.splits, show))
@@ -482,6 +530,7 @@ impl App {
             Mode::Stash => self.stash_regions()?.1,
             Mode::UndoList => self.undo_regions()?.1,
             Mode::Refs => self.refs_regions()?.2,
+            Mode::Repos => self.repos_regions()?.2,
             _ => return None,
         };
         (pane.width > 0).then_some(pane)

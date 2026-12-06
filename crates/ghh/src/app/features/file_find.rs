@@ -152,7 +152,9 @@ impl App {
                 }
             }
             Mode::Stash => column(&self.stash.as_ref()?.files)?,
-            Mode::Refs => column(&self.refs.as_ref().filter(|refs| !refs.side.hidden && refs.changes_shown())?.side.files)?,
+            Mode::Refs | Mode::Repos => {
+                column(&self.side_refs().filter(|refs| !refs.side.hidden && refs.changes_shown())?.side.files)?
+            }
             Mode::UndoList => {
                 column(&self.undo_view.as_ref().filter(|view| !view.hide_changes && view.changes_shown())?.files)?
             }
@@ -167,7 +169,7 @@ impl App {
             Mode::Normal => self.show_commit_diff && self.commit_list_focus == CommitListFocus::Files,
             Mode::Staging => self.staging.as_ref().is_some_and(|staging| staging.focus == StagingFocus::FileList),
             Mode::Stash => self.stash.as_ref().is_some_and(|stash| stash.focus == SideFocus::Files),
-            Mode::Refs => self.refs.as_ref().is_some_and(|refs| refs.side.focus == RefsFocus::Files),
+            Mode::Refs | Mode::Repos => self.side_refs().is_some_and(|refs| refs.side.focus == RefsFocus::Files),
             Mode::UndoList => self.undo_view.as_ref().is_some_and(|view| view.focus == SideFocus::Files),
             _ => false,
         }
@@ -187,8 +189,8 @@ impl App {
                     stash.focus = SideFocus::Files;
                 }
             }
-            Mode::Refs => {
-                if let Some(refs) = self.refs.as_mut() {
+            Mode::Refs | Mode::Repos => {
+                if let Some(refs) = self.side_refs_mut() {
                     refs.side.focus = RefsFocus::Files;
                 }
             }
@@ -219,8 +221,8 @@ impl App {
                     stash.files.select_row(row, &mut stash.diff_scroll);
                 }
             }
-            Mode::Refs => {
-                if let Some(refs) = self.refs.as_mut() {
+            Mode::Refs | Mode::Repos => {
+                if let Some(refs) = self.side_refs_mut() {
                     refs.side.files.select_row(row, &mut refs.side.changes_scroll);
                 }
             }

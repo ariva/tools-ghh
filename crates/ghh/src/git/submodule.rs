@@ -41,6 +41,30 @@ pub fn worktree_root(repo_path: &Path) -> Option<PathBuf> {
     root_of(repo_path).ok()
 }
 
+/// The folder a repository is listed under: the root of its working
+/// tree, or its git directory when it is bare, with links resolved.
+/// `path` may be any folder inside it. An error when it is in none.
+pub fn repo_root(path: &Path) -> Result<PathBuf> {
+    let repo = git2::Repository::discover(path)?;
+    Ok(repo.workdir().unwrap_or_else(|| repo.path()).canonicalize()?)
+}
+
+/// What the list of repositories shows of the one at `root`: what is
+/// checked out (the branch, the short hash of a detached HEAD) and the
+/// URL of `origin`. `None`: no repository there. Read by libgit2, so a
+/// long list does not start a `git` process per row.
+pub fn repo_glance(root: &Path) -> Option<(String, Option<String>)> {
+    let repo = git2::Repository::open(root).ok()?;
+    let head = match repo.head() {
+        Ok(head) if head.is_branch() => head.shorthand().unwrap_or("?").to_string(),
+        Ok(head) => head.target().map_or("detached".into(), |id| id.to_string()[..7].to_string()),
+        // A branch without a commit yet.
+        Err(_) => "no commits".into(),
+    };
+    let origin = repo.find_remote("origin").ok().and_then(|remote| remote.url().map(String::from));
+    Some((head, origin))
+}
+
 /// A path git prints (`rev-parse --git-dir`), made absolute.
 fn git_path(root: &Path, flag: &str) -> Result<PathBuf> {
     Ok(root.join(git(root, &["rev-parse", flag])?.trim()))
@@ -456,6 +480,30 @@ pub fn take_back_submodule(repo_path: &Path, path: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::git::refs::testing::{repo, run};
+
+    /// A repository is listed under its root from any folder inside it,
+    /// a bare one under its git directory; the glance names the branch
+    /// and origin, a detached HEAD by its hash, and nothing for a folder
+    /// that is no repository.
+    #[test]
+    fn a_repository_is_found_and_glanced_at_from_its_root() {
+        let dir = repo("glance");
+        let root = dir.canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("deep/er")).unwrap();
+        assert_eq!(repo_root(&dir.join("deep/er")).unwrap(), root);
+        let origin = dir.parent().unwrap().join("origin.git");
+        assert_eq!(repo_root(&origin).unwrap(), origin.canonicalize().unwrap());
+        assert!(repo_root(dir.parent().unwrap()).is_err());
+
+        let (head, url) = repo_glance(&root).unwrap();
+        assert_eq!((head.as_str(), url.as_deref()), ("main", origin.to_str()));
+        run(&dir, &["checkout", "-q", "--detach"]);
+        let (head, _) = repo_glance(&root).unwrap();
+        assert!(head.len() == 7 && head.chars().all(|c| c.is_ascii_hexdigit()), "{head}");
+        assert!(repo_glance(&origin).is_some(), "a bare repository");
+        assert!(repo_glance(dir.parent().unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 
     const URL: &str = "https://example.invalid/team/inner.git";
 

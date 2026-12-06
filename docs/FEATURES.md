@@ -36,7 +36,7 @@ Every line of a patch has its number in the file before the change and after it;
 
 The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.
 
-→ [Views](../README.md#views-1--7-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel) · [Stats for nerds](STATS-FOR-NERDS.md)
+→ [Views](../README.md#views-1--7-9-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel) · [Stats for nerds](STATS-FOR-NERDS.md)
 
 ## Finding your way
 

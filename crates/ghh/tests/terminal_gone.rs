@@ -36,7 +36,7 @@ fn repository(root: &Path) -> PathBuf {
 
 /// ghh started on a new pseudo-terminal of 120 x 30; the returned
 /// descriptor is the terminal's side: dropping it closes the terminal.
-fn ghh_on_a_terminal(root: &Path, repo: &Path) -> (Child, OwnedFd) {
+fn ghh_on_a_terminal(root: &Path, repo: &Path, more: &[&str]) -> (Child, OwnedFd) {
     // One start at a time: see the note on inheriting below.
     static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one_at_a_time = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -61,6 +61,7 @@ fn ghh_on_a_terminal(root: &Path, repo: &Path) -> (Child, OwnedFd) {
         .arg("--path")
         .arg(repo)
         .args(["--fresh", "--logs", "off"])
+        .args(more)
         // Its own settings file: the test must not touch the user's.
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("TERM", "xterm-256color")
@@ -118,7 +119,7 @@ fn ends_within(child: &mut Child, time: Duration) -> Option<i32> {
 fn ghh_ends_and_saves_the_session_when_its_terminal_closes() {
     let root = scratch("running");
     let repo = repository(&root);
-    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &[]);
     let_it_draw(&terminal, Duration::from_secs(4));
     assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the terminal closed");
     drop(terminal);
@@ -138,11 +139,64 @@ fn ghh_ends_and_saves_the_session_when_its_terminal_closes() {
 fn ghh_ends_when_its_terminal_closes_during_the_start() {
     let root = scratch("starting");
     let repo = repository(&root);
-    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &[]);
     let_it_draw(&terminal, Duration::from_millis(700));
     drop(terminal);
     // The watch looks twice a second and gives the main loop 3 seconds.
     let code = ends_within(&mut ghh, Duration::from_secs(6));
     assert!(matches!(code, Some(0 | 129)), "ghh did not end: {code:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every file below `dir`, as paths from it; nothing for no folder.
+fn files_below(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            match entry.path() {
+                path if path.is_dir() => folders.push(path),
+                path => found.push(path.strip_prefix(dir).unwrap().to_string_lossy().into_owned()),
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `--config-dir`: the settings and the list of repositories are kept in
+/// that folder, not in the user's; the session is saved as always.
+#[test]
+fn config_dir_takes_the_settings_and_the_list_of_repositories() {
+    let root = scratch("config-dir");
+    let repo = repository(&root);
+    let own = root.join("own");
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &["--config-dir", own.to_str().unwrap()]);
+    let_it_draw(&terminal, Duration::from_secs(4));
+    drop(terminal);
+    assert_eq!(ends_within(&mut ghh, Duration::from_secs(3)), Some(0));
+    let kept = files_below(&own);
+    for file in ["ghh-repos.json", "ghh-settings.json"] {
+        assert!(kept.iter().any(|kept| kept == file), "{file} is not among {kept:?}");
+    }
+    assert!(std::fs::read_to_string(own.join("ghh-repos.json")).unwrap().contains("/repo\""));
+    assert_eq!(files_below(&root.join("config")), Vec::<String>::new(), "the user's folder");
+    assert!(repo.join(".git/ghh/session.json").is_file());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `--no-save`: the run leaves none of ghh's files behind: no settings,
+/// no list of repositories, nothing in the repository's `ghh` folder.
+#[test]
+fn no_save_leaves_no_file_behind() {
+    let root = scratch("no-save");
+    let repo = repository(&root);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &["--no-save"]);
+    let_it_draw(&terminal, Duration::from_secs(4));
+    assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the terminal closed");
+    drop(terminal);
+    assert_eq!(ends_within(&mut ghh, Duration::from_secs(3)), Some(0));
+    assert_eq!(files_below(&root.join("config")), Vec::<String>::new(), "the settings folder");
+    assert_eq!(files_below(&repo.join(".git/ghh")), Vec::<String>::new(), "the repository's folder");
     let _ = std::fs::remove_dir_all(&root);
 }

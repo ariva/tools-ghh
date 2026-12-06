@@ -148,6 +148,8 @@ pub struct RefsState {
     remote_tags_rx: Option<Receiver<git::Result<git::RemoteTagHashes>>>,
     /// The preview being read, with the ref and the filter it is for.
     preview_rx: Option<(String, String, Receiver<Vec<RefLogLine>>)>,
+    /// Commits a preview holds at most.
+    preview_limit: usize,
 }
 
 /// What is known about the tags of the remote (`git ls-remote --tags`).
@@ -228,6 +230,7 @@ impl RefsState {
             merge_rx: None,
             remote_tags_rx: None,
             preview_rx: None,
+            preview_limit: PREVIEW_COMMITS,
         };
         state.spawn_merge_info(repo_path);
         state.rebuild_rows();
@@ -235,8 +238,35 @@ impl RefsState {
         Ok(state)
     }
 
-    /// A screen with nothing in it, for tests that fill it by hand.
-    #[cfg(test)]
+    /// What is checked out in another repository, for the panes of the
+    /// Repositories view: one entry, `HEAD`, shown as `name`, with the
+    /// last `limit` commits as its preview. `poll` is handed that
+    /// repository. Nothing is read here.
+    pub(crate) fn of_head(name: &str, limit: usize) -> Self {
+        let mut state = Self::empty(RefGroup::Local);
+        state.entries = vec![RefEntry {
+            group: RefGroup::Local,
+            name: name.to_string(),
+            full_name: "HEAD".into(),
+            hash: String::new(),
+            updated: 0,
+            updated_text: String::new(),
+            author: String::new(),
+            subject: String::new(),
+            upstream: None,
+            upstream_ahead_behind: None,
+            upstream_gone: false,
+            is_head: true,
+            annotated: false,
+            worktree: None,
+        }];
+        state.rows = vec![0];
+        state.list_state.select(Some(0));
+        state.preview_limit = limit;
+        state
+    }
+
+    /// A screen with nothing in it: `of_head` and the tests fill it.
     pub(crate) fn empty(group: RefGroup) -> Self {
         Self {
             entries: Vec::new(),
@@ -259,6 +289,7 @@ impl RefsState {
             merge_rx: None,
             remote_tags_rx: None,
             preview_rx: None,
+            preview_limit: PREVIEW_COMMITS,
         }
     }
 
@@ -648,17 +679,23 @@ impl RefsState {
             full_name.clone(),
         );
         let filter = self.side.commit_filter.clone();
+        let limit = self.preview_limit;
         let stop = Arc::new(AtomicBool::new(false));
         self.side.preview_stop = stop.clone();
         let (tx, rx) = mpsc::channel();
         let wanted = filter.clone();
         thread::spawn(move || {
-            let lines = git::ref_log(&repo_path, &name, base.as_deref(), PREVIEW_COMMITS, &wanted, &stop)
+            let lines = git::ref_log(&repo_path, &name, base.as_deref(), limit, &wanted, &stop)
                 .inspect_err(|e| tracing::debug!("preview of {name} failed: {e}"))
                 .unwrap_or_default();
             let _ = tx.send(lines);
         });
         self.preview_rx = Some((full_name, filter, rx));
+    }
+
+    /// Commits a preview holds at most.
+    pub fn preview_limit(&self) -> usize {
+        self.preview_limit
     }
 
     /// The commits pane is being read: with a filter that can take a
@@ -738,10 +775,31 @@ impl App {
                 .is_some_and(|refs| refs.filter_input || refs.side.commit_filter_input)
     }
 
+    /// The panes of commits and changes on screen: those of the Refs
+    /// screen, or those of the Repositories view, which show another
+    /// repository with the same state. What is shared by both (find,
+    /// menus, filter of the commits) goes through here.
+    pub(crate) fn side_refs(&self) -> Option<&RefsState> {
+        match self.mode() {
+            Mode::Refs => self.refs.as_ref(),
+            Mode::Repos => self.repos.as_ref().map(|view| &view.side),
+            _ => None,
+        }
+    }
+
+    /// `side_refs`, to change it.
+    pub(crate) fn side_refs_mut(&mut self) -> Option<&mut RefsState> {
+        match self.mode() {
+            Mode::Refs => self.refs.as_mut(),
+            Mode::Repos => self.repos.as_mut().map(|view| &mut view.side),
+            _ => None,
+        }
+    }
+
     /// `/` on the commits pane, and "Filter the commits" of its menu:
     /// type into the filter of the pane.
     pub(crate) fn open_commit_filter(&mut self) {
-        if let Some(refs) = self.refs.as_mut() {
+        if let Some(refs) = self.side_refs_mut() {
             refs.side.focus = RefsFocus::Commits;
             refs.side.commit_filter_input = true;
             refs.side.commit_filter_cursor = refs.side.commit_filter.chars().count();
@@ -1053,6 +1111,7 @@ mod tests {
             merge_rx: None,
             remote_tags_rx: None,
             preview_rx: None,
+            preview_limit: PREVIEW_COMMITS,
         };
         state.rebuild_rows();
         state.select_start();

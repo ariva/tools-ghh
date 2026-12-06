@@ -25,7 +25,7 @@
     {
       title: "The commit list",
       more: [
-        { label: "Views", link: "../README.md#views-1--7-0" },
+        { label: "Views", link: "../README.md#views-1--7-9-0" },
         { label: "Changed files beside the diff", link: "../README.md#changed-files-beside-the-diff" },
         { label: "ghh on the Linux kernel", link: "../README.md#ghh-on-the-linux-kernel" },
         { label: "Stats for nerds", link: "STATS-FOR-NERDS.md" },

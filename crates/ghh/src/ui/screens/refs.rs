@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use crate::app::models::DiffLook;
-use crate::app::features::refs::{OnRemote, PREVIEW_COMMITS, RefsFocus, RefsState, RemoteTags};
+use crate::app::features::refs::{OnRemote, RefsFocus, RefsState, RemoteTags};
 use crate::git::{MergeInfo, RefEntry, RefGroup};
 use crate::ui::helpers::{display_glyph, fit_path, truncate};
 use ratatui::{
@@ -432,7 +432,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
 /// Beside the list: the last commits of the selected ref, with a cursor.
 /// `+` marks a commit that is not in the main branch. Keeps
 /// `state.preview_scroll` where the cursor is on screen.
-fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
+pub(crate) fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     let rows = usize::from(rect.height.saturating_sub(2)).max(1);
     // The window follows the cursor.
     let selected = state.side.selected.min(state.preview.len().saturating_sub(1));
@@ -451,7 +451,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         Some(name) if filter.is_empty() => format!(
             " {} \u{b7} last {} commits ",
             fit_path(name, 30),
-            state.preview.len().min(PREVIEW_COMMITS)
+            state.preview.len().min(state.preview_limit())
         ),
         // With a filter: how many commits of the whole history match,
         // "500+" when more than the pane holds. What is on screen can
@@ -464,7 +464,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
                 _ if state.preview_reading() || *filter != state.side.preview_filter =>
                     "searching\u{2026}".to_string(),
                 0 => "none".to_string(),
-                n if n >= PREVIEW_COMMITS => format!("{PREVIEW_COMMITS}+"),
+                n if n >= state.preview_limit() => format!("{}+", state.preview_limit()),
                 n => n.to_string(),
             }
         ),
@@ -527,7 +527,7 @@ fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
 
 /// Under the commits: the files of the commit under the cursor and its
 /// header, stat and patch.
-fn render_changes(
+pub(crate) fn render_changes(
     frame: &mut Frame,
     state: &mut RefsState,
     rect: Rect,

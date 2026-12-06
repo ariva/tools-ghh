@@ -136,7 +136,8 @@ The cursor stays on its ref when the order changes.
   move the cursor: one commit is always selected, the newest at first.
 - Under it, the Changes pane: the Files column with the files of the
   selected commit and, right of it, its header, stat and diff, read in
-  the background. `Tab` once more goes to the Files column: the same keys
+  the background. A merge shows what it brought into the branch (the
+  difference to its first parent), as the commit list does. `Tab` once more goes to the Files column: the same keys
   pick a file, and only its changes are shown (`All files`: everything
   again); a click on a file does the same. `Tab` again focuses the diff
   and the same keys, `PgUp`/`PgDn` among them, scroll it; the mouse wheel

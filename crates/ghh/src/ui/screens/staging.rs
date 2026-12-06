@@ -367,6 +367,7 @@ fn render_staging_status_row(frame: &mut Frame, app: &App, rect: Rect) {
         } else {
             Style::default().fg(Color::Green)
         };
+    let rect = super::details::render_repo_name(frame, app, rect, status_text.is_empty());
     frame.render_widget(
         Paragraph::new(status_text.to_string()).style(status_style),
         rect,

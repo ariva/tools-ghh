@@ -164,6 +164,10 @@ pub enum RefOp {
         paths: Vec<String>,
         keep: bool,
     },
+    /// Repositories view: take the row of `path` off the list.
+    ForgetRepo {
+        path: String,
+    },
 }
 
 /// What an option of the choice popup does when accepted.
@@ -245,6 +249,11 @@ pub enum ChoiceAction {
     /// The same, with the input as the URL.
     SubmoduleUrlTyped {
         path: String,
+    },
+    /// Repositories view: the input is the path of a repository to put
+    /// on the list; `open`: and to open.
+    AddRepo {
+        open: bool,
     },
 }
 
@@ -999,6 +1008,7 @@ impl App {
             }
             RefOp::Discard { paths } => self.execute_discard(paths),
             RefOp::DeleteUntracked { paths, keep } => self.execute_delete_untracked(paths, keep),
+            RefOp::ForgetRepo { path } => self.forget_repo(&path),
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
             RefOp::DeleteOnRemote {
                 remote,
@@ -1116,6 +1126,15 @@ impl App {
         };
         match chosen.action.clone() {
             ChoiceAction::Cancel => self.close_choice(),
+            ChoiceAction::AddRepo { open } => match self.add_repo(&text) {
+                Err(reason) => reject(self, reason),
+                Ok(root) => {
+                    self.close_choice();
+                    if open {
+                        self.request_switch(&root);
+                    }
+                }
+            },
             ChoiceAction::PullStash { branch, upstream } => {
                 self.close_choice();
                 self.fast_forward_pull(branch, upstream, true);

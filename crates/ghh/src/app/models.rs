@@ -212,6 +212,8 @@ pub enum Mode {
     UndoList,
     /// View 7: every setting, changed in place (`App::options`).
     Options,
+    /// View 8: the repositories ghh was used in (`App::repos`).
+    Repos,
     /// Popup with several answers and, for some, a name to type
     /// (`App::ref_choice`): switch with changes, new branch, rename.
     RefChoice,
@@ -534,6 +536,17 @@ pub enum ContextMenuAction {
     PaneCommitCopySubject,
     /// Open the filter of the commits pane (`/` there).
     PaneCommitFilter,
+    // About the repository under the cursor of the Repositories view.
+    RepoCopyName,
+    RepoCopyPath,
+    RepoCopyBranch,
+    RepoCopyOrigin,
+    /// Everything the Details pane says, as text.
+    RepoCopyInfo,
+    /// What `Enter`, `a` and `x` do there.
+    RepoOpen,
+    RepoAdd,
+    RepoForget,
 }
 
 impl ContextMenuAction {
@@ -566,7 +579,13 @@ impl ContextMenuAction {
             | Self::CopyAllInfo
             | Self::CopyDiffPatch
             | Self::PaneCommitCopyHash
-            | Self::PaneCommitCopySubject => "copy",
+            | Self::PaneCommitCopySubject
+            | Self::RepoCopyName
+            | Self::RepoCopyPath
+            | Self::RepoCopyBranch
+            | Self::RepoCopyOrigin
+            | Self::RepoCopyInfo => "copy",
+            Self::RepoOpen | Self::RepoAdd | Self::RepoForget => "repository",
             Self::GotoMergeCommit | Self::DrillIntoMerge => "merge",
             Self::ViewDetails | Self::HideDetails | Self::ShowRefsHere => "view",
             Self::NewBranchHere | Self::NewTagHere => "create",
@@ -660,6 +679,14 @@ impl ContextMenuAction {
             Self::PaneCommitCopyHash => "Copy full hash",
             Self::PaneCommitCopySubject => "Copy subject",
             Self::PaneCommitFilter => "Filter the commits\u{2026}  /",
+            Self::RepoCopyName => "Copy repository name  y",
+            Self::RepoCopyPath => "Copy path",
+            Self::RepoCopyBranch => "Copy branch name",
+            Self::RepoCopyOrigin => "Copy origin URL",
+            Self::RepoCopyInfo => "Copy all of the details",
+            Self::RepoOpen => "Open this repository  Enter",
+            Self::RepoAdd => "Add a repository\u{2026}  a",
+            Self::RepoForget => "Take off the list\u{2026}  x",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",
             Self::CopyHash => "Copy hash",
@@ -1104,6 +1131,14 @@ mod menu_and_view_tests {
             PaneCommitCopyHash,
             PaneCommitCopySubject,
             PaneCommitFilter,
+            RepoCopyName,
+            RepoCopyPath,
+            RepoCopyBranch,
+            RepoCopyOrigin,
+            RepoCopyInfo,
+            RepoOpen,
+            RepoAdd,
+            RepoForget,
         ];
         let mut labels = std::collections::HashSet::new();
         for action in all {

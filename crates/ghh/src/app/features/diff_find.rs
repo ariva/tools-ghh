@@ -294,7 +294,7 @@ impl App {
 
     /// A view whose diff can be searched is on screen, with its diff.
     fn find_view(&self) -> bool {
-        matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Refs)
+        matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos)
             && self.diff_on_screen()
     }
 
@@ -308,7 +308,7 @@ impl App {
             Mode::Normal => self.shown_diff_lines(),
             Mode::Staging => self.staging.as_ref().map(|staging| staging.diff_lines.as_slice()),
             Mode::Stash => self.stash.as_ref().map(|stash| stash.files.shown(&stash.diff_lines)),
-            Mode::Refs => (self.refs.as_ref())
+            Mode::Refs | Mode::Repos => (self.side_refs())
                 .filter(|refs| refs.changes_shown())
                 .map(|refs| refs.side.files.shown(&refs.side.changes)),
             Mode::UndoList => (self.undo_view.as_ref())
@@ -324,7 +324,7 @@ impl App {
             Mode::Normal => Some(&mut self.commit_diff_scroll),
             Mode::Staging => self.staging.as_mut().map(|staging| &mut staging.diff_scroll),
             Mode::Stash => self.stash.as_mut().map(|stash| &mut stash.diff_scroll),
-            Mode::Refs => self.refs.as_mut().map(|refs| &mut refs.side.changes_scroll),
+            Mode::Refs | Mode::Repos => self.side_refs_mut().map(|refs| &mut refs.side.changes_scroll),
             Mode::UndoList => self.undo_view.as_mut().map(|view| &mut view.changes_scroll),
             _ => None,
         }
@@ -339,7 +339,7 @@ impl App {
             Mode::Normal => self.commit_list_focus == CommitListFocus::Diff,
             Mode::Staging => self.staging.as_ref().is_some_and(|staging| staging.focus == StagingFocus::Diff),
             Mode::Stash => self.stash.as_ref().is_some_and(|stash| stash.focus == SideFocus::Changes),
-            Mode::Refs => self.refs.as_ref().is_some_and(|refs| refs.side.focus == RefsFocus::Changes),
+            Mode::Refs | Mode::Repos => self.side_refs().is_some_and(|refs| refs.side.focus == RefsFocus::Changes),
             Mode::UndoList => self.undo_view.as_ref().is_some_and(|view| view.focus == SideFocus::Changes),
             _ => false,
         }
@@ -370,8 +370,8 @@ impl App {
                     stash.focus = SideFocus::Changes;
                 }
             }
-            Mode::Refs => {
-                if let Some(refs) = self.refs.as_mut() {
+            Mode::Refs | Mode::Repos => {
+                if let Some(refs) = self.side_refs_mut() {
                     refs.side.focus = RefsFocus::Changes;
                 }
             }

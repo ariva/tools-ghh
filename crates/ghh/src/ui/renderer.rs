@@ -244,7 +244,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
 
     // The Refs screen stays behind its popups (choice, confirm, help): its
     // state exists exactly while the screen is open.
-    if app.options.is_some() {
+    if app.repos.is_some() {
+        super::screens::render_repos(frame, app);
+    } else if app.options.is_some() {
         super::screens::render_options(frame, app);
     } else if app.undo_view.is_some() {
         super::screens::render_undo(frame, app);
@@ -348,6 +350,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
     // ── Overlays that are not modes: About, help, context menu ──
     if app.show_about {
         popups::render_about_popup(frame, area);
+    }
+    if let Some(notice) = &app.switched_notice {
+        popups::render_switched_popup(frame, notice, &app.repo_name, area);
     }
     if app.show_help && app.context_menu.is_none() {
         popups::render_help_popup(

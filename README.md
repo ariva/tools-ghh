@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[On the Linux kernel](#ghh-on-the-linux-kernel) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
+[On the Linux kernel](#ghh-on-the-linux-kernel) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-9-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -97,7 +97,22 @@ The Cargo package is `tool-ghh`; the binary is `ghh`.
 
 ## Repository path
 
-By default `ghh` opens the repository in the current directory.
+By default `ghh` opens the repository in the current directory. A folder
+inside a repository opens that repository, the same as its root.
+
+Two switches for a run that must not mix with your own use of ghh (a
+test, a script, a look into somebody's repository):
+
+- `--no-save`: ghh writes none of its own files in this run: no entry
+  in the list of repositories, no session, no settings, no input
+  history. All of them are read as always. The status row says
+  `[no-save]` beside the repository's name. Git actions act as always,
+  and what guards them is still written (the undo journal, the state
+  of an unfinished cherry-pick or pull). In the Repositories view `a`
+  and `x` answer `The list cannot be written: ghh runs with --no-save`.
+- `--config-dir <DIR>`: the settings file and the list of repositories
+  are read from and written to `<DIR>` instead of `~/.config/ghh`. The
+  session stays in the repository.
 Pass a path directly, like any editor:
 
 ```sh
@@ -107,14 +122,14 @@ ghh ~/dev/some-repo
 `--path <dir>` (and its alias `--repo`) remain supported for existing scripts;
 passing both the positional path and `--path` is an error.
 
-## Views (`1` … `7`, `0`)
+## Views (`1` … `7`, `9`, `0`)
 
 The first line of the screen lists the views; a number goes straight to one,
 from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  0 Undo  │  …keys of the pane that has the focus…
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  9 Repos  0 Undo  │  …keys of the pane that has the focus…
 ```
 
 The keys named after the views are those of the pane that has the focus.
@@ -134,6 +149,7 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
 | `5` | staging | `s`; `Enter` on row 0 of the commit list |
 | `6` | stashes | `S` |
 | `7` | options: every setting, changed there | `O` |
+| `9` | repositories: open another one in this ghh | `i` |
 | `0` | undo list: every recorded change | `u` |
 
 - Every view has its own status line (the last row of the screen): what
@@ -148,7 +164,7 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
   where the source and the settings file are. Any key or click closes it.
 - The view on screen is highlighted in that line.
 - The letters work from every view too, not only from the commit list:
-  `B`, `T`, `s`, `S`, `O` for the options and `u` for the undo list. `U` undoes the newest
+  `B`, `T`, `s`, `S`, `O` for the options, `i` for the repositories and `u` for the undo list. `U` undoes the newest
   change, `-` switches to the previous branch and `f` fetches, from every
   view. In staging "unstage all" is `A` (it was `u`).
 - After the views come the keys of the pane that has the focus, most used first.
@@ -156,7 +172,7 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
   them the line ends in `…›`. `>` or a click on it shows the next ones,
   `<` or a click on `‹…` the ones before. `h` lists every key in any case.
 - Below 100 columns the views are numbers with only the current one named
-  (`1 List 2 3 4 5 6 7 0`), which leaves the room to the keys. All eight stay
+  (`1 List 2 3 4 5 6 7 8 0`), which leaves the room to the keys. All nine stay
   clickable.
 - Options and Undo can be left out of that line (`menu.options`,
   `menu.undo` in the settings, or the two lines under Looks in the
@@ -321,9 +337,9 @@ the diff:
   `.refs`, `.undo`).
 - `v` hides and shows the panes beside a list, and each view remembers
   its own answer: the commit list (`show_details`), local branches, remote
-  branches, tags and undo (`side_panes`). Hiding them in one changes none
-  of the others; the answer is kept while you move between views and
-  saved on quit.
+  branches, tags, undo, options and repositories (`side_panes`). Hiding
+  them in one changes none of the others; the answer is kept while you
+  move between views and saved on quit.
 - One rule for the keys in every view with more than one pane: `j`/`k`,
   `PgUp`/`PgDn`, `p`/`P`, `g`/`G`, `Home`/`End` act on the pane that has
   the focus; `Tab` moves the focus. (In stashes `p` is pop.)
@@ -740,7 +756,7 @@ for it.
 
 `B` in the commit list opens the branches, `T` the tags: one screen with
 three lists — local branches, remote branches, tags (`2` `3` `4`, see
-[Views](#views-1--7-0)).
+[Views](#views-1--7-9-0)).
 
 ```text
 ┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
@@ -1045,6 +1061,119 @@ its value:
   puts its old values back over what another one set.
 
 Every key of the settings files: [docs/SETTINGS.md](docs/SETTINGS.md).
+
+## Another repository (`9`, `i`)
+
+`9` or `i` lists the repositories ghh was used in, the one opened
+last on top, and opens another one without leaving ghh:
+
+```text
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  9 Repos  0 Undo  │  h/?: help  Enter: open  a: add  …›
+┌ Repositories (3) ──────────────────────────────────────────────┐┌ develop · last 30 commits ───────────────┐
+│  * tools-ghh    main      just now   ~/dev/ariva/repos/tools-ghh ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
+│>   ariva-tools  develop   3 h ago    ~/dev/ariva-tools           ││  9f8e7d6 2026-12-04 11:02 You  add the… │
+│    scratch-a    missing   12 d ago   /tmp/scratch-a              │└─────────────────────────────────────────┘
+│                                                                  │┌ Files [2] ────┐┌ Changes ───────────────┐
+│                                                                  ││>M src/a.rs +3 ││ commit a1b2c3d  You  … │
+│                                                                  ││ M src/b.rs +1 ││ diff --git a/src/a.rs… │
+└──────────────────────────────────────────────────────────────────┘└───────────────┘└────────────────────────┘
+┌ Details · ariva-tools ───────────────────────────────────────────────────────────────────────────────────────┐
+│Path    /home/you/dev/ariva-tools                                                                             │
+│On      develop                                                                                               │
+│Origin  git@github.com:you/ariva-tools.git                                                                    │
+│Opened  2026-12-05 19:02 (3 h ago)                                                                            │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| Key | Does |
+|---|---|
+| `j` / `k`, `g` / `G`, `PgUp` / `PgDn` | move; the wheel too, a click selects |
+| `/` | filter by words of the name or the path; `Esc` clears it |
+| `Enter`, double click | open the repository under the cursor |
+| `a` | add a repository by its path: "Add and open" or "Add only" |
+| `x` | take the row off the list (asks first) |
+| `r` | read the list again |
+| `Tab` / `Shift+Tab` | the keys go to the next / previous pane: list, commits, files, changes |
+| `v` | hide / show the panes beside the list (`side_panes.repos`) |
+| `y` | copy the name of the repository |
+| `.`, right button | menu of the pane: see below |
+| `Esc`, `Backspace` | the keys back to the list, then the filter off, then back to the commit list |
+
+- `Enter` closes the repository that is open as `q` closes it — its
+  settings, its session and its undo list are saved — and starts the
+  other one as `ghh <path>` starts it: with its own settings, where you
+  left it ([Start where you left](#start-where-you-left)). The terminal
+  stays as it is. Coming back, the first repository opens where it was
+  left: in this list.
+- The last column is the path, the home folder as `~`, cut where the
+  list ends; a list too narrow for it shows name, branch and time only.
+  The pane beside the list has the whole path.
+- `*` marks the repository that is open; `Enter` on it only goes back to
+  its commit list.
+- Beside the list, as in the branches views: the last 30 commits of what
+  is checked out in the repository under the cursor and, under them,
+  the files and the changes of the commit under the cursor of that
+  pane. They are read in the background when the cursor rests on a row
+  (a held `j` reads the row it stops on). Below 100 columns the panes
+  are not drawn. A row whose folder is gone has empty panes.
+- The panes work as those of the branches views: `j`/`k`, `PgUp`/`PgDn`,
+  `g`/`G` move in the pane that has the keys; `/` filters the commits
+  (in the whole history of that repository), finds a file in the Files
+  column and text in the changes (`n`/`N`, `z`, `Z`), `:` goes to a
+  line, `~`, `#`, `(` / `)` change how the changes are shown. Every
+  border is dragged with the mouse; the sizes are this view's own and
+  saved on quit (`splits.repos`, the Files column is `splits.files_pct`
+  as everywhere).
+- The Details pane at the bottom has the whole path, the branch, the URL
+  of `origin` and when the repository was last opened from ghh.
+- Menus (`.` on the pane that has the keys, or the right button where
+  it is pressed): on a repository "Copy repository name", "Copy path", "Copy
+  branch name", "Copy origin URL", "Copy all of the details", then "Open this
+  repository", "Add a repository…", "Take off the list…"; on a commit of
+  the commits pane "Copy full hash", "Copy subject" and "Filter the
+  commits…"; on a file its menu of every view, the full path and "Open
+  in editor" being those of the file in that repository; on the changes
+  find, go to line and "Copy path:line"; on the Details pane the five
+  copies.
+- Two things the branches views have are not here, because they act on
+  the repository that is open, not on the one looked at: cherry-pick of
+  a commit (`c`) and "Find this file in history".
+- Which repository is open is always on screen: its folder name is
+  the first item of the status row in every view (at most 24 columns),
+  the messages follow it after `  |  `; and the terminal's window or
+  tab is titled `ghh — <name>`. On quit the title the terminal had is
+  put back where the terminal keeps one (xterm's title stack);
+  elsewhere the shell's prompt sets its own.
+- A repository starts in the view it was left in, this one included: a
+  ghh closed in the list of repositories opens on it the next time,
+  and so does a switch to a repository that was left there.
+- The list is filled by itself: every repository ghh is opened in goes
+  on top, at a start and at a switch. The most recent 100 are kept. A
+  run that replays keys (`--auto`) adds nothing. The repository that is
+  open is always the first row, also after `a` added one or another ghh
+  opened one.
+- `a` takes any folder inside a repository and lists its root; `~` is
+  the home folder, a path that is not absolute starts at the repository
+  that is open. A folder that does not exist or is no git repository is
+  refused in the popup, with the reason. One that is listed already only
+  gets the cursor.
+- A row whose folder is gone says `missing` (a deleted clone, a disk
+  that is not mounted). It is not dropped by itself: `x` takes it off.
+  `x` never touches the repository, only the list.
+- A folder that is there and is no git repository (any more) is not
+  listed: it is left out and taken out of the list's file when the view
+  reads it.
+- While a fetch, a pull, a push or a staging job runs the switch is
+  refused (`Still working: Fetching all remotes. Try again when it is
+  done.`): it would cut the job. When another ghh saved a session for
+  the repository meanwhile, the question of a quit is asked first
+  ([Start where you left](#start-where-you-left)).
+- `--fresh` and `--previous-session` hold for the repository ghh was
+  started in; `--yes` and `--save-local-settings` for every one opened
+  in the run. The log file stays the one of the start.
+- The list is `ghh-repos.json`, beside the settings file
+  ([docs/SETTINGS.md](docs/SETTINGS.md#files)). The first time it is
+  made of the repositories the settings file knows and that still exist.
 
 ## Start where you left
 

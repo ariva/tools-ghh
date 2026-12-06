@@ -10,6 +10,7 @@ mod events;
 mod faq;
 mod features;
 mod git;
+mod recent;
 mod settings;
 mod settings_list;
 mod stats;
@@ -175,6 +176,20 @@ struct Cli {
     #[arg(long = "previous-session", conflicts_with = "fresh")]
     previous_session: bool,
 
+    /// Write none of ghh's own files in this run: no entry in the list of
+    /// repositories, no session, no settings, no input history. They are
+    /// read as always, and git actions act as always (the undo journal
+    /// and the state of an unfinished pick or pull are still kept). For
+    /// test runs and for a look into a repository that leaves no trace.
+    #[arg(long = "no-save")]
+    no_save: bool,
+
+    /// Folder of the settings file and of the list of repositories, in
+    /// place of `~/.config/ghh` (`$XDG_CONFIG_HOME/ghh`). Created when
+    /// something is saved there.
+    #[arg(long = "config-dir", value_name = "DIR")]
+    config_dir: Option<PathBuf>,
+
     /// Write a .ghh-settings.json override into the repo on exit (afterwards
     /// the existing file keeps auto-updating without this flag).
     #[arg(long = "save-local-settings")]
@@ -286,8 +301,14 @@ fn run() -> Result<()> {
     if cli.ascii || std::env::var_os("GHH_ASCII").is_some_and(|v| v != "0") {
         ui::helpers::ASCII_SYMBOLS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    // Before the first file of ghh's is read or written.
+    settings::set_run_files(cli.no_save, cli.config_dir.clone());
     let mut perf = cli.stats.then(|| stats::StatsCollector::new(process_start));
-    let repo_path = cli.repo_positional.unwrap_or(cli.path);
+    let given = cli.repo_positional.unwrap_or(cli.path);
+    // Started in a folder inside the repository: the same as started at
+    // its root (settings key, logs, every path). Not a repository: the
+    // path as given, the error is said where it is opened.
+    let repo_path = git::repo_root(&given).unwrap_or(given);
 
     if let Some(hash) = &cli.hash {
         // Non-interactive CLI mode
@@ -429,19 +450,20 @@ fn run_tui(
     log_startup_traces();
 
     let app_init_started = Instant::now();
-    let mut app = app::App::new(repo_path, yes);
-    app.settings.save_local |= save_local_settings;
-    // A replayed run (`--auto`: tests, benchmarks) starts the same every
-    // time: it reads no session, writes none, and is not asked on quit.
-    let interactive = automation_cmds.is_empty();
-    let keeps_session = interactive && app.settings.resolved.restore_session != Some(false);
-    if keeps_session {
-        app.begin_session(!fresh, previous_session);
+    let opening = Opening {
+        yes,
+        save_local_settings,
+        // A replayed run (`--auto`: tests, benchmarks) starts the same
+        // every time: it reads no session, writes none, and is not asked
+        // on quit.
+        interactive: automation_cmds.is_empty(),
+    };
+    let mut app = open_app(repo_path, &opening, !fresh, previous_session);
+    // After the settings of this start are read (and seeded), off the
+    // thread that draws: the start does not wait for it.
+    if opening.interactive {
+        std::thread::spawn(settings::prune_gone_repos);
     }
-    app.interactive = interactive;
-    app.apply_image_preview();
-    app.load_input_history();
-    app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_app_init(app_init_started.elapsed());
         record_app_stats(&mut app, perf);
@@ -463,6 +485,7 @@ fn run_tui(
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
         disable_keyboard_enhancement(&mut stdout);
+        restore_title(&mut stdout);
         let _ = execute!(
             stdout,
             LeaveAlternateScreen,
@@ -493,6 +516,7 @@ fn run_tui(
     if automation_cmds.is_empty() {
         enable_keyboard_enhancement(&mut stdout);
     }
+    set_title(&mut stdout, &app.repo_name);
     // 512 KiB buffer: large enough that a frame normally leaves in one
     // write (see `Tui`).
     let backend = CrosstermBackend::new(io::BufWriter::with_capacity(1 << 19, stdout));
@@ -517,6 +541,7 @@ fn run_tui(
     let result = event_loop(
         &mut terminal,
         &mut app,
+        &opening,
         automation_delay,
         automation_cmds,
         trace_rx,
@@ -536,15 +561,7 @@ fn run_tui(
     if !gone {
         restored?;
     }
-    app.save_settings();
-    if keeps_session {
-        // Not written over a session another ghh saved in between, unless
-        // the user said so on quit (or the setting does).
-        app.save_session_guarded();
-    }
-    // A session-only undo journal ends here, with its hidden refs.
-    let repo_path = app.repo_path.clone();
-    app.undo.end_session(&repo_path);
+    close_app(&mut app);
     tracing::info!(
         "{} v{} exiting",
         env!("CARGO_BIN_NAME"),
@@ -571,6 +588,95 @@ fn run_tui(
     }
 
     result
+}
+
+/// What every repository of one run is opened with: the command line's
+/// switches that hold for all of them, and where the keys come from.
+struct Opening {
+    /// `--yes`.
+    yes: bool,
+    /// `--save-local-settings`.
+    save_local_settings: bool,
+    /// Keys come from a person, not from `--auto`.
+    interactive: bool,
+}
+
+/// Open the repository at `repo_path`: at the start, and when the
+/// Repositories view switches to another one. `restore`: put its last
+/// session back (`previous`: the one a conflict replaced instead).
+fn open_app(repo_path: PathBuf, opening: &Opening, restore: bool, previous: bool) -> app::App {
+    let interactive = opening.interactive;
+    let mut app = app::App::new(repo_path, opening.yes);
+    app.settings.save_local |= opening.save_local_settings;
+    if interactive && app.settings.resolved.restore_session != Some(false) {
+        app.begin_session(restore, previous);
+        // `--no-save`: restored, but no session of this run to save, so
+        // nothing is asked about another ghh's session either.
+        if !settings::saving() {
+            app.session_guard = None;
+        }
+    }
+    app.interactive = interactive;
+    app.apply_image_preview();
+    app.load_input_history();
+    app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
+    // On top of the list of the Repositories view. Not in a replayed
+    // run: the scratch repositories of tests do not belong there.
+    if interactive
+        && settings::saving()
+        && let Ok(root) = git::repo_root(&app.repo_path)
+        && let Err(error) = recent::put_on_top(&app.repos_file, &root.to_string_lossy(), recent::now())
+    {
+        tracing::warn!("list of repositories not written: {error}");
+    }
+    app
+}
+
+/// Close a repository: on quit, and before the Repositories view opens
+/// another one. Everything a repository keeps from one run to the next
+/// is written here, so a switch cannot leave out a step of the quit.
+fn close_app(app: &mut app::App) {
+    app.save_settings();
+    // A session is kept when the start began one (`open_app`). It is not
+    // written over a session another ghh saved in between, unless the
+    // user said so (or the setting does).
+    if app.session_guard.is_some() {
+        app.save_session_guarded();
+    }
+    // A session-only undo journal ends here, with its hidden refs.
+    let repo_path = app.repo_path.clone();
+    app.undo.end_session(&repo_path);
+}
+
+/// The Repositories view asked for another repository: this one is
+/// closed and the other takes its place in `app`. The terminal stays as
+/// it is; the caller clears the screen. False: nothing was asked for.
+fn switch_repository(app: &mut app::App, opening: &Opening) -> bool {
+    let Some(root) = app.switch_request.take() else {
+        return false;
+    };
+    tracing::info!("switching to repository {}", root.display());
+    let started = Instant::now();
+    let from_name = std::mem::take(&mut app.repo_name);
+    let from_path = (git::repo_root(&app.repo_path))
+        .unwrap_or_else(|_| app.repo_path.clone())
+        .to_string_lossy()
+        .into_owned();
+    close_app(app);
+    let closed = started.elapsed();
+    *app = open_app(root, opening, true, false);
+    // Said in a popup. Not in a replayed run: its keys are for the views.
+    if opening.interactive {
+        app.switched_notice = Some(app::features::repos::SwitchedNotice {
+            from_name,
+            from_path,
+            to_path: app.repo_path.to_string_lossy().into_owned(),
+            branch: git::repo_glance(&app.repo_path).map(|(head, _)| head),
+        });
+    }
+    // Until the first frame can be drawn; the history loads beside it.
+    tracing::info!("repository switched in {:?} (closing the old one: {closed:?})", started.elapsed());
+    true
 }
 
 /// One line per trace level at startup: shows in the debugger (and log file)
@@ -603,6 +709,7 @@ fn log_startup_traces() {
 fn event_loop(
     terminal: &mut Tui,
     app: &mut app::App,
+    opening: &Opening,
     automation_delay: u64,
     automation_cmds: Vec<AutomationCommand>,
     trace_rx: std::sync::mpsc::Receiver<tracer::ForwardedTrace>,
@@ -620,6 +727,10 @@ fn event_loop(
         );
         if shutdown_requested.load(Ordering::Relaxed) || terminal_gone() {
             return Ok(());
+        }
+        if switch_repository(app, opening) {
+            set_title(terminal.backend_mut(), &app.repo_name);
+            terminal.clear()?;
         }
         let drain_started = Instant::now();
         drain_tracing_events(app, &trace_rx);
@@ -702,6 +813,11 @@ fn event_loop(
             if let Err(error) = run_editor(terminal, &editor, &file, heartbeat, watchdog_epoch) {
                 app.status_message = Some(format!("Editor ({editor}) did not run: {error}"));
             }
+            app.force_redraw = true;
+        }
+        // Enter in the Repositories view: another repository from here on.
+        if switch_repository(app, opening) {
+            set_title(terminal.backend_mut(), &app.repo_name);
             app.force_redraw = true;
         }
         // Full repaint on Ctrl+L or when a popup/dim-overlay closes: the diff
@@ -1056,6 +1172,31 @@ fn enable_keyboard_enhancement(out: &mut impl Write) {
     }
 }
 
+/// This run put its own title on the terminal's window or tab.
+static TITLE_SET: AtomicBool = AtomicBool::new(false);
+
+/// The title of the terminal's window or tab: `ghh — <repository>`. The
+/// first call asks the terminal to remember the title it had (xterm's
+/// title stack, `CSI 22 ; 0 t`); a terminal without one ignores that.
+fn set_title(out: &mut impl Write, repo_name: &str) {
+    if !TITLE_SET.swap(true, Ordering::Relaxed) {
+        let _ = out.write_all(b"\x1b[22;0t");
+    }
+    // A control character would end the title early or start another
+    // sequence: a folder may be named anything.
+    let name: String = repo_name.chars().filter(|c| !c.is_control()).collect();
+    let _ = execute!(out, crossterm::terminal::SetTitle(format!("ghh \u{2014} {name}")));
+}
+
+/// The title the terminal had before `set_title` (`CSI 23 ; 0 t`). Every
+/// exit path calls it; a second call does nothing. A terminal without a
+/// title stack keeps `ghh — <repository>` until the shell sets its own.
+fn restore_title(out: &mut impl Write) {
+    if TITLE_SET.swap(false, Ordering::Relaxed) {
+        let _ = out.write_all(b"\x1b[23;0t");
+    }
+}
+
 /// Turns the protocol off if this run turned it on. Every exit path calls
 /// it; a second call does nothing.
 fn disable_keyboard_enhancement(out: &mut impl Write) {
@@ -1073,6 +1214,7 @@ fn force_restore_and_exit(reason: &str) -> ! {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
     disable_keyboard_enhancement(&mut stdout);
+    restore_title(&mut stdout);
     let _ = execute!(
         stdout,
         LeaveAlternateScreen,
@@ -1118,6 +1260,7 @@ impl TerminalRestoreGuard {
         }
         disable_raw_mode()?;
         disable_keyboard_enhancement(terminal.backend_mut());
+        restore_title(terminal.backend_mut());
         execute!(
             terminal.backend_mut(),
             LeaveAlternateScreen,
@@ -1140,6 +1283,7 @@ impl Drop for TerminalRestoreGuard {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
         disable_keyboard_enhancement(&mut stdout);
+        restore_title(&mut stdout);
         let _ = execute!(
             stdout,
             LeaveAlternateScreen,
@@ -1252,6 +1396,96 @@ mod trace_pipeline_tests {
         assert_eq!(forwarded_trace_level("WARN"), TraceLevel::Warn);
         assert_eq!(forwarded_trace_level("ERROR"), TraceLevel::Error);
         assert_eq!(forwarded_trace_level("whatever"), TraceLevel::Debug);
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::{Opening, open_app, switch_repository};
+    use crate::app::features::session::Session;
+    use crate::git::refs::testing::repo;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    /// Started in a folder inside the repository: the repository at its
+    /// root, with its name and the branch labels of the commit list
+    /// (they were missing: the labels were read from the folder given).
+    #[test]
+    fn a_folder_inside_the_repository_opens_the_repository() {
+        let root = repo("start-inside");
+        let inside = root.join("deep/er");
+        std::fs::create_dir_all(&inside).unwrap();
+        let opening = Opening {
+            yes: false,
+            save_local_settings: false,
+            interactive: false,
+        };
+        let app = open_app(inside, &opening, false, false);
+        assert_eq!(app.repo_path, root.canonicalize().unwrap());
+        assert_eq!(app.repo_name, root.file_name().unwrap().to_string_lossy());
+        let head = app.head_hash.clone().expect("a commit");
+        let labels = app.ref_labels.get(&head).expect("labels on HEAD");
+        assert!(labels.iter().any(|label| label.is_head), "{labels:?}");
+    }
+
+    /// A switch closes the repository as a quit does and opens the other
+    /// as a start does: forth and back, each is found in the view it was
+    /// left in, and nothing is asked for when no switch is pending.
+    #[test]
+    fn a_switch_forth_and_back_finds_both_sessions() {
+        let (one, two) = (repo("switch-one"), repo("switch-two"));
+        let opening = Opening {
+            yes: false,
+            save_local_settings: false,
+            interactive: true,
+        };
+        let press = |app: &mut crate::app::App, key: char| {
+            app.process_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        };
+        let mut app = open_app(one.clone(), &opening, true, false);
+        assert!(app.session_guard.is_some() && app.interactive);
+        assert!(!switch_repository(&mut app, &opening));
+
+        press(&mut app, '6');
+        app.switch_request = Some(two.clone());
+        assert!(switch_repository(&mut app, &opening));
+        assert_eq!(app.repo_path, two);
+        assert!(app.switch_request.is_none() && app.session_guard.is_some());
+        assert_eq!(Session::load(&one).map(|session| session.view), Some(6));
+        assert_eq!(app.current_view(), Some(1), "no session of the second one yet");
+        assert_eq!(app.repo_name, two.file_name().unwrap().to_string_lossy());
+        // The popup says from where to where; no key but Enter and Esc
+        // closes it and none reaches the view behind.
+        let notice = app.switched_notice.as_ref().expect("the popup");
+        assert_eq!(notice.from_name, one.file_name().unwrap().to_string_lossy());
+        assert_eq!((notice.from_path.as_str(), notice.to_path.as_str()), (one.to_str().unwrap(), two.to_str().unwrap()));
+        assert!(notice.branch.is_some());
+        press(&mut app, '2');
+        assert!(app.switched_notice.is_some());
+        assert_eq!(app.current_view(), Some(1));
+        app.process_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.switched_notice.is_none());
+
+        press(&mut app, '2');
+        app.switch_request = Some(one.clone());
+        assert!(switch_repository(&mut app, &opening));
+        assert_eq!(app.repo_path, one);
+        assert_eq!(Session::load(&two).map(|session| session.view), Some(2));
+        assert_eq!(app.current_view(), Some(6), "back in the stashes view");
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.switched_notice.is_none());
+        assert_eq!(app.current_view(), Some(6), "Esc closed the popup, not the view");
+
+        // Closed in the Repositories view: the next start is there
+        // again, as with every other view.
+        press(&mut app, '9');
+        assert_eq!(app.current_view(), Some(9));
+        super::close_app(&mut app);
+        assert_eq!(Session::load(&one).map(|session| session.view), Some(9));
+        let app = open_app(one.clone(), &opening, true, false);
+        assert_eq!(app.current_view(), Some(9));
+        for dir in [one, two] {
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
     }
 }
 

@@ -1498,7 +1498,7 @@ mod screen_tests {
         // the panes have no commit to show.
         press(&mut app, KeyCode::Down);
         let rows = screen(&mut app, 110, 22);
-        assert!(rows[21].starts_with("► 2 commits hidden  —  Space to expand"), "{:?}", rows[21]);
+        assert!(rows[21].starts_with(&crate::ui::screens::details::named(&app, "► 2 commits hidden  —  Space to expand")), "{:?}", rows[21]);
         assert!(row_with(&rows, "No commit selected").starts_with("│No commit selected"));
     }
 
@@ -1521,7 +1521,27 @@ mod screen_tests {
         press(&mut app, KeyCode::Down);
         let rows = screen(&mut app, 110, 22);
         assert!(rows.join("\n").contains("[1 commit hidden — Space to expand]"));
-        assert!(rows[21].starts_with("► 1 commit hidden"), "{:?}", rows[21]);
+        assert!(rows[21].starts_with(&crate::ui::screens::details::named(&app, "► 1 commit hidden")), "{:?}", rows[21]);
+    }
+
+    /// The repository's name is the first item of the status row, cut
+    /// when long; the message follows it. Alone when nothing is said.
+    #[test]
+    fn the_status_row_starts_with_the_name_of_the_repository() {
+        let mut app = app_with(linear(3), "draw-repo-name");
+        app.repo_name = "a-repository-with-a-very-long-name".into();
+        app.status_message = Some("A message.".into());
+        let buffer = draw(&mut app, 110, 22);
+        let row = &rows_of(&buffer)[21];
+        assert!(row.starts_with("a-repository-with-a-v...  |  A message. "), "{row:?}");
+        assert_eq!(buffer[(0, 21)].fg, crate::ui::helpers::MUTED);
+
+        app.repo_name = "two".into();
+        app.status_message = None;
+        assert_eq!(rows_of(&draw(&mut app, 110, 22))[21].trim(), "two");
+        // Narrow: the name is still there, the message is what is cut.
+        app.status_message = Some("A message.".into());
+        assert_eq!(rows_of(&draw(&mut app, 12, 22))[21], "two  |  A me");
     }
 
     /// Row 0: numbered 0, in its own colour, with the key that opens it;
@@ -1580,7 +1600,7 @@ mod screen_tests {
         let mut app = app_with(commits, "draw-merge-view");
         app.select_commit_idx(1);
         press(&mut app, KeyCode::Enter);
-        let rows = screen(&mut app, 110, 22);
+        let rows = screen(&mut app, 120, 22);
         assert!(rows[1].starts_with("┌ Commits ▸ hash1 (3) ─"), "{:?}", rows[1]);
         assert!(rows[0].contains("Esc/Backspace: back to"), "{:?}", rows[0]);
         assert!(rows[2].starts_with("│>       1 ▼ hash1"), "the merge: {:?}", rows[2]);
@@ -1588,7 +1608,7 @@ mod screen_tests {
         assert!(rows[4].contains("3   ● │ hash3"), "{:?}", rows[4]);
         assert!(rows[5].contains("4   ● hash5"), "{:?}", rows[5]);
         assert!(!rows.join("\n").contains("hash0"), "nothing from outside");
-        assert!(rows[21].starts_with("Showing 3 commits of hash1. Esc / Backspace: back."));
+        assert!(rows[21].starts_with(&crate::ui::screens::details::named(&app, "Showing 3 commits of hash1. Esc / Backspace: back.")));
 
         // One level deeper: one more step in the breadcrumb.
         app.select_commit_idx(2);
@@ -1608,7 +1628,7 @@ mod screen_tests {
         let buffer = draw(&mut app, 110, 22);
         let rows = rows_of(&buffer);
         assert!(rows[1].starts_with("┌ Commits ─"), "not filtered yet");
-        assert!(rows[21].starts_with("Search 1/2  n/N: next/prev match  z: only matches  Z/Esc: clear search"));
+        assert!(rows[21].starts_with(&crate::ui::screens::details::named(&app, "Search 1/2  n/N: next/prev match  z: only matches  Z/Esc: clear search")));
         // A match in the full list: its number is cyan and bold.
         let (x, y) = at(&buffer, "hash1");
         let number = (0..x).rev().find(|&x| buffer[(x, y)].symbol() == "2").unwrap();
@@ -1616,11 +1636,12 @@ mod screen_tests {
         assert!(buffer[(number, y)].modifier.contains(Modifier::BOLD));
 
         press(&mut app, KeyCode::Char('z'));
-        let rows = screen(&mut app, 160, 22);
+        // 200 columns: room for the repository's name and both messages.
+        let rows = screen(&mut app, 200, 22);
         assert!(rows[1].starts_with("┌ Commits ▸ filtered 2 (z: remove) ─"), "{:?}", rows[1]);
         assert!(rows[2].contains("1 ● hash1") && rows[3].contains("2 ● hash4"));
         assert!(rows[4].trim_matches(|c| c == '│' || c == ' ').is_empty());
-        assert!(rows[21].starts_with("Search 1/2 [filtered]  n/N: next/prev match"));
+        assert!(rows[21].starts_with(&crate::ui::screens::details::named(&app, "Search 1/2 [filtered]  n/N: next/prev match")));
         assert!(rows[21].contains("  |  Filter: showing 2 matched commits. z: remove filter."));
     }
 

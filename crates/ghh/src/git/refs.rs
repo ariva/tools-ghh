@@ -916,6 +916,11 @@ pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
                     "show",
                     "--stat",
                     "--patch",
+                    // A merge: what it brought into the branch, as its
+                    // stat says. git's default for a merge is a
+                    // combined patch, empty when nothing conflicted,
+                    // and the Files column would have no file.
+                    "--diff-merges=first-parent",
                     "--date=format:%Y-%m-%d %H:%M",
                     "--format=commit %h  %an  %ad%n%s%n",
                     // A tag object is followed to its commit.
@@ -1633,6 +1638,16 @@ mod tests {
 
         let tagged = changes_text(&dir, &ChangesOf::Commit(tag_object(&dir, "v2").unwrap())).unwrap();
         assert!(tagged.contains("\nmain two\n") && tagged.contains("+main two"), "{tagged}");
+
+        // A merge without a conflict: the patch of what it brought in,
+        // not git's empty combined one.
+        let merged = repo("changes-text-merge");
+        run(&merged, &["checkout", "-q", "main"]);
+        run(&merged, &["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"]);
+        let text = changes_text(&merged, &ChangesOf::Commit("HEAD".into())).unwrap();
+        assert!(text.contains("\nMerge topic\n") && text.contains("t.txt |"), "{text}");
+        assert!(text.contains("diff --git a/t.txt b/t.txt"), "the patch of the merge: {text}");
+        let _ = std::fs::remove_dir_all(merged.parent().unwrap());
 
         std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
         let stash = stash_all(&dir, "for the pane").unwrap().unwrap();

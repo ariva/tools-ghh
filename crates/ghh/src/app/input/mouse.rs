@@ -47,6 +47,14 @@ impl App {
             }
             return false;
         }
+        if self.switched_notice.is_some() {
+            // A click on Close closes it; nothing behind it takes the mouse.
+            let ok = Self::screen_area().map(|area| crate::app::layout::switched_popup_rects_in(area).1);
+            if left_click && ok.is_some_and(|ok| ok.contains((mouse.column, mouse.row).into())) {
+                self.switched_notice = None;
+            }
+            return false;
+        }
         if self.show_help {
             return self.mouse_in_help(mouse);
         }
@@ -57,6 +65,7 @@ impl App {
             && self.context_menu.is_none()
             && !self.refs_filter_input()
             && !self.options_typing()
+            && !self.repos_typing()
             && self.current_view().is_some()
         {
             let width = Self::screen_area().map_or(u16::MAX, |area| area.width);
@@ -224,6 +233,13 @@ impl App {
                         row.is_some() && row == view.list_state.selected()
                     },
                 ),
+                KeyCode::Enter,
+            ),
+            Mode::Repos if !self.repos_typing() => (
+                self.repos.as_ref().zip(self.repos_regions()).is_some_and(|(view, (list, ..))| {
+                    let row = row_in(list, view.list_state.offset());
+                    row.is_some() && row == view.list_state.selected()
+                }),
                 KeyCode::Enter,
             ),
             _ => return None,
@@ -498,6 +514,14 @@ impl App {
             return Some(false);
         }
 
+        // Repositories view: the menu of the row, of the commit or of
+        // the Details pane under the click; a click on a row or a commit
+        // selects it first. Its Files column and its patch have the
+        // menus of every view, below.
+        if right_click && matches!(self.mode(), Mode::Repos) && self.right_click_in_repos(mouse.column, mouse.row) {
+            return Some(false);
+        }
+
         // A files pane, in any view: the menu of the file under the
         // click (the pick stays where it is), and the search of the pane.
         if right_click
@@ -661,8 +685,11 @@ impl App {
                 let (list, about, _) = self.options_regions()?;
                 beside(list, about).then_some(ResizeTarget::ListDiff)
             }
-            Mode::Refs => {
-                let (list, commits, changes, details) = self.refs_regions()?;
+            Mode::Refs | Mode::Repos => {
+                let (list, commits, changes, details) = match self.mode() {
+                    Mode::Repos => self.repos_regions()?,
+                    _ => self.refs_regions()?,
+                };
                 if beside(list, commits) {
                     return Some(ResizeTarget::ListDiff);
                 }
@@ -705,6 +732,7 @@ impl App {
             Mode::Refs => Some(&mut self.splits.refs),
             Mode::UndoList => Some(&mut self.splits.undo),
             Mode::Options => Some(&mut self.splits.options),
+            Mode::Repos => Some(&mut self.splits.repos),
             _ => None,
         };
         if let Some(sizes) = own {
@@ -924,10 +952,115 @@ impl App {
             Mode::RefChoice => {}
             Mode::UndoList => self.mouse_in_undo(mouse),
             Mode::Options => self.mouse_in_options(mouse),
+            Mode::Repos => self.mouse_in_repos(mouse),
             // The commit list, also under squash and move.
             _ => self.mouse_in_list(mouse),
         }
         false
+    }
+
+    /// Repositories view: the wheel moves the selection, a click selects
+    /// the row under it; a double click is Enter
+    /// (`mouse_double_click_on_row`).
+    fn mouse_in_repos(&mut self, mouse: MouseEvent) {
+        // -1 / 1: the wheel. 0: a left click.
+        let delta: isize = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::Down(MouseButton::Left) => 0,
+            _ => return,
+        };
+        let Some((list_rect, commits_rect, ..)) = self.repos_regions() else {
+            return;
+        };
+        // Empty while the side panes are hidden.
+        let (files_rect, patch_rect) = self.files_patch_regions().unwrap_or_default();
+        let typing = self.repos_typing();
+        let Some(view) = self.repos.as_mut().filter(|_| !typing) else {
+            return;
+        };
+        use crate::app::features::refs::RefsFocus;
+        let side = &mut view.side;
+        if Self::rect_contains(files_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                side.side.focus = RefsFocus::Files;
+            }
+            // Not while "Reading…" stands for the patch.
+            if side.changes_shown() {
+                files_column_mouse(&mut side.side.files, &mut side.side.changes_scroll, files_rect, mouse.row, delta);
+            }
+        } else if Self::rect_contains(patch_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                side.side.focus = RefsFocus::Changes;
+            }
+            let step = crate::app::layout::pane_wheel_step(patch_rect) as isize;
+            side.scroll_changes(delta * step);
+        } else if Self::rect_contains(commits_rect, mouse.column, mouse.row) {
+            if delta != 0 {
+                side.select_commit_by(delta);
+                return;
+            }
+            side.side.focus = RefsFocus::Commits;
+            if let Some(row) = crate::app::layout::refs_commit_row_at(commits_rect, mouse.row)
+                && side.preview_scroll + row < side.preview.len()
+            {
+                side.side.selected = side.preview_scroll + row;
+            }
+        } else if Self::rect_contains(list_rect, mouse.column, mouse.row) {
+            if delta != 0 {
+                view.select_by(delta);
+                return;
+            }
+            side.side.focus = RefsFocus::List;
+            // `undo_row_at` fits here too: the list has the same frame.
+            if let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
+                .map(|row| view.list_state.offset() + row)
+                .filter(|row| *row < view.rows.len())
+            {
+                view.list_state.select(Some(row));
+            }
+        }
+    }
+
+    /// The right button in the Repositories view, at cell (`column`,
+    /// `row`). False: the click was on none of the list, the commits and
+    /// the Details pane.
+    fn right_click_in_repos(&mut self, column: u16, row: u16) -> bool {
+        let Some((list_rect, commits_rect, _, details_rect)) = self.repos_regions() else {
+            return false;
+        };
+        let typing = self.repos_typing();
+        let Some(view) = self.repos.as_mut().filter(|_| !typing) else {
+            return true;
+        };
+        use crate::app::features::refs::RefsFocus;
+        if Self::rect_contains(list_rect, column, row) {
+            let Some(at) = crate::app::layout::undo_row_at(list_rect, row)
+                .map(|at| view.list_state.offset() + at)
+                .filter(|at| *at < view.rows.len())
+            else {
+                return true;
+            };
+            view.side.side.focus = RefsFocus::List;
+            view.list_state.select(Some(at));
+            self.open_repo_menu(column, row, true);
+        } else if Self::rect_contains(commits_rect, column, row) {
+            let side = &mut view.side;
+            let Some(at) = crate::app::layout::refs_commit_row_at(commits_rect, row)
+                .map(|at| side.preview_scroll + at)
+                .filter(|at| *at < side.preview.len())
+            else {
+                return true;
+            };
+            side.side.focus = RefsFocus::Commits;
+            side.side.selected = at;
+            self.open_pane_commit_menu(column, row);
+        } else if Self::rect_contains(details_rect, column, row) {
+            self.open_repo_menu(column, row, false);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Options view: the wheel moves the selection, a click selects the
@@ -2765,6 +2898,27 @@ mod tests {
     }
 
     // ── Popups over the list ─────────────────────────────────────────────
+
+    /// "Repository switched": a click beside the button and the wheel do
+    /// nothing, here and behind; a click on Close closes it.
+    #[test]
+    fn the_switched_popup_closes_on_a_click_on_its_button() {
+        let mut app = list(10, "mouse-switched");
+        app.switched_notice = Some(crate::app::features::repos::SwitchedNotice {
+            from_name: "one".into(),
+            from_path: "/one".into(),
+            to_path: "/two".into(),
+            branch: None,
+        });
+        let (_, ok) = crate::app::layout::switched_popup_rects_in(ratatui::layout::Rect::new(0, 0, 100, 30));
+        wheel_down(&mut app, 10, 10);
+        click(&mut app, 10, 2 + 5);
+        click(&mut app, ok.right(), ok.y);
+        assert!(app.switched_notice.is_some());
+        assert_eq!(app.list_state.selected(), Some(0));
+        click(&mut app, ok.x, ok.y);
+        assert!(app.switched_notice.is_none());
+    }
 
     /// Under About, a click closes About and nothing else; the wheel does
     /// nothing.

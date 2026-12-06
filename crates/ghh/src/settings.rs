@@ -43,6 +43,8 @@ pub struct Splits {
     pub undo: PaneSizes,
     /// Options view: only the list width is used.
     pub options: PaneSizes,
+    /// Repositories view.
+    pub repos: PaneSizes,
 }
 
 /// Sizes of one view other than the commit list. A view uses the ones it
@@ -101,6 +103,8 @@ impl Splits {
         undo: PaneSizes::new(40, 10),
         // Label and value of a setting need the width.
         options: PaneSizes::new(55, 8),
+        // Name, branch, when opened and the path need the width.
+        repos: PaneSizes::new(55, 8),
     };
 }
 
@@ -124,6 +128,7 @@ impl Splits {
             refs: self.refs.clamped(),
             undo: self.undo.clamped(),
             options: self.options.clamped(),
+            repos: self.repos.clamped(),
         }
     }
 }
@@ -141,6 +146,9 @@ pub struct SidePanes {
     pub undo: bool,
     /// Options view: what the selected setting means.
     pub options: bool,
+    /// Repositories view: commits of the selected repository and their
+    /// changes.
+    pub repos: bool,
 }
 
 /// Force-push after a push git refused because the remote has commits
@@ -206,6 +214,7 @@ impl Default for SidePanes {
             tags: true,
             undo: true,
             options: true,
+            repos: true,
         }
     }
 }
@@ -669,15 +678,54 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     json5::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-/// The settings file of this user: `$XDG_CONFIG_HOME/ghh/…`, else
-/// `~/.config/ghh/…`.
+/// `--no-save`: this run writes none of ghh's own files.
+static NO_SAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `--config-dir`: the folder of the settings file and of the list of
+/// repositories, in place of the user's.
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Set once at the start, from the command line, before anything reads
+/// or writes a file of ghh's.
+pub fn set_run_files(no_save: bool, config_dir: Option<PathBuf>) {
+    NO_SAVE.store(no_save, std::sync::atomic::Ordering::Relaxed);
+    if let Some(dir) = config_dir {
+        let _ = CONFIG_DIR.set(dir);
+    }
+}
+
+/// False in a `--no-save` run. Asked by everything that writes a file
+/// ghh keeps from one run to the next: settings (seed, save, example
+/// file), the list of repositories, the session, the input history.
+/// Not asked by what guards the user's work while git changes the
+/// repository (undo journal, the state of an unfinished pick or pull)
+/// and not by the log file.
+pub fn saving() -> bool {
+    !NO_SAVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The settings file of this user: in the folder of `--config-dir`, else
+/// `$XDG_CONFIG_HOME/ghh/…`, else `~/.config/ghh/…`.
 pub fn global_settings_path() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR.get() {
+        return dir.join("ghh-settings.json");
+    }
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("ghh")
         .join("ghh-settings.json")
+}
+
+/// The `path` of every repository entry of the global settings file:
+/// where ghh was used before the list of recent repositories existed.
+/// Nothing in unit tests, which read no file of the developer.
+pub fn known_repo_paths() -> Vec<String> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let file: SettingsFile = read_json(&global_settings_path()).unwrap_or_default();
+    file.repos.into_values().filter_map(|entry| entry.path).collect()
 }
 
 // ── what is written: only what differs from the inherited values ────────────
@@ -1072,9 +1120,99 @@ fn splice_repo_entry(text: &str, repo_key: &str, entry_json: &str) -> Option<Str
     }
 }
 
+/// The text without the `repos.<key>` entries of `keys`: each goes with
+/// its line (a comment after it on that line too, one above it stays),
+/// every other byte is kept. A comma left before the `}` is fine in
+/// JSON5. None = file shape not understood.
+fn remove_repo_entries(text: &str, keys: &[String]) -> Option<String> {
+    let mut scanner = Json5Scanner::new(text, 0);
+    scanner.skip_trivia();
+    let (_, _, repos_span) = (object_entries(text, scanner.pos)?.into_iter()).find(|(key, _, _)| key == "repos")?;
+    let mut out = text.to_string();
+    // From the last one, so the positions before it stay true.
+    for (key, key_start, value) in object_entries(text, repos_span.start)?.into_iter().rev() {
+        if !keys.contains(&key) {
+            continue;
+        }
+        let line_start = text[..key_start].rfind('\n').map_or(0, |at| at + 1);
+        let line_end = text[value.end..].find('\n').map_or(text.len(), |at| value.end + at + 1);
+        // Alone on its lines: they go. Else (entries side by side) only
+        // the entry and its comma.
+        let after = &text[value.end..line_end];
+        let rest = after.trim_start().strip_prefix(',').unwrap_or(after).trim();
+        let alone = text[line_start..key_start].trim().is_empty() && (rest.is_empty() || rest.starts_with("//"));
+        let (from, to) = match alone {
+            true => (line_start, line_end),
+            false => {
+                let rest = &text[value.end..];
+                let comma = rest.trim_start().starts_with(',');
+                (key_start, value.end + if comma { rest.find(',').map_or(0, |at| at + 1) } else { 0 })
+            }
+        };
+        out.replace_range(from..to, "");
+    }
+    Some(out)
+}
+
+/// The keys of the `repos` entries whose folder is gone: an absolute
+/// `path` where nothing is. An entry without a path, or with one that
+/// is not absolute, cannot be checked and stays.
+fn gone_repo_keys(file: &SettingsFile) -> Vec<String> {
+    (file.repos.iter())
+        .filter(|(_, entry)| {
+            (entry.path.as_deref().map(Path::new)).is_some_and(|path| path.is_absolute() && !path.exists())
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// Take the entries of repositories whose folder is gone out of the
+/// global settings file: at the start of ghh, on a thread of its own
+/// (one `stat` per entry must not hold the first frame). Comments stay;
+/// a file whose shape is not understood is left as it is. The new file
+/// is moved over the old one, so a quit meanwhile leaves no half file.
+pub fn prune_gone_repos() {
+    let path = global_settings_path();
+    if !saving() || cfg!(test) {
+        return;
+    }
+    prune_gone_repos_in(&path);
+}
+
+fn prune_gone_repos_in(path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(file) = json5::from_str::<SettingsFile>(&text) else {
+        return;
+    };
+    let gone = gone_repo_keys(&file);
+    if gone.is_empty() {
+        return;
+    }
+    // Only a text that still parses, and that lost nothing else.
+    let Some(pruned) = remove_repo_entries(&text, &gone).filter(|pruned| {
+        json5::from_str::<SettingsFile>(pruned).is_ok_and(|after| after.repos.len() + gone.len() == file.repos.len())
+    }) else {
+        tracing::warn!("settings: entries of gone repositories not removed, file shape not understood");
+        return;
+    };
+    // Written meanwhile by another ghh (or by this one): next start.
+    if std::fs::read_to_string(path).ok().as_deref() != Some(text.as_str()) {
+        return;
+    }
+    let new = path.with_extension(format!("json.{}", std::process::id()));
+    if std::fs::write(&new, pruned).and_then(|()| std::fs::rename(&new, path)).is_ok() {
+        tracing::info!("settings: removed the entries of {} repositories whose folder is gone: {}", gone.len(), gone.join(", "));
+    }
+}
+
 /// The whole file again as plain pretty JSON: comments in it are lost.
 /// For seeding and for when the splice does not work. Errors are ignored.
 fn write_global(path: &Path, file: &SettingsFile) {
+    if !saving() {
+        return;
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -1184,13 +1322,14 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
         stashes: { list_pct: 40, top_pct: 40, details_height: 8 },
         refs:    { list_pct: 62, top_pct: 40, details_height: 8 },   // branches and tags
         undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
+        repos:   { list_pct: 55, top_pct: 40, details_height: 8 },   // the Repositories view
         options: { list_pct: 55 },   // the Options view: its list width only
       },
 
       // v in the views that have panes beside their list: shown (true) or
       // hidden (false), each view on its own; saved automatically. The
       // commit list's is `show_details` above. Default: all true.
-      side_panes: { local: true, remote: true, tags: true, undo: true, options: true },
+      side_panes: { local: true, remote: true, tags: true, undo: true, options: true, repos: true },
 
       // Seconds between checks for changes made outside ghh (files edited,
       // commits, branch switch) while the commit list is shown. The check
@@ -1357,6 +1496,9 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
 /// Write ghh-settings.example.json into `dir` unless the existing file was
 /// already written by this exact app version/build (stamp on line one).
 pub fn write_example_file(dir: &Path) {
+    if !saving() {
+        return;
+    }
     let path = dir.join("ghh-settings.example.json");
     let app = AppInfo::current();
     let stamp = format!(
@@ -1596,8 +1738,9 @@ impl Settings {
     /// override file when enabled). Re-reads the global file first so entries
     /// for other repos written meanwhile survive.
     pub fn save(&self, entry: RepoSettings) {
-        // Unit tests of the app have no settings file.
-        if self.global_path.as_os_str().is_empty() {
+        // Unit tests of the app have no settings file; `--no-save`
+        // writes none.
+        if self.global_path.as_os_str().is_empty() || !saving() {
             return;
         }
         let original = std::fs::read_to_string(&self.global_path).ok();
@@ -1782,6 +1925,67 @@ mod tests {
     "mine": { view: "focused" },
   },
 }"#;
+
+    /// Entries go with their line; comments and every other entry stay,
+    /// and what is left still parses.
+    #[test]
+    fn removing_repo_entries_keeps_everything_else() {
+        let out = remove_repo_entries(COMMENTED, &["other".into()]).unwrap();
+        assert_eq!(out, COMMENTED.replace("    \"other\": { view: \"simple\", origin: \"x{y}\" },\n", ""));
+        let both = remove_repo_entries(COMMENTED, &["other".into(), "mine".into()]).unwrap();
+        assert!(both.contains("// other repo comment") && both.contains("// keep me: defaults comment"));
+        assert!(json5::from_str::<SettingsFile>(&both).unwrap().repos.is_empty());
+        // Side by side on one line, the last one without a comma.
+        let line = r#"{ repos: { "a": { view: "x" }, "b": {}, "c": {} } }"#;
+        let left = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+            let out = remove_repo_entries(line, &keys).unwrap();
+            let mut left: Vec<String> = json5::from_str::<SettingsFile>(&out).unwrap().repos.into_keys().collect();
+            left.sort();
+            left.join(" ")
+        };
+        assert_eq!((left(&["a"]), left(&["b"]), left(&["c"]), left(&["a", "c"])), ("b c".into(), "a c".into(), "a b".into(), "b".into()));
+        assert!(remove_repo_entries("{ defaults: {} }", &["x".into()]).is_none());
+    }
+
+    /// At the start: the entry of a repository whose folder is gone
+    /// leaves the file; a folder that is there, a path that is not
+    /// absolute and an entry without a path stay, and so do comments.
+    #[test]
+    fn entries_of_gone_repositories_are_pruned() {
+        let dir = std::env::temp_dir().join(format!("ghh-settings-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("here")).unwrap();
+        let file = dir.join("ghh-settings.json");
+        let text = format!(
+            r#"{{
+  // my comment
+  defaults: {{}},
+  repos: {{
+    "gone": {{ path: "{0}/gone", view: "simple" }}, // was a scratch one
+    "here": {{ path: "{0}/here" }},
+    "relative": {{ path: "faq" }},
+    "bare": {{ view: "graph" }},
+    "gone-too": {{
+      path: "/no/such/ghh-folder"
+    }}
+  }},
+}}"#,
+            dir.display()
+        );
+        std::fs::write(&file, &text).unwrap();
+        prune_gone_repos_in(&file);
+        let after = std::fs::read_to_string(&file).unwrap();
+        let mut left: Vec<String> = json5::from_str::<SettingsFile>(&after).unwrap().repos.into_keys().collect();
+        left.sort();
+        assert_eq!(left, ["bare", "here", "relative"]);
+        assert!(after.contains("// my comment") && !after.contains("scratch one"), "{after}");
+        // Nothing gone: not written again.
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+        prune_gone_repos_in(&file);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), stamp);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn splice_replaces_one_entry_and_keeps_all_comments() {

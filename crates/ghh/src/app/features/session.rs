@@ -132,7 +132,7 @@ pub struct Session {
     pub stamp: String,
     /// When it was saved, seconds since the epoch: shown, never compared.
     pub saved_at: u64,
-    /// The numbered view on screen, 1-8.
+    /// The numbered view on screen, 1-9.
     pub view: usize,
     /// Hash of the selected commit, and the first row the list showed.
     pub selected_commit: Option<String>,
@@ -209,6 +209,9 @@ impl Session {
 
     /// Write the session. A failure is logged, never shown: ghh is exiting.
     pub fn save(&self, repo: &Path) {
+        if !crate::settings::saving() {
+            return;
+        }
         let Some(file) = Self::file(repo) else {
             return;
         };
@@ -487,10 +490,12 @@ impl App {
         }
     }
 
-    /// A quitting key was pressed: when another ghh saved a session in
+    /// A quitting key was pressed, or another repository is to be opened
+    /// (`switch_to`: its root): when another ghh saved a session in
     /// between and the user was not asked yet, ask. Returns whether the
-    /// question is on screen (the quit waits for its answer).
-    pub(crate) fn ask_about_session_conflict(&mut self) -> bool {
+    /// question is on screen (the quit or the switch waits for its
+    /// answer).
+    pub(crate) fn ask_about_session_conflict(&mut self, switch_to: Option<PathBuf>) -> bool {
         // Asked once per run, and only when the setting is "ask" (the default).
         let unanswered = (self.session_guard.as_ref()).is_some_and(|guard| guard.answer.is_none());
         if !unanswered || self.session_policy() != "ask" {
@@ -507,8 +512,14 @@ impl App {
             .and_then(|index| crate::app::features::views::VIEWS.get(index))
             .copied()
             .unwrap_or("List");
+        // What leaves this repository: the words of the answers.
+        let (verb, stay) = match switch_to {
+            Some(_) => ("Switch", "(stay in this repository)"),
+            None => ("Quit", "(stay in ghh)"),
+        };
+        self.switch_pending = switch_to;
         self.open_choice(RefChoice {
-            title: "Quit".into(),
+            title: verb.into(),
             lines: vec![
                 "Another ghh saved its session for this repository".into(),
                 format!(
@@ -522,24 +533,29 @@ impl App {
             cursor: 0,
             error: None,
             options: vec![
-                option("Quit, keep the other session", ChoiceAction::QuitKeepSession),
+                option(format!("{verb}, keep the other session"), ChoiceAction::QuitKeepSession),
                 option(
-                    "Quit, save this session   (the other is kept as previous)",
+                    format!("{verb}, save this session   (the other is kept as previous)"),
                     ChoiceAction::QuitSaveSession,
                 ),
-                option("Cancel                    (stay in ghh)", ChoiceAction::Cancel),
+                option(format!("Cancel                    {stay}"), ChoiceAction::Cancel),
             ],
             selected: 0,
         });
         true
     }
 
-    /// The question was answered with one of the two "Quit" answers.
+    /// The question was answered with one of the two "Quit" (or
+    /// "Switch") answers: ghh ends, or the repository the question was
+    /// asked for is opened.
     pub(crate) fn quit_with_session_answer(&mut self, save_this: bool) {
         if let Some(guard) = self.session_guard.as_mut() {
             guard.answer = Some(save_this);
         }
-        self.quit_now = true;
+        match self.switch_pending.take() {
+            Some(root) => self.switch_to(root),
+            None => self.quit_now = true,
+        }
     }
 
     /// The session as it is written: captured now, with this ghh's stamp
@@ -616,7 +632,7 @@ impl App {
         self.refs_memo = session.refs.clone();
         self.commit_draft_memo = session.commit_draft.clone();
         // Every view opens now, staging included: none needs the history.
-        if matches!(session.view, 2..=8) {
+        if matches!(session.view, 2..=9) {
             self.switch_view_to(session.view);
             if let (Some(stash), Some(hash)) = (self.stash.as_mut(), &session.stash)
                 && let Some(row) = stash.entries.iter().position(|entry| &entry.hash == hash)

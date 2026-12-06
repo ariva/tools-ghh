@@ -273,7 +273,7 @@ mod tests {
         app.undo_view.as_mut().unwrap().changes_for = Some("1".into());
         assert!(!draw(&mut app, 90).contains(" Changes ["));
         app.undo_view.as_mut().unwrap().hide_changes = true;
-        let screen = draw(&mut app, 140);
+        let screen = draw(&mut app, 150);
         assert!(!screen.contains(" Changes ["));
         for part in [
             "0 Undo",

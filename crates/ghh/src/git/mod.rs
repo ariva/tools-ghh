@@ -74,7 +74,7 @@ pub use stash::{
 };
 pub use submodule::{
     NestedRepo, add_nested_as_submodule, added_submodules, nested_repo, submodule_refusal,
-    submodule_url_is_local, submodule_url_problem, take_back_submodule, worktree_root,
+    repo_glance, repo_root, submodule_url_is_local, submodule_url_problem, take_back_submodule, worktree_root,
 };
 pub use tree_layout::{TreeLaneEngine, TreeLayout};
 pub use watch::{RepoSnapshot, repo_snapshot, repo_snapshot_with_stats};

@@ -22,6 +22,7 @@ pub mod ref_actions;
 pub mod refs;
 pub mod remote_actions;
 pub mod repo_watch;
+pub mod repos;
 pub mod reset;
 pub mod search;
 pub mod session;

@@ -516,6 +516,8 @@ pub enum ContextMenuAction {
     StageFile,
     /// Staging, on a file with unstaged changes: what `x` does.
     DiscardFile,
+    /// Staging, on an untracked file or folder: what `d` does.
+    DeleteFile,
     /// Staging: the stash popup of `W`, on the answer for this file.
     StashFile,
     /// Staging, on the row of an untracked folder: what `Enter` does.
@@ -603,6 +605,7 @@ impl ContextMenuAction {
             | Self::ShowAllFiles
             | Self::StageFile
             | Self::DiscardFile
+            | Self::DeleteFile
             | Self::StashFile
             | Self::OpenFolder
             | Self::FolderUp
@@ -648,6 +651,7 @@ impl ContextMenuAction {
             Self::ShowAllFiles => "Show all files",
             Self::StageFile => "Stage / unstage  Space",
             Self::DiscardFile => "Discard changes  x",
+            Self::DeleteFile => "Delete  d",
             Self::StashFile => "Stash this file\u{2026}  W",
             Self::OpenFolder => "Open folder  Enter",
             Self::FolderUp => "Up one folder  Esc",

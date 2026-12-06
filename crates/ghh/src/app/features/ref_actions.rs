@@ -158,6 +158,12 @@ pub enum RefOp {
     Discard {
         paths: Vec<String>,
     },
+    /// Staging: delete the untracked rows `paths` (DANGER). `keep`:
+    /// kept for the undo; else deleted for good.
+    DeleteUntracked {
+        paths: Vec<String>,
+        keep: bool,
+    },
 }
 
 /// What an option of the choice popup does when accepted.
@@ -992,6 +998,7 @@ impl App {
                 self.execute_submodule_take_back(paths, unstage_all)
             }
             RefOp::Discard { paths } => self.execute_discard(paths),
+            RefOp::DeleteUntracked { paths, keep } => self.execute_delete_untracked(paths, keep),
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
             RefOp::DeleteOnRemote {
                 remote,

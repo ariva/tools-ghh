@@ -162,6 +162,10 @@ impl App {
         let discardable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
             file.stage_state == git::StageState::Unstaged && file.status_char != 'U'
         });
+        // What `d` deletes: an untracked file or folder.
+        let deletable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
+            matches!(file.stage_state, git::StageState::Untracked | git::StageState::UntrackedDir)
+        });
         // What the stash popup can take alone: not a nested repository.
         let stashable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
             file.stage_state != git::StageState::NestedRepo
@@ -187,6 +191,9 @@ impl App {
                 actions.push(ContextMenuAction::StageFile);
                 if discardable {
                     actions.push(ContextMenuAction::DiscardFile);
+                }
+                if deletable {
+                    actions.push(ContextMenuAction::DeleteFile);
                 }
                 if stashable {
                     actions.push(ContextMenuAction::StashFile);
@@ -404,6 +411,7 @@ impl App {
             | ContextMenuAction::ShowAllFiles
             | ContextMenuAction::StageFile
             | ContextMenuAction::DiscardFile
+            | ContextMenuAction::DeleteFile
             | ContextMenuAction::StashFile
             | ContextMenuAction::OpenFolder
             | ContextMenuAction::OpenInEditor => self.run_file_menu_action(action),
@@ -486,9 +494,13 @@ impl App {
                     self.pick_files_row(row);
                 }
             }
-            ContextMenuAction::StageFile | ContextMenuAction::DiscardFile => {
+            ContextMenuAction::StageFile | ContextMenuAction::DiscardFile | ContextMenuAction::DeleteFile => {
                 if let Some(row) = row {
-                    let key = if action == ContextMenuAction::StageFile { ' ' } else { 'x' };
+                    let key = match action {
+                        ContextMenuAction::StageFile => ' ',
+                        ContextMenuAction::DiscardFile => 'x',
+                        _ => 'd',
+                    };
                     self.pick_files_row(row);
                     self.process_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
                 }

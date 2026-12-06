@@ -387,7 +387,7 @@ the diff:
 
   | Menu | Entries |
   |---|---|
-  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage, Discard changes (staging; the second only on a file with changes that are not staged); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
+  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage, Discard changes, Delete (staging; the second only on a file with changes that are not staged, the third only on an untracked file or folder); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
   | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the first line shown, and with wrapped lines too); in the commit list the copy entries of the commit |
   | a commit in the list | as before, and the search of the commits |
 
@@ -628,13 +628,49 @@ numbered 0, above the newest commit:
   ask first, in a DANGER popup with No preselected, and name the file or
   how many files. A row that has nothing to discard says why and asks
   nothing: a staged row (`Space` unstages it first), a new file (git has
-  no copy of it, so `x` does not delete it), a file in conflict. Refused
+  no copy of it, so `x` does not delete it; `d` does), a file in conflict. Refused
   while a merge or a rebase is in progress. `U` brings the changes back,
   not staged: ghh keeps a snapshot of the uncommitted changes
   (`git stash create`, no entry in the stash list) with the undo entry.
   The undo is refused while a discarded file has unstaged changes again,
   which it would overwrite. In the menu of a file (`.` or a right
   click): "Discard changes".
+- In staging: `d` deletes the untracked file under the cursor, or the
+  whole untracked folder when the row is one. `D` deletes every untracked
+  file, inside a folder those below it. Files git knows are never
+  touched (a row of one says so and asks nothing), and ignored files
+  stay; a folder that holds one stays with it. Both ask first, in a
+  DANGER popup with No preselected, and name the file or how many
+  files. Refused while a merge or a rebase is in progress. The delete
+  runs beside the UI (git reads every file it keeps: seconds for tens of
+  megabytes): the status row says
+  `Deleting new folder build/… 2140 files, 2 s  Esc: stop`, counting the
+  files as git reads them; the lists and diffs stay free, and what
+  changes the index or the files waits for it. `Esc` stops it while the
+  files are read: nothing is deleted then. Once they are being removed
+  (a moment, at the end) it runs to its end, and so does a delete that
+  is not kept for the undo. `q` pressed twice stops it the same way, or
+  waits for the removal, and quits. A ghh that is killed while the files
+  are removed leaves some of them: the next time staging opens, ghh
+  finishes that delete, puts it into the undo list, and says so. `U`
+  writes the files again, file by file, so nothing else in a folder is
+  touched: ghh keeps them in a commit inside `.git` with the undo entry
+  (shaped like a stash, made with `git add` into an index of its own;
+  your index and the stash list are not touched). The undo runs beside
+  the UI as well (`Restoring new folder build/… 4 s`; it is not stopped,
+  and its line stays in the undo list until the files are back). The
+  undo is refused while one of the files exists again,
+  which it would overwrite. The price: the space on the disk is not
+  freed by the delete. It is free when the undo entry is gone (dropped
+  from the undo list, or forgotten there with `x` / `X`) and git has
+  collected what nothing uses, which it does on its own after about two
+  weeks; `git gc --prune=now` does it at once, for every unreachable
+  object of the repository. For a delete of more than
+  `delete_untracked_big_mb` megabytes (default 50) the question says how
+  much stays in `.git`; with `delete_untracked_big: "no_undo"` such a
+  delete is not kept (`git clean -fd`): the space is free at once and
+  the question says that it cannot be undone. In the menu of an
+  untracked row (`.` or a right click): "Delete".
 - It is not a commit: edit, squash, move, `m`, `b` and `t` do nothing on it, and
   search does not match it. `\` there does not open a merge: it folds the
   untracked folders of the row, or lists every file again (see above).

@@ -372,6 +372,14 @@ pub struct RepoSettings {
     /// prints it) or "files" (each on its own row).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub staging_untracked: Option<String>,
+    /// `d` / `D` in staging delete untracked files. A delete of more
+    /// megabytes than this is a big one. Default 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_untracked_big_mb: Option<u64>,
+    /// A big delete: "undo" (default: kept for the undo like any other,
+    /// the space is not freed) or "no_undo" (deleted for good).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_untracked_big: Option<String>,
     /// When a refused push offers a force-push.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force_push: Option<ForcePush>,
@@ -452,6 +460,8 @@ impl RepoSettings {
         take!(menu);
         take!(commit_mode);
         take!(staging_untracked);
+        take!(delete_untracked_big_mb);
+        take!(delete_untracked_big);
         take!(force_push);
         take!(image_preview);
         take!(diff_wrap);
@@ -777,6 +787,12 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.staging_untracked, &defaults.staging_untracked, "folders".into()) {
         entry.staging_untracked = None;
+    }
+    if same(&entry.delete_untracked_big_mb, &defaults.delete_untracked_big_mb, 50) {
+        entry.delete_untracked_big_mb = None;
+    }
+    if same(&entry.delete_untracked_big, &defaults.delete_untracked_big, "undo".into()) {
+        entry.delete_untracked_big = None;
     }
     if entry.force_push == Some(defaults.force_push.unwrap_or_default()) {
         entry.force_push = None;
@@ -1270,6 +1286,16 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
       // row, as `git status` does; Enter on that row in staging goes into
       // the folder. "files" lists each one. \ in those views changes it.
       staging_untracked: "folders",
+
+      // d / D in staging delete untracked files, kept for the undo (U)
+      // inside .git. A delete of more megabytes than this is a big one:
+      // 1-100000. Default: 50.
+      delete_untracked_big_mb: 50,
+
+      // A big delete: "undo" (default) keeps it for U like any other, and
+      // the question says how much stays in .git; "no_undo" deletes the
+      // files for good, the space is free at once.
+      delete_untracked_big: "undo",
 
       // A push git refuses because the remote has commits your branch
       // does not build on. offer: ask whether to force-push (DANGER,

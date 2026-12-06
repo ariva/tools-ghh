@@ -811,7 +811,8 @@ commits are still in this repository.
 back, a rename is reversed, a switch goes back; a squash, an edit of a
 commit or a move is taken back (the branch returns to the commit it was
 at), a dropped or popped stash returns to the stash list, and changes
-discarded in staging (`x`, `X`) are back in their files. A commit made
+discarded in staging (`x`, `X`) are back in their files, as are
+untracked files deleted there (`d`, `D`). A commit made
 in staging is taken back with its changes staged again, a stash made
 there is popped, the changes of an applied stash are taken out of the
 files, and a push that created a branch or a tag on the remote is
@@ -859,6 +860,7 @@ about (on a terminal of 100 columns or more; `v` hides it):
 | rewrite, fixup or commit on a detached HEAD | what differs between HEAD before and after |
 | push that created a branch or tag | the commit it holds on the remote: header, stat, diff |
 | changes discarded in staging | the discarded changes: of the discarded files only, what was not staged. Other changed files and what was staged are not shown; the discard left them alone |
+| untracked files deleted in staging | the deleted files, each as a new file |
 
 It is read in the background, so moving through the list stays quick. A
 commit that is no longer in the repository is said so in the pane.
@@ -942,6 +944,17 @@ before the discard (`git restore --source=<snapshot> --worktree`): only
 the discarded files, as they were, not staged; the index stays. It is
 refused while one of those files has unstaged changes again, and while a
 merge or a rebase is in progress.
+
+Untracked files deleted in staging are written again from the commit
+ghh put them into before the delete
+(`git restore --source=<snapshot>^3 --worktree`), not staged: the files
+by name, never their folder, so a file that came into the folder since
+stays as it is. It runs beside the UI, and the line stays in the list
+until the files are back. It is refused while one of them exists again. A delete
+that ghh did not see the end of (it was killed while the files were
+removed) is known by a hidden ref, `refs/ghh/deleting/<commit>`; when
+staging opens it is finished and gets its line here. A big delete made with
+`delete_untracked_big: "no_undo"` has no line here: it was not kept.
 
 Each line is checked on its own, so an old "Deleted branch" can come back
 while newer changes stay as they are. A line that depends on where you

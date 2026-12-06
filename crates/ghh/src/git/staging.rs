@@ -6,7 +6,7 @@ use crate::git::error::{Error, Result};
 use crate::git::models::{CommitStats, FileStatus, StageState};
 use git2::Repository;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// `git` for reading the working tree. It is three to twenty times faster
@@ -410,6 +410,237 @@ fn restore(repo_path: &Path, side: &str, source: Option<&str>, paths: &[String])
     }
 }
 
+/// `git <args> -- <paths>` from the root of the working tree. The paths
+/// are names as the status has them, not patterns.
+fn on_paths(repo_path: &Path, args: &[&str], paths: &[String]) -> Result<()> {
+    let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+    // ponytail: the paths go as arguments. The callers name rows of the
+    // folded list (a folder is one path); tens of thousands of loose
+    // files need `--pathspec-from-file` instead.
+    let output = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .arg("--")
+        .args(paths)
+        .output()?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(Error::Cli(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
+/// The message of the commit that keeps deleted files.
+const DELETED_MESSAGE: &str = "ghh: deleted new files";
+
+/// The hidden ref of a delete that is under way: the commit that keeps
+/// its files, from before the first file is removed until the undo
+/// entry has it ([`forget_interrupted_delete`]).
+fn deleting_ref(hash: &str) -> String {
+    format!("refs/ghh/deleting/{hash}")
+}
+
+/// Put the untracked files `paths` (a folder with its `/`: every
+/// untracked file below it) into a commit shaped like a stash, its third
+/// parent the files, and name it by a hidden ref. `None`: git found no
+/// untracked file there. Nothing of the repository changes: not the
+/// working tree, not the index, not the stash list.
+///
+/// `git stash push -u` is not used: it reads the files twice and says
+/// nothing meanwhile. `git add --verbose` into an index of its own
+/// names every file as it is read (the count of the job), takes a third
+/// of the time, and can be stopped.
+fn keep_untracked(
+    repo_path: &Path,
+    paths: &[String],
+    running: &Running,
+    tx: &std::sync::mpsc::Sender<IndexStep>,
+) -> Result<Option<String>> {
+    let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+    let git_dir = PathBuf::from(cli(&root, &["rev-parse", "--absolute-git-dir"])?.trim());
+    std::fs::create_dir_all(git_dir.join("ghh"))?;
+    // Per process: two ghh may delete in one repository. One that a
+    // killed ghh left behind is of no use to anybody after a day.
+    let index = git_dir.join("ghh").join(format!("delete-index-{}", std::process::id()));
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    for stale in std::fs::read_dir(git_dir.join("ghh"))?.flatten() {
+        let old = stale.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day));
+        if old && stale.file_name().to_string_lossy().starts_with("delete-index-") {
+            let _ = std::fs::remove_file(stale.path());
+        }
+    }
+    let _ = std::fs::remove_file(&index);
+    let kept = keep_in_index(&root, &index, paths, running, tx);
+    let _ = std::fs::remove_file(&index);
+    kept
+}
+
+/// [`keep_untracked`] with its index file, which the caller removes.
+fn keep_in_index(
+    root: &Path,
+    index: &Path,
+    paths: &[String],
+    running: &Running,
+    tx: &std::sync::mpsc::Sender<IndexStep>,
+) -> Result<Option<String>> {
+    // A repository inside the folder is not a file to keep: git would
+    // add it as a link, and `git clean` leaves it where it is.
+    let nested = load_status_with_nested_repos(root)?.1;
+    let mut add = Command::new("git");
+    add.arg("-C").arg(root).env("GIT_INDEX_FILE", index).args(["add", "--verbose", "--"]);
+    add.args(paths.iter().map(|path| format!(":(top,literal){}", path.trim_end_matches('/'))));
+    add.args(nested.iter().map(|repo| format!(":(top,exclude,literal){}", repo.path.trim_end_matches('/'))));
+    run_git(running, tx, add, None)?;
+    // From here on git is not a child `stop` can reach: asked once more.
+    if running.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Error::Cli(STOPPED.into()));
+    }
+    let plain = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .env("GIT_INDEX_FILE", index)
+            // The commits are ghh's own: no identity need be set up.
+            .args(["-c", "user.name=ghh", "-c", "user.email=ghh@localhost"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        match output.status.success() {
+            true => Ok(String::from_utf8_lossy(&output.stdout).trim().to_string()),
+            false => Err(Error::Cli(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+        }
+    };
+    if plain(&["ls-files"])?.is_empty() {
+        return Ok(None);
+    }
+    let files = plain(&["write-tree"])?;
+    // A stash has the commit it was made on as its first parent, the
+    // index as its second. Without a commit yet: an empty one.
+    let (base, tree) = match plain(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+        Ok(head) => (head, plain(&["rev-parse", "HEAD^{tree}"])?),
+        Err(_) => {
+            let empty = plain(&["mktree"])?;
+            (plain(&["commit-tree", &empty, "-m", "ghh: no commit yet"])?, empty)
+        }
+    };
+    // A commit of its own: git drops a parent that is named twice.
+    let index = plain(&["commit-tree", &tree, "-p", &base, "-m", "index"])?;
+    let untracked = plain(&["commit-tree", &files, "-m", "untracked files"])?;
+    let hash = plain(&["commit-tree", &tree, "-p", &base, "-p", &index, "-p", &untracked, "-m", DELETED_MESSAGE])?;
+    plain(&["update-ref", &deleting_ref(&hash), &hash])?;
+    Ok(Some(hash))
+}
+
+/// `git <args>` from the root of the working tree with `input` on its
+/// standard input; what it printed.
+fn with_input(repo_path: &Path, args: &[&str], input: &[u8]) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+    let mut child = Command::new("git")
+        .arg("--literal-pathspecs")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Written beside the reading: git answers while it still reads (a
+    // hash per path), and with both pipes full neither side would go on.
+    let writer = child.stdin.take().map(|mut stdin| {
+        let input = input.to_vec();
+        // A git that has failed already closes the pipe: its own message
+        // below is the error to report.
+        std::thread::spawn(move || drop(stdin.write_all(&input)))
+    });
+    let output = child.wait_with_output()?;
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    match output.status.success() {
+        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        false => Err(Error::Cli(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
+/// Deletes that were not seen to their end, by the commits that keep
+/// their files: ghh was killed after [`keep_untracked`] and before the
+/// undo entry was written. Files may be removed, all or some or none.
+pub fn interrupted_deletes(repo_path: &Path) -> Vec<String> {
+    let refs = cli(repo_path, &["for-each-ref", "--format=%(objectname)", "refs/ghh/deleting"]).unwrap_or_default();
+    refs.lines().map(String::from).collect()
+}
+
+/// The undo entry has the commit of this delete: its hidden ref goes.
+pub fn forget_interrupted_delete(repo_path: &Path, hash: &str) {
+    let _ = cli(repo_path, &["update-ref", "-d", &deleting_ref(hash)]);
+}
+
+/// Finish the delete an [`interrupted_deletes`] commit stands for: a
+/// file of it that is still there, untracked and the same as its copy
+/// in the commit, is deleted. A file that is different by now stays.
+///
+/// Gives the files of the commit, for the undo entry.
+pub fn finish_interrupted_delete(repo_path: &Path, hash: &str) -> Result<Vec<String>> {
+    let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
+    let kept: HashMap<String, String> = crate::git::stash_new_files(repo_path, hash).into_iter().collect();
+    let status = load_status(repo_path)?;
+    let there: Vec<&str> = (status.iter())
+        .filter(|file| file.stage_state == StageState::Untracked)
+        .map(|file| file.path.as_str())
+        .filter(|path| kept.contains_key(*path))
+        .collect();
+    if !there.is_empty() {
+        let hashes = with_input(repo_path, &["hash-object", "--stdin-paths"], there.join("\n").as_bytes())?;
+        let same = |(path, now): &(&&str, &str)| kept.get(**path).map(String::as_str) == Some(*now);
+        for (path, _) in there.iter().zip(hashes.lines()).filter(same) {
+            match std::fs::remove_file(root.join(path)) {
+                // A git that outlived ghh may be removing them too.
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+            // The folders it leaves empty go too, as `git clean -d` has it.
+            for folder in Path::new(path).ancestors().skip(1).take_while(|folder| !folder.as_os_str().is_empty()) {
+                if std::fs::remove_dir(root.join(folder)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let mut files: Vec<String> = kept.into_keys().collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Delete the untracked files `paths` for good (`git clean -fd`): git
+/// decides what is untracked, so a tracked or an ignored file named
+/// here stays, and a repository inside the working tree too.
+pub fn delete_untracked(repo_path: &Path, paths: &[String]) -> Result<()> {
+    on_paths(repo_path, &["clean", "-fd", "-q"], paths)
+}
+
+/// Write the files of a [`keep_untracked`] commit again, as
+/// untracked files. The third parent of a stash holds them.
+///
+/// File by file, never a folder: `git restore` removes what a named
+/// folder holds beyond the commit, and a tracked file may have come
+/// into it since the delete.
+pub fn restore_deleted_untracked(repo_path: &Path, snapshot: &str) -> Result<()> {
+    let files: Vec<String> = crate::git::stash_new_files(repo_path, snapshot).into_iter().map(|(path, _)| path).collect();
+    restore_worktree(repo_path, Some(&format!("{snapshot}^3")), &files)
+}
+
+/// Bytes of `files` (paths from the root of the working tree) on disk.
+/// A file that cannot be read counts as nothing; a link is not followed.
+pub fn size_on_disk<'a>(repo_path: &Path, files: impl Iterator<Item = &'a str>) -> u64 {
+    let Some(root) = crate::git::worktree_root(repo_path) else {
+        return 0;
+    };
+    files.filter_map(|file| std::fs::symlink_metadata(root.join(file)).ok()).map(|meta| meta.len()).sum()
+}
+
 /// Stage every changed, deleted and new file (`git add -A`; ignored
 /// files stay out, and so does a repository inside the working tree
 /// that is not a submodule).
@@ -506,6 +737,43 @@ impl IndexJob {
             }
             run_git(running, tx, command, None)
         })
+    }
+
+    /// Delete the untracked files `paths`. With `keep` they go into a
+    /// commit first ([`keep_untracked`]), whose hash is put into
+    /// `snapshot` before the first file is removed; `take` counts the
+    /// files as git reads them. Without: deleted for good.
+    ///
+    /// `stop` ends it while the files are read: nothing is deleted
+    /// then. Once they are being removed it runs to its end. A delete
+    /// for good cannot be stopped.
+    pub fn delete_untracked(
+        repo_path: &Path,
+        paths: Vec<String>,
+        keep: bool,
+        snapshot: std::sync::Arc<std::sync::OnceLock<String>>,
+    ) -> Self {
+        let repo_path = repo_path.to_path_buf();
+        Self::start(keep, move |running, tx| {
+            if !keep {
+                return delete_untracked(&repo_path, &paths);
+            }
+            if let Some(hash) = keep_untracked(&repo_path, &paths, running, tx)? {
+                // Set once, here; and before the removal, so that an
+                // error of it still leaves the commit known.
+                let _ = snapshot.set(hash);
+                delete_untracked(&repo_path, &paths)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// [`restore_deleted_untracked`] on the thread: the undo of a
+    /// delete. Not to be stopped: a folder written by half is worse
+    /// than the wait.
+    pub fn restore_untracked(repo_path: &Path, snapshot: String) -> Self {
+        let repo_path = repo_path.to_path_buf();
+        Self::start(false, move |_, _| restore_deleted_untracked(&repo_path, &snapshot))
     }
 
     /// [`unstage_file`] on the thread.
@@ -1081,6 +1349,19 @@ pub fn working_tree_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// git is asked about more paths than a pipe holds, and answers
+    /// while it still reads them: the answer is read beside the writing.
+    #[test]
+    fn a_long_list_of_paths_goes_to_git_while_its_answer_is_read() {
+        use crate::git::refs::testing::repo;
+        let dir = repo("with-input");
+        let paths = "a.txt\n".repeat(30_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(with_input(&dir, &["hash-object", "--stdin-paths"], paths.as_bytes())));
+        let hashes = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("git and ghh wait for each other");
+        assert_eq!(hashes.unwrap().lines().count(), 30_000);
+    }
 
     /// A discard takes the unstaged changes only: what is staged, other
     /// files and new files stay. The snapshot made before it puts them

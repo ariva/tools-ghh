@@ -270,6 +270,8 @@ impl App {
                     ("A: unstage all in folder", inside),
                     ("x: discard file", true),
                     ("X: discard all", true),
+                    ("d: delete untracked", true),
+                    ("D: delete all untracked", true),
                     ("W: stash", true),
                     ("/: find a file", true),
                     (".: menu of the file", true),

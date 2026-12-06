@@ -258,8 +258,10 @@ impl App {
         self.maybe_finish_commit_graph_warmup();
         self.maybe_restore_session_late();
         self.maybe_finish_file_search();
-        self.maybe_finish_staging_job();
         self.keep_list_status_for_the_list(view_before, said_before);
+        // After it: what a job says is said in the view the user is in,
+        // not kept for the commit list.
+        self.maybe_finish_staging_job();
         self.maybe_finish_details();
         // Last: the patches read above are what the picks wait for.
         self.restore_picked_files();

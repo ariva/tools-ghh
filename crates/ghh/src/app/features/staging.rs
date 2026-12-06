@@ -39,6 +39,9 @@ const NO_TREE_TO_STASH: &str = "Nothing to stash: this repository has no working
 /// Shown when `x` / `X` find no unstaged change of a tracked file.
 const NOTHING_TO_DISCARD: &str = "Nothing to discard: no unstaged changes of tracked files.";
 
+/// Shown when `D` finds no untracked file, or git took none.
+const NOTHING_TO_DELETE: &str = "Nothing to delete: no untracked files.";
+
 /// Shown when only the staged changes were to be stashed and none are
 /// staged any more.
 const NOTHING_STAGED_TO_STASH: &str = "Nothing stashed: no staged changes.";
@@ -107,6 +110,23 @@ pub(crate) enum StagingWork {
     StageAll(Option<String>),
     /// `A`. With a folder: only what is staged below it.
     UnstageAll(Option<String>),
+    /// `d` / `D`, answered Yes: the untracked rows `paths` are deleted.
+    DeleteUntracked {
+        paths: Vec<String>,
+        /// Kept for the undo; else deleted for good.
+        keep: bool,
+        /// The commit that keeps the files, set by the job (`keep`).
+        /// Empty after it: git found nothing to delete.
+        snapshot: std::sync::Arc<std::sync::OnceLock<String>>,
+    },
+    /// `U` on a delete: its files are written again from `snapshot`.
+    RestoreUntracked {
+        /// The undo entry, removed when the files are back.
+        id: String,
+        snapshot: String,
+        /// The rows that were deleted, for what is said.
+        paths: Vec<String>,
+    },
 }
 
 impl StagingWork {
@@ -121,6 +141,12 @@ impl StagingWork {
             Self::StageAll(Some(folder)) => format!("Staging all in {folder}"),
             Self::UnstageAll(None) => "Unstaging all".into(),
             Self::UnstageAll(Some(folder)) => format!("Unstaging all in {folder}"),
+            Self::DeleteUntracked { paths, .. } => {
+                format!("Deleting {}", crate::app::features::undo::new_files_words(paths))
+            }
+            Self::RestoreUntracked { paths, .. } => {
+                format!("Restoring {}", crate::app::features::undo::new_files_words(paths))
+            }
         }
     }
 
@@ -135,6 +161,12 @@ impl StagingWork {
             Self::StageAll(Some(folder)) => format!("Staged all in {folder}"),
             Self::UnstageAll(None) => "Unstaged everything".into(),
             Self::UnstageAll(Some(folder)) => format!("Unstaged all in {folder}"),
+            Self::DeleteUntracked { paths, .. } => {
+                format!("Deleted {}", crate::app::features::undo::new_files_words(paths))
+            }
+            Self::RestoreUntracked { paths, .. } => {
+                format!("Restored {}", crate::app::features::undo::new_files_words(paths))
+            }
         }
     }
 }
@@ -594,7 +626,41 @@ impl App {
         self.staging = Some(staging);
         self.nav.push(Mode::Staging);
         self.status_message = None;
+        self.adopt_interrupted_deletes();
         self.refresh_staging();
+    }
+
+    /// A delete (`d` / `D`) that ghh did not see the end of: it was
+    /// killed after the files were kept and before the undo entry was
+    /// written. The delete is finished and gets its undo entry, as if
+    /// ghh had lived. Looked for when staging opens.
+    fn adopt_interrupted_deletes(&mut self) {
+        use crate::app::features::undo::{UndoAction, new_files_words};
+        // A delete of this ghh that still runs is not an interrupted one.
+        if self.staging_job.is_some() {
+            return;
+        }
+        let repo = self.repo_path.clone();
+        for snapshot in git::interrupted_deletes(&repo) {
+            let files = match git::finish_interrupted_delete(&repo, &snapshot) {
+                Ok(files) => files,
+                Err(e) => {
+                    self.say_in_staging(format!("A delete that was interrupted could not be finished: {e}"));
+                    continue;
+                }
+            };
+            // The rows it had, as far as the files tell: a file at the
+            // top, else the folder at the top.
+            let mut paths: Vec<String> = (files.iter())
+                .map(|file| file.split_inclusive('/').next().unwrap_or(file).to_string())
+                .collect();
+            paths.dedup();
+            let what = new_files_words(&paths);
+            // The undo entry first: it keeps the commit the ref lets go.
+            self.undo.record(&repo, UndoAction::DeletedUntracked { snapshot: snapshot.clone(), paths });
+            git::forget_interrupted_delete(&repo, &snapshot);
+            self.say_in_staging(format!("A delete that was interrupted is finished: {what}. U: undo"));
+        }
     }
 
     /// Tests: let the background reading of the staging screen land.
@@ -676,7 +742,7 @@ impl App {
                 && staging.selected_file().is_some_and(|file| file.stage_state == git::StageState::UntrackedDir)
         });
         let writes = match key.code {
-            KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W' | 'x' | 'X') => plain,
+            KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W' | 'x' | 'X' | 'd' | 'D') => plain,
             KeyCode::Enter => !on_folder,
             _ => false,
         };
@@ -720,6 +786,10 @@ impl App {
             }
             KeyCode::Char(key @ ('x' | 'X')) if plain => {
                 self.request_discard(key == 'X');
+                return false;
+            }
+            KeyCode::Char(key @ ('d' | 'D')) if plain => {
+                self.request_delete_untracked(key == 'D');
                 return false;
             }
             // A nested repository, or a submodule that is not committed
@@ -847,6 +917,12 @@ impl App {
             StagingWork::Toggle { file, .. } => git::IndexJob::stage_file(&repo, file),
             StagingWork::StageAll(below) => Ok(git::IndexJob::stage_all(&repo, below.as_deref())),
             StagingWork::UnstageAll(below) => Ok(git::IndexJob::unstage_all(&repo, below.as_deref())),
+            StagingWork::DeleteUntracked { paths, keep, snapshot } => {
+                Ok(git::IndexJob::delete_untracked(&repo, paths.clone(), *keep, snapshot.clone()))
+            }
+            StagingWork::RestoreUntracked { snapshot, .. } => {
+                Ok(git::IndexJob::restore_untracked(&repo, snapshot.clone()))
+            }
         };
         let job = match job {
             Ok(job) => job,
@@ -918,6 +994,33 @@ impl App {
     /// the user is.
     fn staging_job_ended(&mut self, work: &StagingWork, result: git::Result<()>) {
         let repo = self.repo_path.clone();
+        // "…: wait for it." is over, and would stand in front of the result.
+        if let Some(staging) = self.staging.as_mut() {
+            staging.refusal = None;
+        }
+        if let StagingWork::DeleteUntracked { paths, keep, snapshot } = work {
+            let said = self.delete_untracked_ended(paths, *keep, snapshot.get().cloned(), result);
+            self.say_in_staging(said);
+            self.repo_watch.discard_pending();
+            return self.refresh_staging();
+        }
+        if let StagingWork::RestoreUntracked { id, .. } = work {
+            match result {
+                // The entry goes only now: a restore that failed can be tried again.
+                Ok(()) => {
+                    self.undo.remove(&repo, id);
+                    let more = match self.undo.len() {
+                        0 => "",
+                        _ => "  U: undo the newest change left",
+                    };
+                    self.after_ref_change(format!("Undone: {}, not staged (s).{more}", work.done()));
+                }
+                // git may have written some of the files before it failed.
+                Err(e) => self.status_message = Some(format!("Undo failed: {e}")),
+            }
+            self.repo_watch.discard_pending();
+            return self.refresh_staging();
+        }
         let done = result.is_ok();
         let error = result.err().map(|e| format!("Error: {e}"));
         match self.staging.as_mut() {
@@ -1019,6 +1122,10 @@ impl App {
             (Ok(false), StagingWork::Toggle { file, .. }) => format!("Staging stopped: {} is not staged.", file.path),
             (Ok(false), StagingWork::StageAll(_)) => "Staging stopped: nothing was staged.".into(),
             (Ok(false), StagingWork::UnstageAll(_)) => "Unstaging stopped: everything is still staged.".into(),
+            // Stopped while git read the files: none was removed yet.
+            (Ok(false), StagingWork::DeleteUntracked { .. }) => "Delete stopped: nothing was deleted.".into(),
+            // Not stopped by `Esc` (`can_stop`); the held job of the tests is.
+            (Ok(false), StagingWork::RestoreUntracked { .. }) => "Restore stopped.".into(),
             (Err(e), _) => format!("Error: {e}"),
         };
         self.say_in_staging(said);
@@ -1039,6 +1146,10 @@ impl App {
             job.quit_asked = true;
             let then = match (&job.work, job.job.can_stop()) {
                 (_, false) => "q again waits for it and quits.",
+                (StagingWork::DeleteUntracked { .. }, true) => {
+                    "q again to quit: nothing is deleted, unless the files are being removed already."
+                }
+                (StagingWork::RestoreUntracked { .. }, true) => "q again waits for it and quits.",
                 (StagingWork::Toggle { .. }, true) => "q again to quit, the file stays unstaged.",
                 (StagingWork::StageAll(_), true) => "q again to quit, nothing is staged then.",
                 (StagingWork::UnstageAll(_), true) => "q again to quit, everything stays staged.",
@@ -1048,7 +1159,12 @@ impl App {
             return true;
         }
         if let Some(job) = self.staging_job.take() {
-            let _ = job.job.stop();
+            let ended = job.job.stop();
+            // The undo entry of a delete is written before ghh is gone:
+            // without it nothing would name the commit that keeps the files.
+            if matches!(job.work, StagingWork::DeleteUntracked { .. }) {
+                self.staging_job_ended(&job.work, ended.map(drop));
+            }
         }
         false
     }
@@ -1083,7 +1199,7 @@ impl App {
                 staging.refusal = Some(match file.stage_state {
                     Staged => format!("{path} is staged: x discards only what is not. Space unstages it first."),
                     Untracked | UntrackedDir => {
-                        format!("{path} is new, git has no copy of it: x does not delete it.")
+                        format!("{path} is new, git has no copy of it: x does not delete it, d does.")
                     }
                     NestedRepo => format!("{path} is a git repository, not a file: nothing to discard."),
                     Unstaged => format!("{path} is in conflict: resolve it first, nothing to discard."),
@@ -1153,6 +1269,148 @@ impl App {
         // A reading started before the discard would put the old list back.
         self.repo_watch.discard_pending();
         self.refresh_staging();
+    }
+
+    /// `d`: ask to delete the untracked file or folder under the cursor.
+    /// `D` (`all`): every untracked file, inside a folder those below
+    /// it. Any other row says why not. Tracked and ignored files are
+    /// never part of it.
+    fn request_delete_untracked(&mut self, all: bool) {
+        use git::StageState::{NestedRepo, Staged, Unstaged, Untracked, UntrackedDir};
+        let repo = self.repo_path.clone();
+        let resolved = &self.settings.resolved;
+        let big_bytes = resolved.delete_untracked_big_mb.unwrap_or(50).saturating_mul(1024 * 1024);
+        let big_keeps_undo = resolved.delete_untracked_big.as_deref() != Some("no_undo");
+        let Some(staging) = self.staging.as_mut() else {
+            return;
+        };
+        // The delete goes through a stash, which git refuses or mixes up
+        // with the files of a merge under way.
+        if let Some(operation) = git::operation_in_progress(&repo) {
+            staging.status_msg =
+                Some(format!("A {operation} is in progress: no delete from here. Finish or abort it first."));
+            return;
+        }
+        let is_new = |file: &git::FileStatus| matches!(file.stage_state, Untracked | UntrackedDir);
+        let folder = staging.folder().map(String::from);
+        // The rows as the folded list has them, whatever the list shows:
+        // a folder is one path, however many files it holds.
+        let paths: Vec<String> = match (all, staging.selected_file()) {
+            // Inside a folder: the folder, which git knows no file of.
+            // Named itself, it does not stay behind empty.
+            (true, _) if folder.is_some() => folder.iter().cloned().collect(),
+            (true, _) => (git::fold_untracked(&staging.all_files, &staging.untracked_folders, None).rows)
+                .into_iter()
+                .filter(is_new)
+                .map(|file| file.path)
+                .collect(),
+            (false, Some(file)) if is_new(file) => vec![file.path.clone()],
+            (false, Some(file)) => {
+                let path = &file.path;
+                staging.refusal = Some(match file.stage_state {
+                    NestedRepo => format!("{path} is a git repository, not a file: d does not delete it."),
+                    Staged if file.status_char == 'A' => {
+                        format!("{path} is staged: d deletes only untracked files. Space unstages it first.")
+                    }
+                    Staged | Unstaged | Untracked | UntrackedDir => {
+                        format!("{path} is a file git knows: d deletes only untracked files. x discards changes.")
+                    }
+                });
+                return;
+            }
+            (false, None) => Vec::new(),
+        };
+        if paths.is_empty() {
+            staging.status_msg = Some(NOTHING_TO_DELETE.into());
+            return;
+        }
+        let deleted = |file: &&git::FileStatus| {
+            file.stage_state == Untracked
+                && paths.iter().any(|path| file.path == *path || (path.ends_with('/') && file.path.starts_with(path)))
+        };
+        let files = staging.all_files.iter().filter(deleted).count();
+        let bytes = git::size_on_disk(&repo, staging.all_files.iter().filter(deleted).map(|file| file.path.as_str()));
+        let big = bytes > big_bytes;
+        let keep = big_keeps_undo || !big;
+        let size = git::binary::human_size(bytes);
+        let fit = |text: String| crate::ui::helpers::truncate(&text, 60);
+        let count = match files {
+            1 => "1 file".to_string(),
+            files => format!("{files} files"),
+        };
+        let mut lines = match (&paths[..], folder) {
+            ([one], _) if !all && one.ends_with('/') => {
+                vec![format!("Delete this untracked folder ({count})?"), fit(format!("  {one}"))]
+            }
+            ([one], _) if !all => vec!["Delete this untracked file?".into(), fit(format!("  {one}"))],
+            (_, folder) => vec![
+                format!("Delete all untracked files ({count})?"),
+                fit(match folder {
+                    Some(folder) => format!("  in {folder}"),
+                    None => format!("  {}", paths.join(", ")),
+                }),
+            ],
+        };
+        lines.extend(match (keep, big) {
+            (true, false) => vec!["git has no copy. U brings back what is deleted.".to_string()],
+            (true, true) => vec![
+                "git has no copy. U brings back what is deleted:".to_string(),
+                format!("{size} stay in .git until git collects them."),
+            ],
+            (false, _) => vec![
+                format!("git has no copy, and {size} is too much to keep"),
+                "for an undo: this CANNOT be undone.".to_string(),
+            ],
+        });
+        // DANGER, and `-y` never answers it.
+        self.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: crate::app::features::ref_actions::RefOp::DeleteUntracked { paths, keep },
+                lines,
+                danger: true,
+            },
+            false,
+        ));
+    }
+
+    /// The delete question was answered Yes. `keep`: the files go into a
+    /// commit for `U` first, and without one nothing is deleted. It runs
+    /// beside the UI: git reads every file it keeps, which takes seconds
+    /// for tens of megabytes.
+    pub(crate) fn execute_delete_untracked(&mut self, paths: Vec<String>, keep: bool) {
+        // Asked before the question too; a job may have started since.
+        if self.index_busy() {
+            return;
+        }
+        self.start_staging_job(StagingWork::DeleteUntracked { paths, keep, snapshot: Default::default() });
+    }
+
+    /// The job of a delete is over: the undo entry, and what to say.
+    /// `snapshot`: the commit that keeps the files (`keep`).
+    fn delete_untracked_ended(
+        &mut self,
+        paths: &[String],
+        keep: bool,
+        snapshot: Option<String>,
+        result: git::Result<()>,
+    ) -> String {
+        use crate::app::features::undo::{UndoAction, new_files_words};
+        let repo = self.repo_path.clone();
+        let what = new_files_words(paths);
+        // The files were kept: whatever came after, the undo has them.
+        if let Some(snapshot) = &snapshot {
+            self.undo.record(&repo, UndoAction::DeletedUntracked { snapshot: snapshot.clone(), paths: paths.to_vec() });
+            git::forget_interrupted_delete(&repo, snapshot);
+        }
+        match (result, keep, snapshot) {
+            // git failed while it removed them: some may be gone.
+            (Err(e), true, Some(_)) => format!("Error: {e}. What was deleted of {what}: U brings it back"),
+            (Err(e), true, None) => format!("Nothing deleted: {e}"),
+            (Err(e), false, _) => format!("Error: {e}"),
+            (Ok(()), false, _) => format!("Deleted {what} for good: too big to keep for an undo."),
+            (Ok(()), true, None) => NOTHING_TO_DELETE.into(),
+            (Ok(()), true, Some(_)) => format!("Deleted {what}. U: undo"),
+        }
     }
 
     /// `W`, in staging, the commit list and the stashes view: ask what to
@@ -3782,7 +4040,7 @@ mod tests {
         assert!(refusal(&app).contains("a.txt is staged"), "{}", refusal(&app));
         pick(&mut app, "n.txt");
         key(&mut app, KeyCode::Char('x'));
-        assert!(refusal(&app).contains("x does not delete it"), "{}", refusal(&app));
+        assert!(refusal(&app).contains("x does not delete it, d does"), "{}", refusal(&app));
         assert!(matches!(app.mode(), Mode::Staging));
 
         // The unstaged row of a.txt: asked, and No is an Enter away.
@@ -3839,6 +4097,359 @@ mod tests {
         key(&mut app, KeyCode::Char('U'));
         key(&mut app, KeyCode::Enter);
         assert_eq!((read("a.txt").as_deref(), read("b.txt")), (Some("staged\nnot staged\n"), None));
+        cleanup(&dir);
+    }
+
+    /// `d` deletes the untracked file or folder under the cursor after
+    /// a DANGER question, `D` every untracked file (inside a folder those
+    /// below it); `U` writes them again. Tracked files are refused and
+    /// never touched.
+    #[test]
+    fn d_deletes_untracked_files_after_a_danger_question_and_u_brings_them_back() {
+        let (mut app, dir) = with_folders("delete-untracked-keys");
+        std::fs::write(dir.join("lib/t.txt"), "changed\n").unwrap();
+        key(&mut app, KeyCode::Char('r'));
+        app.finish_staging_reading();
+        let there = |name: &str| dir.join(name).exists();
+        let refusal = |app: &App| app.staging.as_ref().unwrap().refusal.clone().unwrap_or_default();
+        let undo = |app: &mut App| {
+            key(app, KeyCode::Char('U'));
+            key(app, KeyCode::Enter);
+            app.finish_staging_reading();
+        };
+        let all = paths(&app);
+        assert_eq!(all, ["lib/t.txt", "lib/gen/", "lib/n.txt", "loose.txt", "new/"]);
+
+        // A file git knows: refused, nothing asked.
+        pick(&mut app, "lib/t.txt");
+        key(&mut app, KeyCode::Char('d'));
+        assert!(refusal(&app).contains("d deletes only untracked files"), "{}", refusal(&app));
+        assert!(matches!(app.mode(), Mode::Staging));
+
+        // The menu has the entry on an untracked row only.
+        use crate::app::models::ContextMenuAction::DeleteFile;
+        key(&mut app, KeyCode::Char('.'));
+        assert!(!app.context_menu.as_ref().unwrap().actions.contains(&DeleteFile));
+        key(&mut app, KeyCode::Esc);
+
+        // One file: asked from the menu, and No is an Enter away.
+        pick(&mut app, "loose.txt");
+        key(&mut app, KeyCode::Char('.'));
+        let menu = app.context_menu.as_mut().unwrap();
+        menu.selected = menu.actions.iter().position(|entry| *entry == DeleteFile).unwrap();
+        app.execute_context_menu_action();
+        let (text, danger, yes) = question(&app);
+        assert!(text.contains("Delete this untracked file?") && text.contains("loose.txt"), "{text}");
+        assert!(text.contains("U brings back") && danger && !yes, "{text}");
+        key(&mut app, KeyCode::Enter);
+        assert!(there("loose.txt"), "No: nothing happened");
+
+        key(&mut app, KeyCode::Char('d'));
+        key(&mut app, KeyCode::Char('y'));
+        assert_eq!(said(&app), "Deleted new file loose.txt. U: undo");
+        assert!(!there("loose.txt"));
+        assert!(git::list_stashes(&dir).unwrap().is_empty(), "the stash list is not used");
+        app.finish_staging_reading();
+        assert!(!paths(&app).contains(&"loose.txt".to_string()));
+
+        // Made anew since: the undo would overwrite it, so it is refused.
+        std::fs::write(dir.join("loose.txt"), "another\n").unwrap();
+        key(&mut app, KeyCode::Char('U'));
+        let refused = app.status_message.clone().unwrap_or_default();
+        assert!(refused.contains("loose.txt exists again"), "{refused}");
+        std::fs::remove_file(dir.join("loose.txt")).unwrap();
+        undo(&mut app);
+        assert_eq!(std::fs::read_to_string(dir.join("loose.txt")).unwrap(), "loose.txt\n");
+        assert_eq!(paths(&app), all);
+
+        // The row of a folder: all of it.
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Char('d'));
+        let (text, ..) = question(&app);
+        assert!(text.contains("Delete this untracked folder (4 files)?") && text.contains("new/"), "{text}");
+        key(&mut app, KeyCode::Char('y'));
+        assert!(!there("new"), "{}", said(&app));
+        app.finish_staging_reading();
+        undo(&mut app);
+        assert!(there("new/sub/deep/d.txt"));
+        assert_eq!(paths(&app), all);
+
+        // D inside a folder: what is below it, and the list is one up.
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Enter);
+        pick(&mut app, "new/sub/");
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Char('D'));
+        let (text, ..) = question(&app);
+        assert!(text.contains("(2 files)") && text.contains("in new/sub/"), "{text}");
+        key(&mut app, KeyCode::Char('y'));
+        app.finish_staging_reading();
+        assert!(!there("new/sub") && there("new/a.txt"));
+        assert_eq!(folder(&app).as_deref(), Some("new/"));
+        key(&mut app, KeyCode::Esc);
+
+        // D: every untracked file; the changed tracked one stays.
+        key(&mut app, KeyCode::Char('D'));
+        let (text, danger, yes) = question(&app);
+        assert!(text.contains("(5 files)") && text.contains("lib/gen/, lib/n.txt, loose.txt, new/"), "{text}");
+        assert!(danger && !yes);
+        key(&mut app, KeyCode::Char('y'));
+        assert_eq!(said(&app), "Deleted 4 new files and folders. U: undo");
+        app.finish_staging_reading();
+        assert_eq!(paths(&app), ["lib/t.txt"]);
+        assert_eq!(std::fs::read_to_string(dir.join("lib/t.txt")).unwrap(), "changed\n");
+
+        key(&mut app, KeyCode::Char('D'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), NOTHING_TO_DELETE);
+
+        undo(&mut app);
+        assert!(there("lib/gen/x.txt") && there("new/b.txt") && !there("new/sub"));
+        cleanup(&dir);
+    }
+
+    /// A delete over `delete_untracked_big_mb`: kept for the undo all the
+    /// same and the question says what stays in `.git`; with
+    /// `delete_untracked_big: "no_undo"` deleted for good, no undo entry.
+    #[test]
+    fn a_big_delete_says_what_it_costs_or_is_not_kept_at_all() {
+        let (mut app, dir) = with_folders("delete-untracked-big");
+        std::fs::write(dir.join("loose.txt"), vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        app.settings.resolved.delete_untracked_big_mb = Some(1);
+        pick(&mut app, "loose.txt");
+
+        key(&mut app, KeyCode::Char('d'));
+        let (text, ..) = question(&app);
+        assert!(text.contains("U brings back") && text.contains("2.0 MB stay in .git"), "{text}");
+        key(&mut app, KeyCode::Enter);
+
+        // A small one is kept whatever the setting says.
+        app.settings.resolved.delete_untracked_big = Some("no_undo".into());
+        pick(&mut app, "lib/n.txt");
+        key(&mut app, KeyCode::Char('d'));
+        let (text, ..) = question(&app);
+        assert!(text.contains("U brings back") && !text.contains(".git"), "{text}");
+        key(&mut app, KeyCode::Enter);
+
+        pick(&mut app, "loose.txt");
+        key(&mut app, KeyCode::Char('d'));
+        let (text, danger, yes) = question(&app);
+        assert!(text.contains("2.0 MB is too much") && text.contains("CANNOT be undone"), "{text}");
+        assert!(danger && !yes);
+        let entries = app.undo.entries().len();
+        key(&mut app, KeyCode::Char('y'));
+        assert!(said(&app).contains("for good"), "{}", said(&app));
+        assert!(!dir.join("loose.txt").exists());
+        assert_eq!(app.undo.entries().len(), entries, "nothing to undo");
+        assert!(dir.join("lib/n.txt").exists());
+        cleanup(&dir);
+    }
+
+    /// The delete runs beside the UI: the status row says so, nothing
+    /// else changes the files meanwhile, and a quit waits for it and
+    /// still writes the undo entry.
+    #[test]
+    fn a_delete_runs_as_a_job_that_holds_other_changes_and_survives_a_quit() {
+        let (mut app, dir) = with_folders("delete-untracked-job");
+        let refusal = |app: &App| app.staging.as_ref().unwrap().refusal.clone().unwrap_or_default();
+        let work = |snapshot: &std::sync::Arc<std::sync::OnceLock<String>>| StagingWork::DeleteUntracked {
+            paths: vec!["new/".into()],
+            keep: true,
+            snapshot: snapshot.clone(),
+        };
+        app.hold_staging_job(work(&Default::default()), std::time::Duration::from_secs(3));
+        let note = app.staging_job_note().unwrap();
+        assert!(note.starts_with("Deleting new folder new/\u{2026} 3 s"), "{note}");
+
+        pick(&mut app, "loose.txt");
+        for held in ['d', ' ', 'x', 'c'] {
+            key(&mut app, KeyCode::Char(held));
+            assert!(refusal(&app).starts_with("Deleting new folder new/: wait"), "{held}: {}", refusal(&app));
+            assert!(matches!(app.mode(), Mode::Staging), "{held}");
+        }
+        assert!(dir.join("loose.txt").exists());
+        app.staging_job = None;
+
+        // The real job, and q pressed twice while it runs.
+        let snapshot = Default::default();
+        app.staging_job = Some(StagingJob {
+            work: work(&snapshot),
+            started: std::time::Instant::now(),
+            counted: 0,
+            job: git::IndexJob::delete_untracked(&dir, vec!["new/".into()], true, snapshot.clone()),
+            quit_asked: false,
+        });
+        assert!(app.staging_job_holds_quit(), "the first q is held back");
+        assert!(refusal(&app).contains("q again to quit: nothing is deleted"), "{}", refusal(&app));
+        assert!(!app.staging_job_holds_quit(), "the second stops it, or waits for the removal, then quits");
+        // Stopped while git read the files: all are there, nothing is
+        // kept. Or the files were being removed already: all are gone
+        // and the undo entry has them. Never something in between.
+        let kept = app.undo.entries().last().map(|entry| entry.action.clone());
+        match snapshot.get().cloned() {
+            None => assert!(dir.join("new/sub/deep/d.txt").exists() && kept.is_none(), "{kept:?}"),
+            Some(hash) => {
+                assert!(!dir.join("new").exists());
+                assert_eq!(git::ref_hash(&dir, &format!("refs/ghh/deleting/{hash}")), None);
+                let paths = vec!["new/".to_string()];
+                assert_eq!(kept, Some(crate::app::features::undo::UndoAction::DeletedUntracked { snapshot: hash, paths }));
+            }
+        }
+        cleanup(&dir);
+    }
+
+    /// The undo of a deleted folder writes its files and nothing else: a
+    /// tracked file that came into the folder since stays, with its
+    /// changes.
+    #[test]
+    fn the_undo_of_a_deleted_folder_leaves_what_came_into_it_since() {
+        let (mut app, dir) = with_folders("delete-untracked-undo-folder");
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Char('d'));
+        key(&mut app, KeyCode::Char('y'));
+        app.finish_staging_reading();
+        assert!(!dir.join("new").exists());
+
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        commit(&dir, "new/tracked.txt", "came later");
+        std::fs::write(dir.join("new/tracked.txt"), "came later, changed\n").unwrap();
+        key(&mut app, KeyCode::Char('U'));
+        key(&mut app, KeyCode::Enter);
+        assert!(dir.join("new/sub/deep/d.txt").exists(), "{:?}", app.status_message);
+        assert_eq!(std::fs::read_to_string(dir.join("new/tracked.txt")).unwrap(), "came later, changed\n");
+        cleanup(&dir);
+    }
+
+    /// ghh was killed after the files were kept and while they were
+    /// removed: the commit its hidden ref names becomes the undo entry
+    /// when staging opens, and the files that are still there and the
+    /// same as their copy are removed. The index and the stash list are
+    /// never part of it.
+    #[test]
+    fn an_interrupted_delete_is_finished_when_staging_opens() {
+        let (mut app, dir) = with_folders("delete-untracked-interrupted");
+        run(&dir, &["add", "lib/n.txt"]);
+        // A whole delete, then the state of a killed one: no undo
+        // entry, the hidden ref still there, some files not removed.
+        pick(&mut app, "new/");
+        key(&mut app, KeyCode::Char('d'));
+        key(&mut app, KeyCode::Char('y'));
+        app.finish_staging_reading();
+        let entry = app.undo.entries().last().unwrap().clone();
+        let crate::app::features::undo::UndoAction::DeletedUntracked { snapshot, .. } = entry.action.clone() else {
+            panic!("{:?}", entry.action);
+        };
+        let pending = format!("refs/ghh/deleting/{snapshot}");
+        assert_eq!(git::ref_hash(&dir, &pending), None, "the ref goes with the undo entry");
+        run(&dir, &["update-ref", &pending, &snapshot]);
+        app.forget_undo_entry(&entry.id);
+        std::fs::create_dir_all(dir.join("new/sub")).unwrap();
+        std::fs::write(dir.join("new/a.txt"), "new/a.txt\n").unwrap();
+        std::fs::write(dir.join("new/sub/c.txt"), "written since\n").unwrap();
+
+        key(&mut app, KeyCode::Esc);
+        app.enter_staging();
+        assert_eq!(said(&app), "A delete that was interrupted is finished: new folder new/. U: undo");
+        app.finish_staging_reading();
+        assert_eq!(git::ref_hash(&dir, &pending), None);
+        assert!(git::list_stashes(&dir).unwrap().is_empty());
+        assert!(!dir.join("new/a.txt").exists(), "the same as its copy: deleted");
+        assert!(dir.join("new/sub/c.txt").exists(), "different by now: kept");
+        let state_of = |app: &App, path: &str| {
+            let files = &app.staging.as_ref().unwrap().all_files;
+            files.iter().find(|file| file.path == path).map(|file| file.stage_state.clone())
+        };
+        assert_eq!(state_of(&app, "lib/n.txt"), Some(git::StageState::Staged), "what was staged stays staged");
+
+        // The undo is refused while that file is in its way, then works.
+        key(&mut app, KeyCode::Char('U'));
+        let refused = app.status_message.clone().unwrap_or_default();
+        assert!(refused.contains("new/sub/c.txt exists again"), "{refused}");
+        std::fs::remove_file(dir.join("new/sub/c.txt")).unwrap();
+        key(&mut app, KeyCode::Char('U'));
+        key(&mut app, KeyCode::Enter);
+        for file in ["new/a.txt", "new/b.txt", "new/sub/c.txt", "new/sub/deep/d.txt"] {
+            assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap(), format!("{file}\n"));
+        }
+        cleanup(&dir);
+    }
+
+    /// The status row counts the files while git reads them, and Esc
+    /// stops the delete then: nothing is removed, nothing is kept.
+    #[test]
+    fn a_delete_counts_its_files_and_esc_stops_it_before_any_is_removed() {
+        let (mut app, dir) = with_folders("delete-untracked-stop");
+        let work = StagingWork::DeleteUntracked { paths: vec!["new/".into()], keep: true, snapshot: Default::default() };
+        app.hold_staging_job(work, std::time::Duration::from_secs(2));
+        app.staging_job.as_mut().unwrap().counted = 1200;
+        let note = app.staging_job_note().unwrap();
+        assert_eq!(note, "Deleting new folder new/\u{2026} 1200 files, 2 s  Esc: stop");
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(said(&app), "Delete stopped: nothing was deleted.");
+        assert!(app.staging_job.is_none() && dir.join("new/a.txt").exists());
+        assert!(app.undo.entries().is_empty());
+
+        // The job itself names every file it reads, and keeps the ignored one.
+        std::fs::write(dir.join(".git/info/exclude"), "*.log\n").unwrap();
+        std::fs::write(dir.join("new/x.log"), "ignored\n").unwrap();
+        let snapshot: std::sync::Arc<std::sync::OnceLock<String>> = Default::default();
+        let job = git::IndexJob::delete_untracked(&dir, vec!["new/".into()], true, snapshot.clone());
+        let mut counted = 0;
+        let ended = loop {
+            let (files, ended) = job.take();
+            counted = files.unwrap_or(counted);
+            match ended {
+                Some(ended) => break ended,
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
+        ended.unwrap();
+        assert_eq!(counted, 4);
+        assert_eq!(git::stash_new_files(&dir, snapshot.get().unwrap()).len(), 4);
+        assert!(dir.join("new/x.log").exists() && !dir.join("new/a.txt").exists());
+        cleanup(&dir);
+    }
+
+    /// `U` on a delete writes the files again beside the UI: the status
+    /// row says so, another undo of deleted files waits, the entry goes
+    /// when the files are back and stays when git failed.
+    #[test]
+    fn the_undo_of_a_delete_runs_as_a_job_and_keeps_its_entry_until_it_ends_well() {
+        use crate::app::features::undo::UndoAction;
+        let (mut app, dir) = with_folders("delete-untracked-undo-job");
+        for row in ["new/", "loose.txt"] {
+            pick(&mut app, row);
+            key(&mut app, KeyCode::Char('d'));
+            key(&mut app, KeyCode::Char('y'));
+            app.finish_staging_reading();
+        }
+        let entries = app.undo.entries().to_vec();
+        let UndoAction::DeletedUntracked { snapshot, paths } = entries[0].action.clone() else {
+            panic!("{:?}", entries[0].action);
+        };
+
+        // The restore of new/ runs: U (of loose.txt, the newest) waits.
+        let work = |snapshot: String| StagingWork::RestoreUntracked { id: entries[0].id.clone(), snapshot, paths: paths.clone() };
+        app.hold_staging_job(work(snapshot.clone()), std::time::Duration::from_secs(4));
+        assert_eq!(app.staging_job_note().unwrap(), "Restoring new folder new/\u{2026} 4 s  Esc: stop");
+        app.execute_undo(&entries[1].id);
+        let waits = app.staging.as_ref().unwrap().refusal.clone().unwrap_or_default();
+        assert!(waits.starts_with("Restoring new folder new/: wait"), "{waits}");
+        assert!(!dir.join("loose.txt").exists() && app.undo.entries().len() == 2);
+        app.staging_job = None;
+
+        // git fails (no such commit): the entry stays for another try.
+        app.start_staging_job(work("0000000000000000000000000000000000000000".into()));
+        let failed = app.status_message.clone().unwrap_or_default();
+        assert!(failed.starts_with("Undo failed: "), "{failed}");
+        assert_eq!(app.undo.entries().len(), 2);
+
+        // The real one, by its key: the files are back, the entry is gone.
+        app.execute_undo(&entries[0].id);
+        assert!(dir.join("new/sub/deep/d.txt").exists(), "{:?}", app.status_message);
+        let done = app.status_message.clone().unwrap_or_default();
+        assert!(done.starts_with("Undone: Restored new folder new/, not staged (s)."), "{done}");
+        assert_eq!(app.undo.entries().iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(), [entries[1].id.clone()]);
         cleanup(&dir);
     }
 }

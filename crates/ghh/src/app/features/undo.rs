@@ -139,6 +139,14 @@ pub enum UndoAction {
         /// As the status names them, from the root of the working tree.
         paths: Vec<String>,
     },
+    /// Staging: untracked files were deleted.
+    DeletedUntracked {
+        /// A stash-shaped commit that holds them
+        /// (`git::IndexJob::delete_untracked`), in no list.
+        snapshot: String,
+        /// The rows that were deleted: files, and folders with their `/`.
+        paths: Vec<String>,
+    },
     /// A stash was popped: it left the list, its changes are in the
     /// working tree. Its commit, and its message for putting it back.
     StashPopped {
@@ -201,6 +209,17 @@ pub(crate) fn files_words(paths: &[String]) -> String {
     }
 }
 
+/// The rows of a delete in staging: "new file n.txt", "new folder
+/// new/", "3 new files and folders".
+pub(crate) fn new_files_words(paths: &[String]) -> String {
+    match paths {
+        [one] if one.ends_with('/') => format!("new folder {one}"),
+        [one] => format!("new file {one}"),
+        _ if paths.iter().any(|path| path.ends_with('/')) => format!("{} new files and folders", paths.len()),
+        _ => format!("{} new files", paths.len()),
+    }
+}
+
 /// `refs/heads/x` → "branch x", `refs/tags/v1` → "tag v1".
 fn ref_words(full_ref: &str) -> String {
     match full_ref.strip_prefix("refs/tags/") {
@@ -259,6 +278,7 @@ impl UndoAction {
                 remote, full_ref, ..
             } => format!("Force-pushed {} to {remote}", ref_words(full_ref)),
             Self::Discarded { paths, .. } => format!("Discarded changes of {}", files_words(paths)),
+            Self::DeletedUntracked { paths, .. } => format!("Deleted {}", new_files_words(paths)),
             Self::StashPopped { hash, message } => {
                 format!("Popped stash {} \"{message}\"", short(hash))
             }
@@ -327,6 +347,7 @@ impl UndoAction {
             Self::StashDropped { hash, .. }
             | Self::StashPopped { hash, .. }
             | Self::Stashed { hash, .. }
+            | Self::DeletedUntracked { snapshot: hash, .. }
             | Self::StashApplied { stash: hash, .. } => Some(ChangesOf::Stash(hash.clone())),
             // What the discard threw away, and no more: of these files,
             // what the working tree had over the index (the second parent
@@ -390,6 +411,9 @@ impl UndoAction {
             Self::StashDropped { .. } => "Puts it back into the stash list.".into(),
             Self::Discarded { paths, .. } => {
                 format!("Puts the changes of {} back, not staged.", files_words(paths))
+            }
+            Self::DeletedUntracked { paths, .. } => {
+                format!("Writes {} again, not staged.", new_files_words(paths))
             }
             Self::StashPopped { .. } => {
                 "Puts it back into the stash list; the working tree stays as it is.".into()
@@ -540,6 +564,17 @@ impl UndoAction {
                     short(snapshot),
                     match &paths[..] {
                         [one] => one.as_str(),
+                        _ => "<the files>",
+                    }
+                ),
+            )],
+            Self::DeletedUntracked { snapshot, paths } => vec![step(
+                format!("write {} again, untracked; the index stays", new_files_words(paths)),
+                format!(
+                    "git restore --source={}^3 --worktree -- {}",
+                    short(snapshot),
+                    match &paths[..] {
+                        [one] if !one.ends_with('/') => one.as_str(),
                         _ => "<the files>",
                     }
                 ),
@@ -747,13 +782,17 @@ impl UndoAction {
                 commit(before),
                 short(after)
             ),
-            Self::Discarded { paths, .. } => {
+            Self::Discarded { paths, .. } | Self::DeletedUntracked { paths, .. } => {
+                let what = match self {
+                    Self::Discarded { .. } => "Changes that were not staged, in",
+                    _ => "New files git had no copy of:",
+                };
                 // A long list is not a line: the first few name it.
                 const NAMED: usize = 3;
                 let named = paths.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
                 match paths.len().saturating_sub(NAMED) {
-                    0 => format!("Changes that were not staged, in {named}"),
-                    more => format!("Changes that were not staged, in {named} and {more} more"),
+                    0 => format!("{what} {named}"),
+                    more => format!("{what} {named} and {more} more"),
                 }
             }
         }
@@ -783,7 +822,7 @@ impl UndoAction {
             // A dropped or popped stash is on no ref at all.
             Self::StashDropped { hash, .. } | Self::StashPopped { hash, .. } => Some(hash),
             // A snapshot is on no ref either.
-            Self::Discarded { snapshot, .. } => Some(snapshot),
+            Self::Discarded { snapshot, .. } | Self::DeletedUntracked { snapshot, .. } => Some(snapshot),
             Self::TagDeleted { object, .. } | Self::RemoteDeleted { object, .. } => Some(object),
             Self::Switched {
                 snapshot: Some(snapshot),
@@ -993,6 +1032,17 @@ impl UndoAction {
                     changed.path
                 ))
             }
+            Self::DeletedUntracked { snapshot, .. } => {
+                if git::commit_summary(repo, snapshot).is_none() {
+                    return Some(format!("its snapshot {} is no longer in the repository", short(snapshot)));
+                }
+                // The undo writes the files as they were: one made anew
+                // at the same place would be overwritten.
+                let root = git::worktree_root(repo)?;
+                let (again, _) = (git::stash_new_files(repo, snapshot).into_iter())
+                    .find(|(path, _)| root.join(path).symlink_metadata().is_ok())?;
+                Some(format!("{again} exists again: the undo would overwrite it"))
+            }
             Self::TagRenamed { old, new } => {
                 if git::tag_object(repo, new).is_none() {
                     Some(format!("tag {new} does not exist any more"))
@@ -1201,6 +1251,10 @@ impl UndoAction {
             Self::Discarded { snapshot, paths } => {
                 git::restore_worktree(repo, Some(snapshot), paths)?;
                 Ok(format!("The changes of {} are back, not staged (s).", files_words(paths)))
+            }
+            Self::DeletedUntracked { snapshot, paths } => {
+                git::restore_deleted_untracked(repo, snapshot)?;
+                Ok(format!("Restored {}, not staged (s).", new_files_words(paths)))
             }
             Self::Amended { branch, before, .. } => {
                 git::reset_soft(repo, before)?;
@@ -1506,6 +1560,12 @@ impl App {
         if let Some(staging) = self.staging.as_mut() {
             staging.status_msg = None;
         }
+        // Before the question, not after it: a delete or a restore that
+        // runs changes the files this undo would check and write.
+        let of_a_delete = self.undo.get(id).is_some_and(|entry| matches!(entry.action, UndoAction::DeletedUntracked { .. }));
+        if of_a_delete && self.index_busy() {
+            return;
+        }
         let Some(entry) = self.undo.get(id) else {
             return;
         };
@@ -1562,8 +1622,25 @@ impl App {
             self.refresh_undo_view();
             return;
         };
+        // A delete or a restore that runs changes the files this undo
+        // would check and write.
+        if matches!(entry.action, UndoAction::DeletedUntracked { .. }) && self.index_busy() {
+            return;
+        }
         if let Some(reason) = entry.action.blocked(&self.repo_path) {
             self.status_message = Some(format!("Cannot undo: {reason}."));
+            return;
+        }
+        // Deleted files are written again beside the UI, which takes
+        // seconds for thousands of them; the entry is removed when they
+        // are back (`staging_job_ended`).
+        if let UndoAction::DeletedUntracked { snapshot, paths } = &entry.action {
+            let work = crate::app::features::staging::StagingWork::RestoreUntracked {
+                id: entry.id.clone(),
+                snapshot: snapshot.clone(),
+                paths: paths.clone(),
+            };
+            self.start_staging_job(work);
             return;
         }
         // On the remote: in the background; the entry is removed when the

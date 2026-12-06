@@ -162,6 +162,10 @@ impl App {
         let discardable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
             file.stage_state == git::StageState::Unstaged && file.status_char != 'U'
         });
+        // What the stash popup can take alone: not a nested repository.
+        let stashable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
+            file.stage_state != git::StageState::NestedRepo
+        });
         let inside = staging.is_some_and(|staging| staging.folder().is_some());
         let mut actions = Vec::new();
         if let Some(file) = file {
@@ -183,6 +187,9 @@ impl App {
                 actions.push(ContextMenuAction::StageFile);
                 if discardable {
                     actions.push(ContextMenuAction::DiscardFile);
+                }
+                if stashable {
+                    actions.push(ContextMenuAction::StashFile);
                 }
             } else if pane.all_row {
                 // The file that is shown alone: back to all of them.
@@ -397,6 +404,7 @@ impl App {
             | ContextMenuAction::ShowAllFiles
             | ContextMenuAction::StageFile
             | ContextMenuAction::DiscardFile
+            | ContextMenuAction::StashFile
             | ContextMenuAction::OpenFolder
             | ContextMenuAction::OpenInEditor => self.run_file_menu_action(action),
             // What Esc does in the folder the list stands in. Not the key
@@ -483,6 +491,12 @@ impl App {
                     let key = if action == ContextMenuAction::StageFile { ' ' } else { 'x' };
                     self.pick_files_row(row);
                     self.process_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+                }
+            }
+            ContextMenuAction::StashFile => {
+                if let Some(row) = row {
+                    self.pick_files_row(row);
+                    self.request_stash(true);
                 }
             }
             // What Enter does on the row of a folder.

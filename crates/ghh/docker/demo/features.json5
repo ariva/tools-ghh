@@ -186,7 +186,7 @@
           id: "stash-changes",
           title: "Stash your changes without leaving ghh",
           keys: "`W` in staging",
-          text: "`W` in staging puts the staged and not staged changes into a stash, as `git stash` does: a new file goes along only when it is staged. A popup asks for a name and whether to take only what is staged. `S` shows the stash; `p` there puts it back.",
+          text: "`W` in staging puts the staged and not staged changes into a stash, as `git stash` does: a new file goes along only when it is staged. A popup asks for a name and what to take: all changes, the new files too, only what is staged, or only the file under the cursor. `W` in the commit list and in the stashes view asks the same. `S` shows the stash; `p` there puts it back.",
           stills: [
             { file: "stash-popup.png", alt: "W in staging: a name for the stash, all changes or only the staged ones" },
             { file: "stash-done.png", alt: "The changes are stashed; the new file that was not staged stays" },

@@ -167,6 +167,8 @@ impl App {
                     Err(e) => format!("Reload error: {e}"),
                 });
             }
+            // A new stash of the uncommitted changes, as in staging.
+            KeyCode::Char('W') => self.request_stash(false),
             KeyCode::Char('a') => {
                 if let Some(entry) = stash.selected().cloned() {
                     self.execute_stash_apply(entry, false);

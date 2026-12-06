@@ -11,7 +11,7 @@
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
 use crate::app::features::undo::UndoAction;
-use crate::app::models::{ConfirmAction, Mode};
+use crate::app::models::{ConfirmAction, Mode, StashWhat};
 use crate::git::{self, RefGroup};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -224,10 +224,10 @@ pub enum ChoiceAction {
     RenameTag {
         old: String,
     },
-    /// Staging: stash everything uncommitted, or only what is staged;
-    /// the input is the name of the stash, empty = the one ghh gives it.
+    /// `W`: stash `what`; the input is the name of the stash, empty =
+    /// the one ghh gives it.
     Stash {
-        staged_only: bool,
+        what: StashWhat,
     },
     /// Staging: the URL of the submodule to be made of `path`, picked
     /// from the remotes of that repository (`from` is the remote's name).
@@ -1300,9 +1300,9 @@ impl App {
                 );
                 self.after_ref_change(format!("Renamed tag {old} to {text}. U: undo"));
             }
-            ChoiceAction::Stash { staged_only } => {
+            ChoiceAction::Stash { what } => {
                 self.close_choice();
-                self.execute_stash(&text, staged_only);
+                self.execute_stash(&text, what);
             }
             ChoiceAction::SubmoduleUrl { path, url, from } => {
                 self.close_choice();

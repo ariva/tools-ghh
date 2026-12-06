@@ -594,13 +594,25 @@ numbered 0, above the newest commit:
   not committed yet is taken back the same way.
 - In staging: `W` stashes the staged and the not staged changes, as
   `git stash` does: a new file goes along only when it is staged, the
-  other new files stay. Only new files and none staged: nothing to
-  stash, and it says so. A popup asks for a name; left
+  other new files stay. A popup asks for a name; left
   empty the stash is named `ghh: stash of <branch>`. `Cancel` or `Esc`
-  stashes nothing. With something staged the popup has a second answer,
-  "Stash staged changes only" (`git stash push --staged`, git 2.35 or
-  later): what is not staged and new files stay where they are. "Stash
-  all changes" is preselected. When git refuses (a git older than 2.35;
+  stashes nothing. The popup has more answers, each only when it has
+  something to take:
+  - "Stash all changes and new files" (`git stash push -u`): the new
+    files that are not staged go along too; ignored files never do.
+    With only new files in the working tree it is the first answer.
+  - "Stash staged changes only" (`git stash push --staged`, git 2.35 or
+    later): what is not staged and new files stay where they are.
+  - "Stash only `<path>`": the file under the cursor alone, or the
+    folder of new files there. A file with staged and not staged
+    changes goes whole (the popup says so); what else is staged stays
+    staged. The menu of the file (`.` or a right click) has it as
+    "Stash this file…" and opens the popup on this answer. For several
+    files: stage them, then "Stash staged changes only".
+
+  The first answer is preselected. `W` in the commit list and in the
+  stashes view opens the same popup, without the answer for one file.
+  When git refuses (a git older than 2.35;
   a file with staged and unstaged changes in the same lines) a popup
   says why and shows what git said, and nothing is changed: no stash is made, the
   changes stay as they were. Staging stays open and says what was stashed; `S`
@@ -916,9 +928,10 @@ per-file stat).
 | `p` | pop: apply, then remove (asks first; kept if it conflicts). `U` puts the stash back into the list; the files keep what the pop wrote |
 | `d` | drop without applying (DANGER confirm, default No) |
 | `r` | reload list |
+| `W` | a new stash of the uncommitted changes: asks for a name and what to take; the new stash is the first of the list |
 | `Esc`, `Backspace` | back |
 
-A stash is made in staging: `W` there stashes the uncommitted changes
+`W` makes a stash in staging and in the commit list too
 (see [Uncommitted changes](#uncommitted-changes-row-0)).
 
 Mouse: click selects / focuses, a double click on a stash asks to pop it

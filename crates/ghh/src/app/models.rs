@@ -171,6 +171,21 @@ impl ConfirmAction {
     }
 }
 
+/// What a stash made with `W` takes out of the working tree.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StashWhat {
+    /// What a plain `git stash` takes: the staged and unstaged changes
+    /// of tracked files, a new file only when it is staged.
+    Changes,
+    /// The same and every untracked file (`-u`); ignored files stay.
+    WithNewFiles,
+    /// Only what is staged; the undo puts it back staged.
+    Staged,
+    /// One file, or one folder of new files (its path ends in `/`): the
+    /// staged and the unstaged part together.
+    Path(String),
+}
+
 /// The screen or popup that has the keys. The modes are kept on a stack
 /// (`app/nav.rs`); the top one is the active one.
 #[derive(Debug, Clone, PartialEq)]
@@ -501,6 +516,8 @@ pub enum ContextMenuAction {
     StageFile,
     /// Staging, on a file with unstaged changes: what `x` does.
     DiscardFile,
+    /// Staging: the stash popup of `W`, on the answer for this file.
+    StashFile,
     /// Staging, on the row of an untracked folder: what `Enter` does.
     OpenFolder,
     /// Staging, inside a folder: what `Esc` does.
@@ -586,6 +603,7 @@ impl ContextMenuAction {
             | Self::ShowAllFiles
             | Self::StageFile
             | Self::DiscardFile
+            | Self::StashFile
             | Self::OpenFolder
             | Self::FolderUp
             | Self::OpenInEditor => "file",
@@ -630,6 +648,7 @@ impl ContextMenuAction {
             Self::ShowAllFiles => "Show all files",
             Self::StageFile => "Stage / unstage  Space",
             Self::DiscardFile => "Discard changes  x",
+            Self::StashFile => "Stash this file\u{2026}  W",
             Self::OpenFolder => "Open folder  Enter",
             Self::FolderUp => "Up one folder  Esc",
             Self::OpenInEditor => "Open in editor",

@@ -801,6 +801,22 @@ pub fn stash_changes(repo_path: &Path, message: &str) -> Result<Option<String>> 
     Ok(after.filter(|hash| Some(hash) != before.as_ref()))
 }
 
+/// Stash one file, or one folder (`dir/`) with all below it: its staged
+/// and unstaged changes together, and the file itself when git does not
+/// know it yet. Every other change stays as it is, staged ones staged.
+/// The hash of the stash made, `None` when the path has no change.
+pub fn stash_path(repo_path: &Path, message: &str, path: &str) -> Result<Option<String>> {
+    let before = ref_hash(repo_path, "refs/stash");
+    // -u: without it git refuses the path of an untracked file ("did not
+    // match any file(s) known to git"). For a tracked file it changes nothing.
+    git(
+        repo_path,
+        &["--literal-pathspecs", "stash", "push", "-u", "-m", message, "--", path],
+    )?;
+    let after = ref_hash(repo_path, "refs/stash");
+    Ok(after.filter(|hash| Some(hash) != before.as_ref()))
+}
+
 /// Stash only what is staged (`git stash push --staged`, git 2.35 and
 /// later); the rest of the working tree stays. The hash of the stash
 /// made, `None` when nothing was staged. An error means nothing changed.
@@ -1328,6 +1344,37 @@ mod tests {
                 .unwrap()
                 .contains("exists already")
         );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A stash of one path takes that file whole, a new file or a folder
+    /// of new files too, and leaves every other change, staged or not.
+    #[test]
+    fn one_path_is_stashed_and_the_rest_stays() {
+        let dir = repo("stash-path");
+        let status = |dir: &Path| git(dir, &["status", "--porcelain"]).unwrap();
+        assert_eq!(stash_path(&dir, "nothing", "a.txt").unwrap(), None, "no change of the path");
+
+        std::fs::write(dir.join("a.txt"), "staged\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("a.txt"), "and not staged\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "edited\n").unwrap();
+        run(&dir, &["add", "b.txt"]);
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        std::fs::create_dir(dir.join("dir")).unwrap();
+        std::fs::write(dir.join("dir/inside.txt"), "new\n").unwrap();
+
+        let stash = stash_path(&dir, "one", "a.txt").unwrap().unwrap();
+        assert_eq!(status(&dir), "M  b.txt\n?? dir/\n?? new.txt\n", "both parts of a.txt went");
+        assert!(stash_path(&dir, "new", "new.txt").unwrap().is_some());
+        assert!(stash_path(&dir, "folder", "dir/").unwrap().is_some());
+        assert_eq!(status(&dir), "M  b.txt\n");
+        assert!(!dir.join("dir").exists());
+
+        // Each comes back by its hash; a.txt as it was in the working tree.
+        stash_pop_hash(&dir, &stash).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "and not staged\n");
+        assert_eq!(super::super::list_stashes(&dir).unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

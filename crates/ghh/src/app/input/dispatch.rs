@@ -729,6 +729,8 @@ impl App {
             // w is push, as in the branches view: here the current branch
             // up to the selected commit.
             KeyCode::Char('w') => self.ask_push_up_to_selected(),
+            // W stashes the uncommitted changes, as in staging.
+            KeyCode::Char('W') => self.request_stash(false),
             // R reverts the selected commit: a new commit on top, asked first.
             KeyCode::Char('R') => self.ask_revert(),
             // D deletes the selected commit from the branch, asked first.

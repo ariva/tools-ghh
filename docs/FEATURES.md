@@ -132,7 +132,7 @@ Commit, edit and squash messages are written in one editor. Type as usual; `Esc`
 
 Keys: `W` in staging
 
-`W` in staging puts the staged and not staged changes into a stash, as `git stash` does: a new file goes along only when it is staged. A popup asks for a name and whether to take only what is staged. `S` shows the stash; `p` there puts it back.
+`W` in staging puts the staged and not staged changes into a stash, as `git stash` does: a new file goes along only when it is staged. A popup asks for a name and what to take: all changes, the new files too, only what is staged, or only the file under the cursor. `W` in the commit list and in the stashes view asks the same. `S` shows the stash; `p` there puts it back.
 
 <p><img src="assets/features/stash-popup.png" alt="W in staging: a name for the stash, all changes or only the staged ones" width="860"></p>
 

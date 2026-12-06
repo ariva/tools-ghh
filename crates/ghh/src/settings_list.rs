@@ -824,7 +824,7 @@ mod tests {
         let example = std::fs::read_to_string(dir.join("ghh-settings.example.json")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let parsed: Value = json5::from_str(&example).unwrap();
-        let entry = &parsed["repos"]["example-repo"];
+        let entry = &parsed["repos/example-repo-1a2b3c4d.json"];
         fn leaves(value: &Value, path: String, out: &mut Vec<String>) {
             match value.as_object() {
                 Some(object) => {

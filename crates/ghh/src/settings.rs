@@ -1,10 +1,13 @@
-//! Settings persistence: global `~/.config/ghh/ghh-settings.json`
-//! plus a per-repo `.ghh-settings.json` override.
+//! Settings persistence: global `~/.config/ghh/ghh-settings.json`, one
+//! file per repository beside it (`repos/<name>-<hash>.json`) and a
+//! per-repo `.ghh-settings.json` override inside the repository.
 //!
 //! Merge order (later wins, field by field): built-in defaults ← global
-//! `defaults` ← global `repos[<key>]` ← local `.ghh-settings.json` ←
+//! `defaults` ← the repository's file ← local `.ghh-settings.json` ←
 //! global `overrides`.
-//! The repo key is the repository directory name.
+//! `<name>` is the repository directory name, `<hash>` is `repo_hash` of
+//! its path. A repository that was moved finds its file again
+//! (`find_repo_file`).
 //!
 //! All of them can be changed in the Options view (`settings_list.rs` is
 //! the list it shows). A file somebody else changed is read again while
@@ -562,7 +565,9 @@ pub struct SettingsFile {
     /// The build that first wrote the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<AppInfo>,
-    /// God level: applied AFTER everything else (defaults, repo entry,
+    /// What is for no repository in particular. Written by hand.
+    pub global: GlobalSettings,
+    /// God level: applied AFTER everything else (defaults, the repository's file,
     /// local file) — one place to force a setting across all repos.
     /// Seeded empty so the section is always visible; field order puts it
     /// right before the defaults (debug/logs) block in the written file.
@@ -571,22 +576,39 @@ pub struct SettingsFile {
     /// Applied to every repository. Written by hand; the app never
     /// writes into it.
     pub defaults: RepoSettings,
-    /// One entry per repository, keyed by its directory name. The app
-    /// writes these.
+    /// Where the settings of the repositories stood before each had a
+    /// file of its own, keyed by directory name. Still read, so that
+    /// they can be moved to their files (`move_old_entries`); never
+    /// written.
+    #[serde(skip_serializing)]
     pub repos: BTreeMap<String, RepoSettings>,
 }
 
+/// The `global` section: settings that no repository has a value of its
+/// own for. Read from the global file only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalSettings {
+    /// Days the settings file of a repository whose folder is gone stays
+    /// in `lost/` before it is deleted. `0`: never deleted. Default 180.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_days: Option<u32>,
+}
+
+/// `global.lost_days` when the file does not say.
+const LOST_DAYS: u32 = 180;
+
 /// The full merge, one place: built-in defaults ← global `defaults` ←
-/// global `repos[<key>]` ← local file ← global `overrides` (god level).
+/// the repository's file ← local file ← global `overrides` (god level).
 /// Later wins, field by field.
 pub fn resolve(
     global: &SettingsFile,
-    repo_key: &str,
+    repo: Option<&RepoSettings>,
     local: Option<&RepoSettings>,
 ) -> RepoSettings {
     let mut resolved = RepoSettings::default();
     resolved.overlay(&global.defaults);
-    if let Some(repo) = global.repos.get(repo_key) {
+    if let Some(repo) = repo {
         resolved.overlay(repo);
     }
     if let Some(local) = local {
@@ -604,10 +626,17 @@ pub fn resolve(
 pub struct Settings {
     /// Empty in unit tests of the app: nothing is read or written then.
     global_path: PathBuf,
+    /// The file of this repository beside the global one
+    /// (`repos/<name>-<hash>.json`), whether it exists or not.
+    repo_file: PathBuf,
     /// `<repo>/.ghh-settings.json`, whether it exists or not.
     local_path: PathBuf,
-    /// Directory name of the repository: its key in `repos` of the
-    /// global file.
+    /// `<git dir>/ghh/id`: where the name of `repo_file` is written, so
+    /// that the repository finds it again after a move. `None` outside a
+    /// repository and where no file is read.
+    mark: Option<PathBuf>,
+    /// Directory name of the repository: the first part of the name of
+    /// its file.
     pub repo_key: String,
     /// Effective settings for this repo after the full merge.
     pub resolved: RepoSettings,
@@ -619,9 +648,10 @@ pub struct Settings {
     /// What the files resolved to when last read or written. A setting
     /// whose value in the running program differs was changed here.
     pub on_file: RepoSettings,
-    /// Modification time and size of the two files when last read or
-    /// written: another value means somebody else wrote them.
-    stamps: [FileStamp; 2],
+    /// Modification time and size of the three files (global, the
+    /// repository's, local) when last read or written: another value
+    /// means somebody else wrote them.
+    stamps: [FileStamp; 3],
 }
 
 /// Modification time and size of a file; `None` when it is not there.
@@ -637,7 +667,7 @@ fn file_stamp(path: &Path) -> FileStamp {
 pub struct Layers {
     /// Global file, `defaults`.
     pub defaults: RepoSettings,
-    /// Global file, `repos[<this repository>]`.
+    /// The file of this repository beside the global one.
     pub repo: RepoSettings,
     /// `<repo>/.ghh-settings.json`.
     pub local: RepoSettings,
@@ -648,10 +678,10 @@ pub struct Layers {
 impl Layers {
     /// The four sections as the files have them; one that is missing is
     /// empty.
-    fn of(global: &SettingsFile, repo_key: &str, local: Option<&RepoSettings>) -> Self {
+    fn of(global: &SettingsFile, repo: Option<&RepoSettings>, local: Option<&RepoSettings>) -> Self {
         Self {
             defaults: global.defaults.clone(),
-            repo: global.repos.get(repo_key).cloned().unwrap_or_default(),
+            repo: repo.cloned().unwrap_or_default(),
             local: local.cloned().unwrap_or_default(),
             overrides: global.overrides.clone().unwrap_or_default(),
         }
@@ -717,15 +747,52 @@ pub fn global_settings_path() -> PathBuf {
         .join("ghh-settings.json")
 }
 
-/// The `path` of every repository entry of the global settings file:
-/// where ghh was used before the list of recent repositories existed.
-/// Nothing in unit tests, which read no file of the developer.
+/// The folder of the files of the repositories, and the one where the
+/// file of a repository whose folder is gone waits: `repos/` and `lost/`
+/// beside the global file.
+fn repo_dirs(global_path: &Path) -> (PathBuf, PathBuf) {
+    let dir = global_path.parent().unwrap_or(Path::new("."));
+    (dir.join("repos"), dir.join("lost"))
+}
+
+/// Name of the settings file of the repository `key` (its directory
+/// name) at `path`.
+fn repo_file_name(key: &str, path: &str) -> String {
+    format!("{key}-{}.json", repo_hash(path))
+}
+
+/// The settings files in `dir` with what they hold; one that cannot be
+/// read is left out.
+fn repo_files(dir: &Path) -> Vec<(PathBuf, RepoSettings)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    (entries.flatten().map(|entry| entry.path()))
+        .filter(|file| file.extension().is_some_and(|extension| extension == "json"))
+        .filter_map(|file| Some((read_json(&file)?, file)).map(|(entry, file)| (file, entry)))
+        .collect()
+}
+
+/// An absolute `path` where nothing is: the repository is gone. One
+/// without a path, or with a path that is not absolute, cannot be
+/// checked and counts as there.
+fn is_gone(entry: &RepoSettings) -> bool {
+    (entry.path.as_deref().map(Path::new)).is_some_and(|path| path.is_absolute() && !path.exists())
+}
+
+/// The `path` of every repository ghh has settings of: where ghh was
+/// used before the list of recent repositories existed. Nothing in unit
+/// tests, which read no file of the developer.
 pub fn known_repo_paths() -> Vec<String> {
     if cfg!(test) {
         return Vec::new();
     }
-    let file: SettingsFile = read_json(&global_settings_path()).unwrap_or_default();
-    file.repos.into_values().filter_map(|entry| entry.path).collect()
+    let global_path = global_settings_path();
+    let old: SettingsFile = read_json(&global_path).unwrap_or_default();
+    (repo_files(&repo_dirs(&global_path).0).into_iter().map(|(_, entry)| entry))
+        .chain(old.repos.into_values())
+        .filter_map(|entry| entry.path)
+        .collect()
 }
 
 // ── what is written: only what differs from the inherited values ────────────
@@ -878,337 +945,246 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     entry
 }
 
-// ── surgical writes (comment-preserving) ─────────────────────────────────────
+// ── the files of the repositories: written, moved, found again ──────────────
 
-/// Minimal JSON5 scanner: just enough to find the byte span of one
-/// `repos.<key>` entry so saves can splice it without touching (and thus
-/// without destroying comments in) the rest of the file.
-struct Json5Scanner<'a> {
-    bytes: &'a [u8],
-    /// Byte offset of the next byte to look at.
-    pos: usize,
+/// `value` as the whole of `file`, pretty JSON. Written beside it and
+/// moved over it, so a quit meanwhile leaves no half file. False when it
+/// could not be written.
+fn write_whole<T: Serialize>(file: &Path, value: &T) -> bool {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let new = file.with_extension(format!("json.{}", std::process::id()));
+    let written = serde_json::to_string_pretty(value)
+        .is_ok_and(|json| std::fs::write(&new, json).and_then(|()| std::fs::rename(&new, file)).is_ok());
+    if !written {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
 }
 
-impl<'a> Json5Scanner<'a> {
-    fn new(text: &'a str, pos: usize) -> Self {
-        Self {
-            bytes: text.as_bytes(),
-            pos,
-        }
+/// Write the name of the repository's settings file into the mark
+/// (`<git dir>/ghh/id`), unless it says so already. A git directory
+/// that cannot be written has no mark; the file is then found by its
+/// path only.
+fn write_mark(mark: &Path, repo_file: &Path) {
+    let Some(name) = repo_file.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+        return;
+    };
+    if std::fs::read_to_string(mark).is_ok_and(|text| text.trim() == name) {
+        return;
     }
-
-    /// The byte at `pos`; `None` at the end of the text.
-    fn cur(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+    if let Some(dir) = mark.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
-
-    /// Skip whitespace and // or /* */ comments.
-    fn skip_trivia(&mut self) {
-        loop {
-            match self.cur() {
-                Some(byte) if byte.is_ascii_whitespace() => self.pos += 1,
-                Some(b'/') if self.bytes.get(self.pos + 1) == Some(&b'/') => {
-                    while self.cur().is_some_and(|byte| byte != b'\n') {
-                        self.pos += 1;
-                    }
-                }
-                Some(b'/') if self.bytes.get(self.pos + 1) == Some(&b'*') => {
-                    self.pos += 2;
-                    while self.pos < self.bytes.len()
-                        && !(self.bytes[self.pos] == b'*'
-                            && self.bytes.get(self.pos + 1) == Some(&b'/'))
-                    {
-                        self.pos += 1;
-                    }
-                    self.pos = (self.pos + 2).min(self.bytes.len());
-                }
-                _ => return,
-            }
-        }
-    }
-
-    /// Skip a string; `pos` sits on the opening quote.
-    fn skip_string(&mut self) {
-        let quote = self.bytes[self.pos];
-        self.pos += 1;
-        while let Some(byte) = self.cur() {
-            // A backslash takes the next byte with it, so an escaped
-            // quote does not end the string.
-            self.pos += if byte == b'\\' { 2 } else { 1 };
-            if byte == quote {
-                return;
-            }
-        }
-    }
-
-    /// Skip one value (object/array/string/scalar); `pos` sits at its start.
-    fn skip_value(&mut self) {
-        match self.cur() {
-            Some(b'{') | Some(b'[') => {
-                let mut depth = 0usize;
-                while let Some(byte) = self.cur() {
-                    match byte {
-                        b'{' | b'[' => {
-                            depth += 1;
-                            self.pos += 1;
-                        }
-                        b'}' | b']' => {
-                            depth -= 1;
-                            self.pos += 1;
-                            if depth == 0 {
-                                return;
-                            }
-                        }
-                        // Strings and comments are stepped over whole: a
-                        // brace inside one must not be counted.
-                        b'"' | b'\'' => self.skip_string(),
-                        b'/' => {
-                            let before = self.pos;
-                            self.skip_trivia();
-                            if self.pos == before {
-                                self.pos += 1; // lone slash — malformed, move on
-                            }
-                        }
-                        _ => self.pos += 1,
-                    }
-                }
-            }
-            Some(b'"') | Some(b'\'') => self.skip_string(),
-            _ => {
-                // Scalar: number, bool, null, identifier-ish.
-                while let Some(byte) = self.cur() {
-                    if byte.is_ascii_whitespace() || matches!(byte, b',' | b'}' | b']' | b'/') {
-                        return;
-                    }
-                    self.pos += 1;
-                }
-            }
-        }
-    }
-
-    /// Read an object key (quoted or bare identifier).
-    fn read_key(&mut self) -> Option<String> {
-        self.skip_trivia();
-        match self.cur()? {
-            quote @ (b'"' | b'\'') => {
-                let start = self.pos + 1;
-                self.skip_string();
-                // The key is what lies between the quotes; none when the
-                // string was never closed.
-                std::str::from_utf8(&self.bytes[start..self.pos.saturating_sub(1)])
-                    .ok()
-                    .map(str::to_owned)
-                    .filter(|_| self.bytes.get(self.pos.saturating_sub(1)) == Some(&quote))
-            }
-            _ => {
-                let start = self.pos;
-                while self.cur().is_some_and(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-' | b'.')
-                }) {
-                    self.pos += 1;
-                }
-                (self.pos > start)
-                    .then(|| String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned())
-            }
-        }
-    }
+    let _ = std::fs::write(mark, format!("{name}\n"));
 }
 
-/// Entries of the object whose `{` sits at `start`:
-/// (key, key_start, value byte range). None = shape not understood.
-fn object_entries(
-    text: &str,
-    start: usize,
-) -> Option<Vec<(String, usize, std::ops::Range<usize>)>> {
-    if text.as_bytes().get(start) != Some(&b'{') {
-        return None;
+/// The file name the mark holds; `None` when there is no mark or when
+/// it holds something that is no plain file name.
+fn read_mark(mark: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(mark).ok()?;
+    let name = text.trim();
+    let plain = Path::new(name).file_name().is_some_and(|file| file == name) && name.ends_with(".json");
+    plain.then(|| name.to_string())
+}
+
+/// Move each entry of the old `repos` section of the global file to a
+/// file of its own (ticket G-0051). A file that is there already is
+/// kept as it is. The old text is copied to `ghh-settings.json.bak`
+/// first, once. True when every entry has its file: the caller then
+/// writes the global file without the section.
+fn move_old_entries(global_path: &Path, global: &SettingsFile) -> bool {
+    if global.repos.is_empty() {
+        return false;
     }
-    let mut scanner = Json5Scanner::new(text, start + 1);
-    let mut entries = Vec::new();
-    loop {
-        scanner.skip_trivia();
-        match scanner.cur()? {
-            b'}' => return Some(entries),
-            b',' => scanner.pos += 1,
-            _ => {
-                let key_start = scanner.pos;
-                let key = scanner.read_key()?;
-                scanner.skip_trivia();
-                if scanner.cur()? != b':' {
-                    return None;
-                }
-                scanner.pos += 1;
-                scanner.skip_trivia();
-                let value_start = scanner.pos;
-                scanner.skip_value();
-                entries.push((key, key_start, value_start..scanner.pos));
-            }
+    let backup = global_path.with_extension("json.bak");
+    if !backup.exists() && std::fs::copy(global_path, &backup).is_err() {
+        tracing::warn!("settings: {} not written, the `repos` section stays", backup.display());
+        return false;
+    }
+    let repos = repo_dirs(global_path).0;
+    for (key, entry) in &global.repos {
+        // Without a path the key is all that names the repository.
+        let file = repos.join(repo_file_name(key, entry.path.as_deref().unwrap_or(key)));
+        if !file.exists() && !write_whole(&file, entry) {
+            tracing::warn!("settings: {} not written, the `repos` section stays", file.display());
+            return false;
         }
     }
+    tracing::info!(
+        "settings: {} entries of the `repos` section moved to {}, the old file is {}",
+        global.repos.len(),
+        repos.display(),
+        backup.display()
+    );
+    true
 }
 
-/// Leading whitespace of the line containing `pos`.
-fn line_indent(text: &str, pos: usize) -> String {
-    let line_start = text[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    text[line_start..]
-        .chars()
-        .take_while(|c| *c == ' ' || *c == '\t')
-        .collect()
-}
-
-/// Re-indent a pretty-printed JSON block: first line untouched, the rest
-/// prefixed with `indent`.
-fn reindent(json: &str, indent: &str) -> String {
-    let mut lines = json.lines();
-    let mut out = lines.next().unwrap_or_default().to_string();
-    for line in lines {
-        out.push('\n');
-        out.push_str(indent);
-        out.push_str(line);
+/// The global file as it is now. In a run that saves, what is missing is
+/// seeded (the build stamp, an empty `overrides` so the section is seen)
+/// and the old `repos` section is moved out; with nothing to do the file
+/// is not written, so comments in it stay. A file that is there and
+/// cannot be understood is left alone and read as empty.
+fn read_global(global_path: &Path) -> SettingsFile {
+    let Ok(read) = read_checked::<SettingsFile>(global_path) else {
+        return SettingsFile::default();
+    };
+    let mut global = read.unwrap_or_default();
+    // Not for a path that is none (unit tests of the app).
+    if !saving() || global_path.parent().is_none() {
+        return global;
     }
-    out
-}
-
-/// Splice the regenerated `repos.<key>` entry into the original file text,
-/// leaving every other byte — comments included — untouched. None = file
-/// shape not understood; caller falls back to a full rewrite.
-fn splice_repo_entry(text: &str, repo_key: &str, entry_json: &str) -> Option<String> {
-    let mut scanner = Json5Scanner::new(text, 0);
-    scanner.skip_trivia();
-    let top = scanner.pos;
-    let top_entries = object_entries(text, top)?;
-    let (_, repos_key_start, repos_span) =
-        top_entries.into_iter().find(|(key, _, _)| key == "repos")?;
-    let repo_entries = object_entries(text, repos_span.start)?;
-    match repo_entries.iter().find(|(key, _, _)| key == repo_key) {
-        Some((_, key_start, value_span)) => {
-            // Replace just this entry's value.
-            let indent = line_indent(text, *key_start);
-            let mut out = String::with_capacity(text.len() + entry_json.len());
-            out.push_str(&text[..value_span.start]);
-            out.push_str(&reindent(entry_json, &indent));
-            out.push_str(&text[value_span.end..]);
-            Some(out)
-        }
-        None => {
-            // Insert a new entry right after the `{` of repos.
-            let parent_indent = line_indent(text, repos_key_start);
-            let entry_indent = repo_entries
-                .first()
-                .map(|(_, key_start, _)| line_indent(text, *key_start))
-                .unwrap_or_else(|| format!("{parent_indent}  "));
-            let brace = repos_span.start;
-            // The only entry of an empty object takes no comma and ends
-            // the line, so the `}` of repos gets a line of its own.
-            let insertion = if repo_entries.is_empty() {
-                format!(
-                    "\n{entry_indent}\"{repo_key}\": {}\n{parent_indent}",
-                    reindent(entry_json, &entry_indent)
-                )
-            } else {
-                format!(
-                    "\n{entry_indent}\"{repo_key}\": {},",
-                    reindent(entry_json, &entry_indent)
-                )
-            };
-            let mut out = String::with_capacity(text.len() + insertion.len());
-            out.push_str(&text[..=brace]);
-            out.push_str(&insertion);
-            out.push_str(&text[brace + 1..]);
-            Some(out)
-        }
+    let moved = move_old_entries(global_path, &global);
+    if moved {
+        global.repos.clear();
     }
-}
-
-/// The text without the `repos.<key>` entries of `keys`: each goes with
-/// its line (a comment after it on that line too, one above it stays),
-/// every other byte is kept. A comma left before the `}` is fine in
-/// JSON5. None = file shape not understood.
-fn remove_repo_entries(text: &str, keys: &[String]) -> Option<String> {
-    let mut scanner = Json5Scanner::new(text, 0);
-    scanner.skip_trivia();
-    let (_, _, repos_span) = (object_entries(text, scanner.pos)?.into_iter()).find(|(key, _, _)| key == "repos")?;
-    let mut out = text.to_string();
-    // From the last one, so the positions before it stay true.
-    for (key, key_start, value) in object_entries(text, repos_span.start)?.into_iter().rev() {
-        if !keys.contains(&key) {
-            continue;
-        }
-        let line_start = text[..key_start].rfind('\n').map_or(0, |at| at + 1);
-        let line_end = text[value.end..].find('\n').map_or(text.len(), |at| value.end + at + 1);
-        // Alone on its lines: they go. Else (entries side by side) only
-        // the entry and its comma.
-        let after = &text[value.end..line_end];
-        let rest = after.trim_start().strip_prefix(',').unwrap_or(after).trim();
-        let alone = text[line_start..key_start].trim().is_empty() && (rest.is_empty() || rest.starts_with("//"));
-        let (from, to) = match alone {
-            true => (line_start, line_end),
-            false => {
-                let rest = &text[value.end..];
-                let comma = rest.trim_start().starts_with(',');
-                (key_start, value.end + if comma { rest.find(',').map_or(0, |at| at + 1) } else { 0 })
-            }
-        };
-        out.replace_range(from..to, "");
+    let seed = global.app.is_none() || global.overrides.is_none();
+    global.app.get_or_insert_with(AppInfo::current);
+    global.overrides.get_or_insert_with(RepoSettings::default);
+    // An old section that could not be moved stays: `write_global`
+    // would drop it.
+    if moved || (seed && global.repos.is_empty()) {
+        write_global(global_path, &global);
     }
-    Some(out)
+    global
 }
 
-/// The keys of the `repos` entries whose folder is gone: an absolute
-/// `path` where nothing is. An entry without a path, or with one that
-/// is not absolute, cannot be checked and stays.
-fn gone_repo_keys(file: &SettingsFile) -> Vec<String> {
-    (file.repos.iter())
+/// Which file holds the settings of a repository, and what was done to
+/// find it.
+struct Found {
+    file: PathBuf,
+    /// The path the repository had when the file was last written, when
+    /// that is another one: its settings were taken over.
+    taken_over: Option<String>,
+}
+
+/// The settings file of the repository `key` at `canonical`. Its name
+/// holds a hash of the path, so after a move there is none under that
+/// name. It is then looked for, in this order:
+/// 1. under its name in `lost/` (the folder was away for a while);
+/// 2. under the name the mark inside the repository holds. The mark
+///    moves with the folder, so this is exact. When the repository the
+///    file names is still there, this folder is a copy of it and gets a
+///    copy of the file;
+/// 3. without a mark (cloned again): among the files of repositories
+///    that are gone, the only one with this `origin` and folder name,
+///    else the only one with this `origin`. More than one: none.
+///
+/// What is found is moved to the name for this path, its `path` is set
+/// to it and the mark is written. A `--no-save` run moves nothing and
+/// reads the file where it lies. Nothing found: the name for this path,
+/// where no file is yet.
+fn find_repo_file(
+    global_path: &Path,
+    mark: Option<&Path>,
+    key: &str,
+    canonical: &Path,
+    origin: impl FnOnce() -> Option<String>,
+) -> Found {
+    let (repos, lost) = repo_dirs(global_path);
+    let here = canonical.to_string_lossy().into_owned();
+    let name = repo_file_name(key, &here);
+    let own = repos.join(&name);
+    if own.exists() {
+        return Found { file: own, taken_over: None };
+    }
+    // Put `file` at the name for this path: moved there, or copied when
+    // the repository it belongs to still uses it.
+    let adopt = |file: &Path, entry: RepoSettings, copy: bool| {
+        let taken_over = entry.path.clone().filter(|old| *old != here && !copy);
+        if !saving() {
+            return Found { file: file.to_path_buf(), taken_over };
+        }
+        let entry = RepoSettings { path: Some(here.clone()), ..entry };
+        if !write_whole(&own, &entry) {
+            return Found { file: file.to_path_buf(), taken_over };
+        }
+        if !copy {
+            let _ = std::fs::remove_file(file);
+        }
+        if let Some(mark) = mark {
+            write_mark(mark, &own);
+        }
+        tracing::info!("settings: {} {} {}", own.display(), if copy { "copied from" } else { "taken over from" }, file.display());
+        Found { file: own.clone(), taken_over }
+    };
+    let marked = mark.and_then(read_mark);
+    let named = ([Some(name), marked].into_iter().flatten())
+        .flat_map(|name| [repos.join(&name), lost.join(&name)])
+        .find_map(|file| Some((read_json::<RepoSettings>(&file)?, file)));
+    if let Some((entry, file)) = named {
+        let copy = (entry.path.as_deref()).is_some_and(|old| old != here && Path::new(old).exists());
+        return adopt(&file, entry, copy);
+    }
+    let gone: Vec<(PathBuf, RepoSettings)> =
+        (repo_files(&lost).into_iter().chain(repo_files(&repos))).filter(|(_, entry)| is_gone(entry)).collect();
+    // Asked only now: it starts a `git` process.
+    let origin = (!gone.is_empty()).then(origin).flatten();
+    let same_origin: Vec<&(PathBuf, RepoSettings)> =
+        gone.iter().filter(|(_, entry)| origin.is_some() && entry.origin == origin).collect();
+    let same_name: Vec<&(PathBuf, RepoSettings)> = (same_origin.iter().copied())
         .filter(|(_, entry)| {
-            (entry.path.as_deref().map(Path::new)).is_some_and(|path| path.is_absolute() && !path.exists())
+            (entry.path.as_deref().map(Path::new)).and_then(Path::file_name).is_some_and(|folder| folder == key)
         })
-        .map(|(key, _)| key.clone())
-        .collect()
+        .collect();
+    match (same_name.as_slice(), same_origin.as_slice()) {
+        ([(file, entry)], _) | (_, [(file, entry)]) => adopt(file, entry.clone(), false),
+        _ => Found { file: own.clone(), taken_over: None },
+    }
 }
 
-/// Take the entries of repositories whose folder is gone out of the
-/// global settings file: at the start of ghh, on a thread of its own
-/// (one `stat` per entry must not hold the first frame). Comments stay;
-/// a file whose shape is not understood is left as it is. The new file
-/// is moved over the old one, so a quit meanwhile leaves no half file.
+/// The old path of a repository whose settings the last `Settings::load`
+/// took over, once: for the status line of the start.
+pub fn taken_over() -> Option<String> {
+    TAKEN_OVER.lock().ok()?.take()
+}
+
+static TAKEN_OVER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// At the start of ghh, on a thread of its own (one `stat` per file must
+/// not hold the first frame): the file of a repository whose folder is
+/// gone is moved to `lost/`, where a repository that was moved or cloned
+/// again finds it (`find_repo_file`). A file that lay there for more
+/// than `global.lost_days` days is deleted.
 pub fn prune_gone_repos() {
-    let path = global_settings_path();
     if !saving() || cfg!(test) {
         return;
     }
-    prune_gone_repos_in(&path);
+    prune_gone_repos_in(&global_settings_path());
 }
 
-fn prune_gone_repos_in(path: &Path) {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(file) = json5::from_str::<SettingsFile>(&text) else {
-        return;
-    };
-    let gone = gone_repo_keys(&file);
-    if gone.is_empty() {
+fn prune_gone_repos_in(global_path: &Path) {
+    let (repos, lost) = repo_dirs(global_path);
+    let now = std::time::SystemTime::now();
+    for (file, _) in repo_files(&repos).into_iter().filter(|(_, entry)| is_gone(entry)) {
+        let Some(name) = file.file_name() else {
+            continue;
+        };
+        let _ = std::fs::create_dir_all(&lost);
+        let moved = lost.join(name);
+        if std::fs::rename(&file, &moved).is_ok() {
+            // The days in `lost/` count from now, not from the last save.
+            let _ = std::fs::File::options().write(true).open(&moved).and_then(|file| file.set_modified(now));
+            tracing::info!("settings: the folder of {} is gone, its settings wait in {}", name.to_string_lossy(), lost.display());
+        }
+    }
+    let global: SettingsFile = read_json(global_path).unwrap_or_default();
+    let days = global.global.lost_days.unwrap_or(LOST_DAYS);
+    if days == 0 {
         return;
     }
-    // Only a text that still parses, and that lost nothing else.
-    let Some(pruned) = remove_repo_entries(&text, &gone).filter(|pruned| {
-        json5::from_str::<SettingsFile>(pruned).is_ok_and(|after| after.repos.len() + gone.len() == file.repos.len())
-    }) else {
-        tracing::warn!("settings: entries of gone repositories not removed, file shape not understood");
-        return;
-    };
-    // Written meanwhile by another ghh (or by this one): next start.
-    if std::fs::read_to_string(path).ok().as_deref() != Some(text.as_str()) {
-        return;
-    }
-    let new = path.with_extension(format!("json.{}", std::process::id()));
-    if std::fs::write(&new, pruned).and_then(|()| std::fs::rename(&new, path)).is_ok() {
-        tracing::info!("settings: removed the entries of {} repositories whose folder is gone: {}", gone.len(), gone.join(", "));
+    let keep = std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+    for (file, _) in repo_files(&lost) {
+        let age = std::fs::metadata(&file).and_then(|meta| meta.modified()).ok().and_then(|at| now.duration_since(at).ok());
+        if age.is_some_and(|age| age > keep) && std::fs::remove_file(&file).is_ok() {
+            tracing::info!("settings: {} deleted after {days} days in lost/", file.display());
+        }
     }
 }
 
-/// The whole file again as plain pretty JSON: comments in it are lost.
-/// For seeding and for when the splice does not work. Errors are ignored.
+/// The whole global file again as plain pretty JSON: comments in it
+/// are lost, and so is the old `repos` section. Errors are ignored.
 fn write_global(path: &Path, file: &SettingsFile) {
     if !saving() {
         return;
@@ -1226,13 +1202,14 @@ fn write_global(path: &Path, file: &SettingsFile) {
 /// Fully commented reference settings file. Written next to the real one as
 /// ghh-settings.example.json; a build stamp on the first line decides when
 /// it needs recreating.
-const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json and per-repo
+const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, the files of the
+// repositories beside it (repos/<dir name>-<hash>.json) and per-repo
 // .ghh-settings.json overrides. RECREATED by the app on version/build change
 // — do not edit; copy what you need into the real files.
 //
-// Both files are JSON5: comments, trailing commas, unquoted keys all fine.
+// All of them are JSON5: comments, trailing commas, unquoted keys all fine.
 // Merge order (later wins, field by field):
-//   built-in defaults -> defaults -> repos["<dir name>"] ->
+//   built-in defaults -> defaults -> repos/<dir name>-<hash>.json ->
 //   <repo>/.ghh-settings.json -> overrides (god level)
 {
   // Dynamically generated by the app: written ONCE by the first build that
@@ -1246,249 +1223,262 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json a
     build_date: "{APP_BUILD_DATE}",
   },
 
-  // God level: merged LAST — beats defaults, repo entries AND the local
-  // .ghh-settings.json. One place to force a setting everywhere, e.g.
+  // Settings that are for no repository in particular. Read from this
+  // file only. The app never writes into this section.
+  global: {
+    // Days the settings file of a repository whose folder is gone waits
+    // in lost/ (beside this file) before it is deleted. A repository that
+    // was moved or cloned again takes its file from there. 0: never
+    // deleted. Default: 180.
+    lost_days: 180,
+  },
+
+  // God level: merged LAST — beats defaults, the files of the repositories
+  // AND the local .ghh-settings.json. One place to force a setting
+  // everywhere, e.g.
   //   overrides: { debug: { log_level: "ERROR" } }
-  // Same fields as a repo entry. The app never writes into this section.
+  // Same fields as a repository's file. The app never writes into this
+  // section.
   overrides: {},
 
-  // Hand-maintained defaults applied to every repo. Same fields as a repo
-  // entry (see below). The app never writes into this section.
+  // Hand-maintained defaults applied to every repo. Same fields as a
+  // repository's file (see below). The app never writes into this section.
   defaults: {},
 
-  // One entry per repository, keyed by the repo DIRECTORY name. The app
-  // updates these on quit and stores ONLY values that deviate from the
-  // defaults above (plus the identity fields).
-  repos: {
-    "example-repo": {
-      // Identity, written by the app (no defaults):
-      short_name: "example-repo.git",               // last segment of origin URL
-      path: "/path/to/example-repo",                // canonical repo path
-      origin: "git@github.com:you/example-repo.git",
+  // NOT a section of ghh-settings.json: what the file of ONE repository
+  // holds. Each repository has its own, repos/<dir name>-<hash>.json
+  // beside this file (<hash>: of the repository's path). The app writes
+  // it on quit and stores ONLY values that deviate from the defaults above
+  // (plus the identity fields). Shown here under a made-up name; a real
+  // file is this object alone.
+  "repos/example-repo-1a2b3c4d.json": {
+    // Identity, written by the app (no defaults):
+    short_name: "example-repo.git",               // last segment of origin URL
+    path: "/path/to/example-repo",                // canonical repo path
+    origin: "git@github.com:you/example-repo.git",
 
-      // Commit list view: "focused" (gitk-style) | "graph" | "simple".
-      // Default: "focused".
-      view: "focused",
+    // Commit list view: "focused" (gitk-style) | "graph" | "simple".
+    // Default: "focused".
+    view: "focused",
 
-      // The diff pane beside the commit list is open: true | false.
-      // v in the commit list changes it too. Default: true.
-      show_details: true,
+    // The diff pane beside the commit list is open: true | false.
+    // v in the commit list changes it too. Default: true.
+    show_details: true,
 
-      // Debug screen + verbosity master knob. Either a plain level string
-      // ("INFO") or this object form:
-      debug: {
-        // Minimum trace level shown on the debug screen AND the CAP for the
-        // log file's verbosity (logs.log_level below may restrict further
-        // but never exceed this). "TRACE" | "DEBUG" | "INFO" | "WARN" |
-        // "ERROR", case-insensitive. Default: "INFO". RUST_LOG, when set,
-        // still limits what is captured at all.
-        log_level: "INFO",
-        // Show app events (key presses, screen changes, actions) on the
-        // debug screen: true | false. Default: true.
-        log_events: true,
-      },
-
-      // Trace log file. Either a plain path string or this object form:
-      logs: {
-        // "off" or "" disables logging. Tokens expanded at start:
-        //   {REPO} repo directory name, {HASH} stable 8-hex repo hash,
-        //   date tokens YYYY MM DD HH mm SS in any combination,
-        //   e.g. "/tmp/ghh/{REPO}-{HASH}-{YYYY-MM-DD}.log".
-        // A fresh file is started on every run. Default: "/tmp/ghh/logs.txt".
-        path: "/tmp/ghh/logs.txt",
-        // Default: true. CLI --logs always forces logging on.
-        enabled: true,
-        // Minimum level written to the file; capped by debug.log_level.
-        // Default: "INFO".
-        log_level: "INFO",
-        // Also write app events into the file (any level): true | false.
-        // Default: true.
-        log_events: true,
-      },
-
-      // Pane sizes, saved automatically when you drag borders with the
-      // mouse. Percentages adapt to any terminal size; values are clamped.
-      splits: {
-        list_pct: 40,        // commit list width, % of screen (15-85)
-        diff_info_pct: 40,   // commit info height, % of diff column (15-85)
-        details_height: 8,   // details footer height in rows (3-20)
-        files_pct: 30,       // files column width, % of diff column (15-85)
-        // The four above are the commit list's. Every other view keeps
-        // its own sizes: list_pct = list width, % of screen (15-85);
-        // top_pct = upper pane beside the list, % of that column (15-85);
-        // details_height = rows of the bottom pane (3-20). A view uses
-        // the ones it has panes for; give all three when writing by hand.
-        staging: { list_pct: 40, top_pct: 40, details_height: 8 },
-        stashes: { list_pct: 40, top_pct: 40, details_height: 8 },
-        refs:    { list_pct: 62, top_pct: 40, details_height: 8 },   // branches and tags
-        undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
-        repos:   { list_pct: 55, top_pct: 40, details_height: 8 },   // the Repositories view
-        options: { list_pct: 55 },   // the Options view: its list width only
-      },
-
-      // v in the views that have panes beside their list: shown (true) or
-      // hidden (false), each view on its own; saved automatically. The
-      // commit list's is `show_details` above. Default: all true.
-      side_panes: { local: true, remote: true, tags: true, undo: true, options: true, repos: true },
-
-      // Seconds between checks for changes made outside ghh (files edited,
-      // commits, branch switch) while the commit list is shown. The check
-      // runs in the background. 0 = never check. Default: 2, at most 60.
-      watch_secs: 2,
-
-      // HEAD moved outside ghh (a commit, pull, rebase or branch switch in
-      // another terminal or another ghh): true loads the commit list again
-      // by itself, once HEAD stands still; false only says so on the
-      // status line and waits for r. Default: false.
-      watch_reload: false,
-
-      // How many commits around the cursor have their details and diff
-      // read in the background at start, so that they are shown at once.
-      // Afterwards the 20 rows each side of the cursor are kept read.
-      // 0-500. 0 = none of both; the selected commit is still read in the
-      // background. Default: 50.
-      preload_diffs: 50,
-
-      // Branch the branches screen (B) measures "merged" against, e.g.
-      // "main" or "origin/develop". Default: the remote's main branch,
-      // else "main", else "master".
-      // main_branch: "main",
-
-      // Undo (u) of branch changes: "disk" keeps the journal in
-      // .git/ghh/undo.json, so u still works after a restart; "session"
-      // forgets it on quit. Default: "disk".
-      undo_journal: "disk",
-
-      // How many branch changes the undo list (view 0) keeps: 1-200.
-      // Default: 20. Older ones are dropped.
-      undo_keep: 20,
-
-      // Pull (F) when your branch and the remote one both have new
-      // commits: "ask" (default) shows the question with one answer
-      // preselected; "rebase" or "merge" preselects that one and, when
-      // nothing speaks against it, does it without asking. git's own
-      // pull.rebase / branch.<name>.rebase, when set, come first.
-      pull_mode: "ask",
-
-      // Start where you left: the view, the selected commit, collapsed
-      // merges, the merge view, the search, the sort and filter of the
-      // branches lists, an uncommitted commit message. Kept per
-      // repository in .git/ghh/session.json. true | false. Default: true.
-      // `ghh --fresh` starts without it once.
-      restore_session: true,
-
-      // With restore_session: run the search you left again on start.
-      // A file search takes seconds to minutes on a large repository.
-      // false: what was typed is back in the search popup (/), not
-      // run. true | false. Default: false.
-      restore_search: false,
-
-      // Tags list (T, 4): ask the remote which tags it has, for the
-      // Remote column (one "git ls-remote --tags" in the background
-      // each time the list is opened). false: nothing is asked and the
-      // column is hidden until r asks by hand — for work without a
-      // network, or an ssh key that wants a touch for every
-      // connection. true | false. Default: true.
-      tags_remote_check: true,
-
-      // Commit list: D (and "Delete commit" in the menu) deletes the
-      // selected commit from the branch, after a question. false: the
-      // key and the menu entry are off. true | false. Default: true.
-      delete_commit: true,
-
-      // Ask "Quit ghh?" before quitting with q. true | false.
-      // Default: false. Ctrl+C always quits at once.
-      confirm_quit: false,
-
-      // Several ghh on one repository: another one saved its session
-      // since this one started. "ask" (default): asked on quit, keeping
-      // the other is preselected; "keep": theirs stays, no question;
-      // "overwrite": the last to exit wins, no question. An exit that
-      // cannot ask (Ctrl+C, a closed terminal) never replaces another's
-      // session unless this says "overwrite". A replaced session is kept:
-      // `ghh --previous-session` starts from it.
-      session_conflict: "ask",
-
-      // Which views the strip of the first line names. false: the view is
-      // left out of the strip; its keys still open it (O or 7: Options,
-      // u or 0: Undo), and it is named while it is open. Default: both true.
-      menu: { options: true, undo: true },
-
-      // Enter in staging: "new" (default) opens the message editor and
-      // makes a new commit; "fixup" puts the staged changes into the last
-      // commit instead (git commit --amend --no-edit), after asking. With
-      // either, m does the fixup and c the new commit.
-      commit_mode: "new",
-
-      // Untracked files in staging and in the "Uncommitted changes" row:
-      // "folders" (default) shows a folder git knows no file of as one
-      // row, as `git status` does; Enter on that row in staging goes into
-      // the folder. "files" lists each one. \ in those views changes it.
-      staging_untracked: "folders",
-
-      // d / D in staging delete untracked files, kept for the undo (U)
-      // inside .git. A delete of more megabytes than this is a big one:
-      // 1-100000. Default: 50.
-      delete_untracked_big_mb: 50,
-
-      // A big delete: "undo" (default) keeps it for U like any other, and
-      // the question says how much stays in .git; "no_undo" deletes the
-      // files for good, the space is free at once.
-      delete_untracked_big: "undo",
-
-      // A push git refuses because the remote has commits your branch
-      // does not build on. offer: ask whether to force-push (DANGER,
-      // Cancel preselected, with a lease on what was shown); false = the
-      // refusal is an error, as before. main: ask for the main branch
-      // too. tags: ask for a tag that is on the remote at another commit.
-      // Nothing is ever forced without the question.
-      // Defaults: offer true, main false, tags false.
-      force_push: { offer: true, main: false, tags: false },
-
-      // An image file (png, jpg, gif, webp, bmp) in a diff is shown as a
-      // picture under its size and date: before and after side by side.
-      // "auto" (default): the real picture in kitty and Ghostty (drawn by
-      // the terminal, when the picture is wholly in view), coloured half
-      // blocks everywhere else. "blocks": half blocks always — two pixels
-      // per character, coarse, works in every terminal.
-      // "terminal": the real picture also in iTerm2, WezTerm, VS Code,
-      // foot and Windows Terminal — not tried there yet
-      // (GHH_IMAGE_PROTOCOL=kitty|iterm2|sixel names the protocol for
-      // another terminal).
-      // "off": the text lines only.
-      image_preview: "auto",
-
-      // A line of a diff that is longer than its pane goes on in the
-      // next rows (true), or is cut at the border and the pane scrolls
-      // sideways with Shift+Left / Shift+Right (false). ~ in a view
-      // with a diff changes it too. Default: false.
-      diff_wrap: false,
-
-      // The old and the new line number before each line of a diff.
-      // # in a view with a diff changes it too. Default: true.
-      diff_line_numbers: true,
-
-      // What you type as commit messages, branch names and tag names is
-      // kept per repository (.git/ghh/inputs.json) and offered again:
-      // Up / Down walk it in the name popups, Alt+p / Alt+n in a message
-      // (Up / Down too while the message is empty); with text typed, only
-      // what matches. true | false. Default: true.
-      input_history: true,
-
-      // How many of those entries a repository keeps, the three kinds
-      // together: 0-10000 (0 keeps none). Over it, the entry used longest
-      // ago goes. Default: 1000.
-      input_history_keep: 1000,
-
-      // Also offer what the repository already has: the subjects of its
-      // commits, its branch names, its tag names. true | false.
-      // Default: false.
-      complete_from_repo: false,
-
-      // The most characters of one suggestion shown under an input; a
-      // longer one is cut with "...". 10-200. Default: 40.
-      suggestion_width: 40,
+    // Debug screen + verbosity master knob. Either a plain level string
+    // ("INFO") or this object form:
+    debug: {
+      // Minimum trace level shown on the debug screen AND the CAP for the
+      // log file's verbosity (logs.log_level below may restrict further
+      // but never exceed this). "TRACE" | "DEBUG" | "INFO" | "WARN" |
+      // "ERROR", case-insensitive. Default: "INFO". RUST_LOG, when set,
+      // still limits what is captured at all.
+      log_level: "INFO",
+      // Show app events (key presses, screen changes, actions) on the
+      // debug screen: true | false. Default: true.
+      log_events: true,
     },
+
+    // Trace log file. Either a plain path string or this object form:
+    logs: {
+      // "off" or "" disables logging. Tokens expanded at start:
+      //   {REPO} repo directory name, {HASH} stable 8-hex repo hash,
+      //   date tokens YYYY MM DD HH mm SS in any combination,
+      //   e.g. "/tmp/ghh/{REPO}-{HASH}-{YYYY-MM-DD}.log".
+      // A fresh file is started on every run. Default: "/tmp/ghh/logs.txt".
+      path: "/tmp/ghh/logs.txt",
+      // Default: true. CLI --logs always forces logging on.
+      enabled: true,
+      // Minimum level written to the file; capped by debug.log_level.
+      // Default: "INFO".
+      log_level: "INFO",
+      // Also write app events into the file (any level): true | false.
+      // Default: true.
+      log_events: true,
+    },
+
+    // Pane sizes, saved automatically when you drag borders with the
+    // mouse. Percentages adapt to any terminal size; values are clamped.
+    splits: {
+      list_pct: 40,        // commit list width, % of screen (15-85)
+      diff_info_pct: 40,   // commit info height, % of diff column (15-85)
+      details_height: 8,   // details footer height in rows (3-20)
+      files_pct: 30,       // files column width, % of diff column (15-85)
+      // The four above are the commit list's. Every other view keeps
+      // its own sizes: list_pct = list width, % of screen (15-85);
+      // top_pct = upper pane beside the list, % of that column (15-85);
+      // details_height = rows of the bottom pane (3-20). A view uses
+      // the ones it has panes for; give all three when writing by hand.
+      staging: { list_pct: 40, top_pct: 40, details_height: 8 },
+      stashes: { list_pct: 40, top_pct: 40, details_height: 8 },
+      refs:    { list_pct: 62, top_pct: 40, details_height: 8 },   // branches and tags
+      undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
+      repos:   { list_pct: 55, top_pct: 40, details_height: 8 },   // the Repositories view
+      options: { list_pct: 55 },   // the Options view: its list width only
+    },
+
+    // v in the views that have panes beside their list: shown (true) or
+    // hidden (false), each view on its own; saved automatically. The
+    // commit list's is `show_details` above. Default: all true.
+    side_panes: { local: true, remote: true, tags: true, undo: true, options: true, repos: true },
+
+    // Seconds between checks for changes made outside ghh (files edited,
+    // commits, branch switch) while the commit list is shown. The check
+    // runs in the background. 0 = never check. Default: 2, at most 60.
+    watch_secs: 2,
+
+    // HEAD moved outside ghh (a commit, pull, rebase or branch switch in
+    // another terminal or another ghh): true loads the commit list again
+    // by itself, once HEAD stands still; false only says so on the
+    // status line and waits for r. Default: false.
+    watch_reload: false,
+
+    // How many commits around the cursor have their details and diff
+    // read in the background at start, so that they are shown at once.
+    // Afterwards the 20 rows each side of the cursor are kept read.
+    // 0-500. 0 = none of both; the selected commit is still read in the
+    // background. Default: 50.
+    preload_diffs: 50,
+
+    // Branch the branches screen (B) measures "merged" against, e.g.
+    // "main" or "origin/develop". Default: the remote's main branch,
+    // else "main", else "master".
+    // main_branch: "main",
+
+    // Undo (u) of branch changes: "disk" keeps the journal in
+    // .git/ghh/undo.json, so u still works after a restart; "session"
+    // forgets it on quit. Default: "disk".
+    undo_journal: "disk",
+
+    // How many branch changes the undo list (view 0) keeps: 1-200.
+    // Default: 20. Older ones are dropped.
+    undo_keep: 20,
+
+    // Pull (F) when your branch and the remote one both have new
+    // commits: "ask" (default) shows the question with one answer
+    // preselected; "rebase" or "merge" preselects that one and, when
+    // nothing speaks against it, does it without asking. git's own
+    // pull.rebase / branch.<name>.rebase, when set, come first.
+    pull_mode: "ask",
+
+    // Start where you left: the view, the selected commit, collapsed
+    // merges, the merge view, the search, the sort and filter of the
+    // branches lists, an uncommitted commit message. Kept per
+    // repository in .git/ghh/session.json. true | false. Default: true.
+    // `ghh --fresh` starts without it once.
+    restore_session: true,
+
+    // With restore_session: run the search you left again on start.
+    // A file search takes seconds to minutes on a large repository.
+    // false: what was typed is back in the search popup (/), not
+    // run. true | false. Default: false.
+    restore_search: false,
+
+    // Tags list (T, 4): ask the remote which tags it has, for the
+    // Remote column (one "git ls-remote --tags" in the background
+    // each time the list is opened). false: nothing is asked and the
+    // column is hidden until r asks by hand — for work without a
+    // network, or an ssh key that wants a touch for every
+    // connection. true | false. Default: true.
+    tags_remote_check: true,
+
+    // Commit list: D (and "Delete commit" in the menu) deletes the
+    // selected commit from the branch, after a question. false: the
+    // key and the menu entry are off. true | false. Default: true.
+    delete_commit: true,
+
+    // Ask "Quit ghh?" before quitting with q. true | false.
+    // Default: false. Ctrl+C always quits at once.
+    confirm_quit: false,
+
+    // Several ghh on one repository: another one saved its session
+    // since this one started. "ask" (default): asked on quit, keeping
+    // the other is preselected; "keep": theirs stays, no question;
+    // "overwrite": the last to exit wins, no question. An exit that
+    // cannot ask (Ctrl+C, a closed terminal) never replaces another's
+    // session unless this says "overwrite". A replaced session is kept:
+    // `ghh --previous-session` starts from it.
+    session_conflict: "ask",
+
+    // Which views the strip of the first line names. false: the view is
+    // left out of the strip; its keys still open it (O or 7: Options,
+    // u or 0: Undo), and it is named while it is open. Default: both true.
+    menu: { options: true, undo: true },
+
+    // Enter in staging: "new" (default) opens the message editor and
+    // makes a new commit; "fixup" puts the staged changes into the last
+    // commit instead (git commit --amend --no-edit), after asking. With
+    // either, m does the fixup and c the new commit.
+    commit_mode: "new",
+
+    // Untracked files in staging and in the "Uncommitted changes" row:
+    // "folders" (default) shows a folder git knows no file of as one
+    // row, as `git status` does; Enter on that row in staging goes into
+    // the folder. "files" lists each one. \ in those views changes it.
+    staging_untracked: "folders",
+
+    // d / D in staging delete untracked files, kept for the undo (U)
+    // inside .git. A delete of more megabytes than this is a big one:
+    // 1-100000. Default: 50.
+    delete_untracked_big_mb: 50,
+
+    // A big delete: "undo" (default) keeps it for U like any other, and
+    // the question says how much stays in .git; "no_undo" deletes the
+    // files for good, the space is free at once.
+    delete_untracked_big: "undo",
+
+    // A push git refuses because the remote has commits your branch
+    // does not build on. offer: ask whether to force-push (DANGER,
+    // Cancel preselected, with a lease on what was shown); false = the
+    // refusal is an error, as before. main: ask for the main branch
+    // too. tags: ask for a tag that is on the remote at another commit.
+    // Nothing is ever forced without the question.
+    // Defaults: offer true, main false, tags false.
+    force_push: { offer: true, main: false, tags: false },
+
+    // An image file (png, jpg, gif, webp, bmp) in a diff is shown as a
+    // picture under its size and date: before and after side by side.
+    // "auto" (default): the real picture in kitty and Ghostty (drawn by
+    // the terminal, when the picture is wholly in view), coloured half
+    // blocks everywhere else. "blocks": half blocks always — two pixels
+    // per character, coarse, works in every terminal.
+    // "terminal": the real picture also in iTerm2, WezTerm, VS Code,
+    // foot and Windows Terminal — not tried there yet
+    // (GHH_IMAGE_PROTOCOL=kitty|iterm2|sixel names the protocol for
+    // another terminal).
+    // "off": the text lines only.
+    image_preview: "auto",
+
+    // A line of a diff that is longer than its pane goes on in the
+    // next rows (true), or is cut at the border and the pane scrolls
+    // sideways with Shift+Left / Shift+Right (false). ~ in a view
+    // with a diff changes it too. Default: false.
+    diff_wrap: false,
+
+    // The old and the new line number before each line of a diff.
+    // # in a view with a diff changes it too. Default: true.
+    diff_line_numbers: true,
+
+    // What you type as commit messages, branch names and tag names is
+    // kept per repository (.git/ghh/inputs.json) and offered again:
+    // Up / Down walk it in the name popups, Alt+p / Alt+n in a message
+    // (Up / Down too while the message is empty); with text typed, only
+    // what matches. true | false. Default: true.
+    input_history: true,
+
+    // How many of those entries a repository keeps, the three kinds
+    // together: 0-10000 (0 keeps none). Over it, the entry used longest
+    // ago goes. Default: 1000.
+    input_history_keep: 1000,
+
+    // Also offer what the repository already has: the subjects of its
+    // commits, its branch names, its tag names. true | false.
+    // Default: false.
+    complete_from_repo: false,
+
+    // The most characters of one suggestion shown under an input; a
+    // longer one is cut with "...". 10-200. Default: 40.
+    suggestion_width: 40,
   },
 }
 "#;
@@ -1596,25 +1586,40 @@ pub fn expand_log_pattern(
     out
 }
 
+/// What the repository's file says. While it is not there, the entry of
+/// the old `repos` section that would be moved to this file (a
+/// `--no-save` run moves none): the one under this key whose path gives
+/// this file name.
+fn read_repo_layer(global: &SettingsFile, repo_file: &Path, repo_key: &str) -> Option<RepoSettings> {
+    read_json::<RepoSettings>(repo_file).or_else(|| {
+        let old = global.repos.get(repo_key)?;
+        let name = repo_file_name(repo_key, old.path.as_deref().unwrap_or(repo_key));
+        (repo_file.file_name()? == name.as_str()).then(|| old.clone())
+    })
+}
+
 // ── Settings impl: load, reload, save ───────────────────────────────────────
 
 impl Settings {
-    /// The settings of the repository at `repo_path`: the global file
-    /// plus `<repo>/.ghh-settings.json`. Never fails. In unit tests no
-    /// file is read and every setting is its default.
+    /// The settings of the repository at `repo_path`: the global file,
+    /// the repository's file beside it and `<repo>/.ghh-settings.json`.
+    /// Never fails. In unit tests no file is read and every setting is
+    /// its default.
     pub fn load(repo_path: &Path) -> Self {
         // Unit tests build Apps against temp repos; their behavior must not
         // depend on the developer's real config files.
         if cfg!(test) {
             return Self {
                 global_path: PathBuf::new(),
+                repo_file: PathBuf::new(),
                 local_path: PathBuf::new(),
+                mark: None,
                 repo_key: "test".into(),
                 resolved: RepoSettings::default(),
                 save_local: false,
                 layers: Layers::default(),
                 on_file: RepoSettings::default(),
-                stamps: [None, None],
+                stamps: [None, None, None],
             };
         }
         let canonical = repo_path
@@ -1624,81 +1629,85 @@ impl Settings {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "repo".into());
-        Self::load_from(
-            global_settings_path(),
-            canonical.join(".ghh-settings.json"),
-            repo_key,
-        )
+        let global_path = global_settings_path();
+        // Before the file is looked for: this moves the entries of the
+        // old `repos` section to their files.
+        let global = read_global(&global_path);
+        let mark = (git2::Repository::discover(&canonical).ok()).map(|repository| repository.path().join("ghh").join("id"));
+        let found = find_repo_file(&global_path, mark.as_deref(), &repo_key, &canonical, || origin_url(&canonical));
+        if let (Some(old), Ok(mut taken_over)) = (found.taken_over, TAKEN_OVER.lock()) {
+            *taken_over = Some(old);
+        }
+        let mut settings =
+            Self::load_with(global, global_path, found.file, canonical.join(".ghh-settings.json"), repo_key);
+        settings.mark = mark;
+        settings
     }
 
-    /// The settings of repository `repo_key` from these two files.
-    pub(crate) fn load_from(global_path: PathBuf, local_path: PathBuf, repo_key: String) -> Self {
-        let mut global: SettingsFile = read_json(&global_path).unwrap_or_default();
-        // Seed once what's missing: the build stamp and the fully spelled-out
-        // logs/debug defaults. Existing values are never touched, and with
-        // nothing missing the file is not rewritten (preserving JSON5
-        // comments).
-        // `defaults` and `overrides` are read-only for the app: seeded as
-        // visible empty sections, contents hand-maintained only.
-        let mut seed = false;
-        if global.app.is_none() {
-            global.app = Some(AppInfo::current());
-            seed = true;
-        }
-        if global.overrides.is_none() {
-            global.overrides = Some(RepoSettings::default()); // visible, empty
-            seed = true;
-        }
-        // Not for a path that is none (unit tests of the app).
-        if seed && global_path.parent().is_some() {
-            write_global(&global_path, &global);
-        }
+    /// The settings of repository `repo_key` from these three files.
+    #[cfg(test)]
+    pub(crate) fn load_from(global_path: PathBuf, repo_file: PathBuf, local_path: PathBuf, repo_key: String) -> Self {
+        Self::load_with(read_global(&global_path), global_path, repo_file, local_path, repo_key)
+    }
+
+    fn load_with(
+        global: SettingsFile,
+        global_path: PathBuf,
+        repo_file: PathBuf,
+        local_path: PathBuf,
+        repo_key: String,
+    ) -> Self {
         // A local file that is there keeps being updated on save.
         let save_local = local_path.exists();
+        let repo = read_repo_layer(&global, &repo_file, &repo_key);
         let local = read_json::<RepoSettings>(&local_path);
         tracing::info!(
-            "settings loaded: repo '{}' — global {} (entry: {}), local {}: {}",
+            "settings loaded: repo '{}' — global {}, its file {}: {}, local {}: {}",
             repo_key,
             global_path.display(),
-            if global.repos.contains_key(&repo_key) {
-                "found"
-            } else {
-                "none"
-            },
+            repo_file.display(),
+            if repo.is_some() { "found" } else { "not found" },
             local_path.display(),
-            if local.is_some() {
-                "found"
-            } else {
-                "not found"
-            },
+            if local.is_some() { "found" } else { "not found" },
         );
-        let resolved = resolve(&global, &repo_key, local.as_ref());
+        let resolved = resolve(&global, repo.as_ref(), local.as_ref());
         Self {
-            stamps: [file_stamp(&global_path), file_stamp(&local_path)],
-            layers: Layers::of(&global, &repo_key, local.as_ref()),
+            stamps: [file_stamp(&global_path), file_stamp(&repo_file), file_stamp(&local_path)],
+            layers: Layers::of(&global, repo.as_ref(), local.as_ref()),
             on_file: resolved.clone(),
             global_path,
+            repo_file,
             local_path,
+            mark: None,
             repo_key,
             resolved,
             save_local,
         }
     }
 
-    /// The global file and the local one of this repository.
-    pub fn paths(&self) -> (&Path, &Path) {
-        (&self.global_path, &self.local_path)
+    /// The global file, the file of this repository beside it, and the
+    /// local one inside the repository.
+    pub fn paths(&self) -> (&Path, &Path, &Path) {
+        (&self.global_path, &self.repo_file, &self.local_path)
     }
 
-    /// The two files as they are now; an error when one of them is there
-    /// and cannot be understood (saved half-way, a typing mistake).
+    /// The three files as they are now; an error when one of them is
+    /// there and cannot be understood (saved half-way, a typing mistake).
     fn read_files(&self) -> Result<(Layers, RepoSettings), String> {
         let global: SettingsFile = read_checked(&self.global_path)?.unwrap_or_default();
+        let repo = match read_checked::<RepoSettings>(&self.repo_file)? {
+            Some(repo) => Some(repo),
+            None => read_repo_layer(&global, &self.repo_file, &self.repo_key),
+        };
         let local: Option<RepoSettings> = read_checked(&self.local_path)?;
         Ok((
-            Layers::of(&global, &self.repo_key, local.as_ref()),
-            resolve(&global, &self.repo_key, local.as_ref()),
+            Layers::of(&global, repo.as_ref(), local.as_ref()),
+            resolve(&global, repo.as_ref(), local.as_ref()),
         ))
+    }
+
+    fn file_stamps(&self) -> [FileStamp; 3] {
+        [file_stamp(&self.global_path), file_stamp(&self.repo_file), file_stamp(&self.local_path)]
     }
 
     /// Has a settings file been written by somebody else since it was last
@@ -1708,7 +1717,7 @@ impl Settings {
     /// was read before stays, and the error is not reported again until
     /// the file changes once more.
     pub fn changed_on_disk(&mut self) -> Option<Result<RepoSettings, String>> {
-        let stamps = [file_stamp(&self.global_path), file_stamp(&self.local_path)];
+        let stamps = self.file_stamps();
         if stamps == self.stamps {
             return None;
         }
@@ -1731,71 +1740,31 @@ impl Settings {
             self.layers = layers;
             self.on_file = on_file;
         }
-        self.stamps = [file_stamp(&self.global_path), file_stamp(&self.local_path)];
+        self.stamps = self.file_stamps();
     }
 
-    /// Write `entry` to the global file's `repos[<key>]` (and the local
-    /// override file when enabled). Re-reads the global file first so entries
-    /// for other repos written meanwhile survive.
+    /// Write `entry` as the file of this repository (and the local
+    /// override file when enabled). The global file is only read: for
+    /// the `defaults` that need not be written again.
     pub fn save(&self, entry: RepoSettings) {
         // Unit tests of the app have no settings file; `--no-save`
         // writes none.
         if self.global_path.as_os_str().is_empty() || !saving() {
             return;
         }
-        let original = std::fs::read_to_string(&self.global_path).ok();
-        let mut global: SettingsFile = original
-            .as_deref()
-            .and_then(|text| json5::from_str(text).ok())
-            .unwrap_or_default();
-        // A file without the `app` stamp or the `overrides` section gets
-        // them now, and that takes the full rewrite.
-        let needs_seed = global.app.is_none() || global.overrides.is_none();
-        global.app.get_or_insert_with(AppInfo::current);
-        global.overrides.get_or_insert_with(RepoSettings::default);
+        let global = read_global(&self.global_path);
         // Smart save: only deviations from the inherited baseline are
-        // stored; `defaults` and `overrides` are never written into.
+        // stored.
         let minimal = strip_inherited(entry, &global.defaults);
-        // Nothing changed: no write at all — hand-written JSON5 comments in
-        // the file survive untouched.
-        if !needs_seed && global.repos.get(&self.repo_key) == Some(&minimal) {
-            tracing::info!("settings: global unchanged, not written");
+        if read_json::<RepoSettings>(&self.repo_file).as_ref() == Some(&minimal) {
+            tracing::info!("settings: {} unchanged, not written", self.repo_file.display());
+        } else if write_whole(&self.repo_file, &minimal) {
+            tracing::info!("settings saved: {}", self.repo_file.display());
+        } else {
+            tracing::warn!("settings: {} could not be written", self.repo_file.display());
         }
-        if needs_seed || global.repos.get(&self.repo_key) != Some(&minimal) {
-            // Surgical write: splice only this repo's entry into the
-            // original text, preserving comments everywhere else. Falls
-            // back to a full rewrite when the file shape isn't understood
-            // (or seeding is needed anyway).
-            let spliced = (!needs_seed)
-                .then_some(original.as_deref())
-                .flatten()
-                .zip(serde_json::to_string_pretty(&minimal).ok())
-                .and_then(|(text, json)| splice_repo_entry(text, &self.repo_key, &json))
-                // Only ship text that still parses — a splice bug must
-                // degrade to the safe full rewrite, never corrupt the file.
-                .filter(|text| json5::from_str::<SettingsFile>(text).is_ok());
-            match spliced {
-                Some(text) => {
-                    if let Some(dir) = self.global_path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let _ = std::fs::write(&self.global_path, text);
-                    tracing::info!(
-                        "settings saved: repo '{}' spliced into {}",
-                        self.repo_key,
-                        self.global_path.display()
-                    );
-                }
-                None => {
-                    global.repos.insert(self.repo_key.clone(), minimal.clone());
-                    write_global(&self.global_path, &global);
-                    tracing::info!(
-                        "settings saved: {} fully rewritten (repo '{}')",
-                        self.global_path.display(),
-                        self.repo_key
-                    );
-                }
-            }
+        if let Some(mark) = self.mark.as_deref().filter(|_| self.repo_file.exists()) {
+            write_mark(mark, &self.repo_file);
         }
         if self.save_local {
             if read_json::<RepoSettings>(&self.local_path).as_ref() == Some(&minimal) {
@@ -1892,25 +1861,25 @@ mod tests {
             view: Some("simple".into()),
             ..Default::default()
         };
-        let resolved = resolve(&global, "r", Some(&local));
-        assert_eq!(resolved.view.as_deref(), Some("simple")); // local beats repo entry
-        assert_eq!(resolved.short_name.as_deref(), Some("r.git")); // repo entry beats defaults
+        let repo = global.repos.get("r");
+        let resolved = resolve(&global, repo, Some(&local));
+        assert_eq!(resolved.view.as_deref(), Some("simple")); // local beats the repository's file
+        assert_eq!(resolved.short_name.as_deref(), Some("r.git")); // the repository's file beats defaults
         assert_eq!(resolved.show_details, Some(false)); // overrides beat everything
         // Overrides win over local too — god level.
         let god: SettingsFile = json5::from_str(r#"{ overrides: { view: "graph" } }"#).unwrap();
         assert_eq!(
-            resolve(&god, "missing", Some(&local)).view.as_deref(),
+            resolve(&god, None, Some(&local)).view.as_deref(),
             Some("graph")
         );
-        // No repo entry, no local, no overrides: defaults flow through.
+        // No file of the repository, no local, no overrides: defaults flow through.
         assert_eq!(
-            resolve(&global, "missing", None).view.as_deref(),
+            resolve(&global, None, None).view.as_deref(),
             Some("focused")
         );
     }
 
-    /// A hand-written global file with comments in the places a splice
-    /// must leave alone.
+    /// A hand-written global file with comments.
     const COMMENTED: &str = r#"{
   // stamp comment
   app: { name: 'ghh' },
@@ -1919,111 +1888,315 @@ mod tests {
     // keep me: defaults comment
     view: "graph",
   },
-  repos: {
-    // other repo comment
-    "other": { view: "simple", origin: "x{y}" },
-    "mine": { view: "focused" },
-  },
 }"#;
 
-    /// Entries go with their line; comments and every other entry stay,
-    /// and what is left still parses.
-    #[test]
-    fn removing_repo_entries_keeps_everything_else() {
-        let out = remove_repo_entries(COMMENTED, &["other".into()]).unwrap();
-        assert_eq!(out, COMMENTED.replace("    \"other\": { view: \"simple\", origin: \"x{y}\" },\n", ""));
-        let both = remove_repo_entries(COMMENTED, &["other".into(), "mine".into()]).unwrap();
-        assert!(both.contains("// other repo comment") && both.contains("// keep me: defaults comment"));
-        assert!(json5::from_str::<SettingsFile>(&both).unwrap().repos.is_empty());
-        // Side by side on one line, the last one without a comma.
-        let line = r#"{ repos: { "a": { view: "x" }, "b": {}, "c": {} } }"#;
-        let left = |keys: &[&str]| {
-            let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
-            let out = remove_repo_entries(line, &keys).unwrap();
-            let mut left: Vec<String> = json5::from_str::<SettingsFile>(&out).unwrap().repos.into_keys().collect();
-            left.sort();
-            left.join(" ")
-        };
-        assert_eq!((left(&["a"]), left(&["b"]), left(&["c"]), left(&["a", "c"])), ("b c".into(), "a c".into(), "a b".into(), "b".into()));
-        assert!(remove_repo_entries("{ defaults: {} }", &["x".into()]).is_none());
+    /// An empty folder for the files of one test; `name` must be its own.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ghh-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
-    /// At the start: the entry of a repository whose folder is gone
-    /// leaves the file; a folder that is there, a path that is not
-    /// absolute and an entry without a path stay, and so do comments.
+    fn put(file: &Path, text: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn entry_in(file: &Path) -> RepoSettings {
+        read_json(file).unwrap_or_else(|| panic!("{} does not read", file.display()))
+    }
+
+    /// A save writes the file of the repository and nothing else: the
+    /// global file keeps its comments, another repository its file. With
+    /// nothing changed nothing is written, and the mark names the file.
     #[test]
-    fn entries_of_gone_repositories_are_pruned() {
-        let dir = std::env::temp_dir().join(format!("ghh-settings-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("here")).unwrap();
-        let file = dir.join("ghh-settings.json");
-        let text = format!(
-            r#"{{
-  // my comment
-  defaults: {{}},
-  repos: {{
-    "gone": {{ path: "{0}/gone", view: "simple" }}, // was a scratch one
-    "here": {{ path: "{0}/here" }},
-    "relative": {{ path: "faq" }},
-    "bare": {{ view: "graph" }},
-    "gone-too": {{
-      path: "/no/such/ghh-folder"
-    }}
-  }},
-}}"#,
-            dir.display()
-        );
-        std::fs::write(&file, &text).unwrap();
-        prune_gone_repos_in(&file);
-        let after = std::fs::read_to_string(&file).unwrap();
-        let mut left: Vec<String> = json5::from_str::<SettingsFile>(&after).unwrap().repos.into_keys().collect();
-        left.sort();
-        assert_eq!(left, ["bare", "here", "relative"]);
-        assert!(after.contains("// my comment") && !after.contains("scratch one"), "{after}");
-        // Nothing gone: not written again.
-        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
-        prune_gone_repos_in(&file);
-        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), stamp);
+    fn a_save_writes_only_the_file_of_the_repository() {
+        let dir = scratch("save");
+        let (global, mine, other) =
+            (dir.join("ghh-settings.json"), dir.join("repos/mine-1.json"), dir.join("repos/other-2.json"));
+        put(&global, COMMENTED);
+        put(&other, r#"{ view: "simple" } // by hand"#);
+        let mut settings = Settings::load_from(global.clone(), mine.clone(), dir.join("none"), "mine".into());
+        settings.mark = Some(dir.join("git/ghh/id"));
+        assert_eq!(settings.resolved.view.as_deref(), Some("graph"));
+        let entry = RepoSettings { view: Some("graph".into()), watch_secs: Some(9), ..Default::default() };
+        settings.save(entry.clone());
+        // Only what differs from `defaults` is in the file.
+        assert_eq!(entry_in(&mine), RepoSettings { watch_secs: Some(9), ..Default::default() });
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), COMMENTED);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), r#"{ view: "simple" } // by hand"#);
+        assert_eq!(std::fs::read_to_string(dir.join("git/ghh/id")).unwrap(), "mine-1.json\n");
+        let written = file_stamp(&mine);
+        settings.save(entry);
+        assert_eq!(file_stamp(&mine), written);
+        // Read back as this repository's layer.
+        let again = Settings::load_from(global, mine, dir.join("none"), "mine".into());
+        assert_eq!((again.layers.repo.watch_secs, again.resolved.watch_secs), (Some(9), Some(9)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The old `repos` section: each entry becomes a file named by its key
+    /// and path, a file that is there is kept, the old text is the `.bak`,
+    /// and the global file loses the section and nothing else. Once.
     #[test]
-    fn splice_replaces_one_entry_and_keeps_all_comments() {
-        let new_json = "{\n  \"view\": \"graph\",\n  \"show_details\": true\n}";
-        let out = splice_repo_entry(COMMENTED, "mine", new_json).unwrap();
-        // Comments and the other entry survive byte-for-byte.
-        for kept in [
-            "// stamp comment",
-            "/* god level */",
-            "// keep me",
-            "// other repo comment",
-            "\"other\": { view: \"simple\", origin: \"x{y}\" }",
-        ] {
-            assert!(out.contains(kept), "missing: {kept}");
-        }
-        // The new value is live and the file still parses.
-        let parsed: SettingsFile = json5::from_str(&out).unwrap();
-        assert_eq!(parsed.repos["mine"].show_details, Some(true));
-        assert_eq!(parsed.repos["other"].view.as_deref(), Some("simple"));
-        assert_eq!(parsed.defaults.view.as_deref(), Some("graph"));
+    fn the_old_repos_section_is_moved_to_files_once() {
+        let dir = scratch("move-old");
+        let global = dir.join("ghh-settings.json");
+        let old = r#"{
+  app: { name: 'ghh', version: '0.0.1', build_hash: 'abc', build_date: '2020-01-01' },
+  overrides: { pull_mode: "merge" },
+  defaults: { undo_keep: 30 }, // by hand
+  repos: {
+    "a": { path: "/x/a", view: "simple", watch_secs: 7 },
+    "b": { view: "graph" },
+    "kept": { path: "/x/kept", view: "graph" },
+  },
+}"#;
+        put(&global, old);
+        let (a, b, kept) = (
+            dir.join("repos").join(repo_file_name("a", "/x/a")),
+            dir.join("repos").join(repo_file_name("b", "b")),
+            dir.join("repos").join(repo_file_name("kept", "/x/kept")),
+        );
+        put(&kept, r#"{ view: "simple" }"#);
+        let settings = Settings::load_from(global.clone(), a.clone(), dir.join("none"), "a".into());
+        assert_eq!((settings.resolved.view.as_deref(), settings.resolved.watch_secs), (Some("simple"), Some(7)));
+        assert_eq!(settings.resolved.undo_keep, Some(30));
+        let moved = entry_in(&a);
+        assert_eq!((moved.path.as_deref(), moved.view.as_deref(), moved.watch_secs), (Some("/x/a"), Some("simple"), Some(7)));
+        assert_eq!(entry_in(&b).view.as_deref(), Some("graph"));
+        assert_eq!(entry_in(&kept).view.as_deref(), Some("simple"));
+        assert_eq!(std::fs::read_to_string(dir.join("ghh-settings.json.bak")).unwrap(), old);
+        let text = std::fs::read_to_string(&global).unwrap();
+        assert!(!text.contains("repos"), "{text}");
+        let after: SettingsFile = json5::from_str(&text).unwrap();
+        assert_eq!(after.app.unwrap().version, "0.0.1");
+        assert_eq!(after.overrides.unwrap().pull_mode.as_deref(), Some("merge"));
+        assert_eq!(after.defaults.undo_keep, Some(30));
+        // The next start has nothing to move and writes nothing.
+        let stamp = file_stamp(&global);
+        Settings::load_from(global.clone(), a, dir.join("none"), "a".into());
+        assert_eq!(file_stamp(&global), stamp);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// While the old section is not moved (a `--no-save` run), an entry
+    /// is read for the repository it would be moved to, and for no other
+    /// of the same name.
     #[test]
-    fn splice_inserts_new_entry_and_handles_empty_repos() {
-        let out = splice_repo_entry(COMMENTED, "fresh", "{\n  \"view\": \"simple\"\n}").unwrap();
-        let parsed: SettingsFile = json5::from_str(&out).unwrap();
-        assert_eq!(parsed.repos["fresh"].view.as_deref(), Some("simple"));
-        assert_eq!(parsed.repos.len(), 3);
-        assert!(out.contains("// other repo comment"));
+    fn an_old_entry_is_read_for_its_own_repository_only() {
+        let global: SettingsFile =
+            json5::from_str(r#"{ repos: { r: { path: "/x/r", view: "graph" }, bare: { view: "simple" } } }"#).unwrap();
+        let file = |key: &str, path: &str| Path::new("/none/repos").join(repo_file_name(key, path));
+        assert_eq!(read_repo_layer(&global, &file("r", "/x/r"), "r").unwrap().view.as_deref(), Some("graph"));
+        assert!(read_repo_layer(&global, &file("r", "/elsewhere/r"), "r").is_none());
+        assert!(read_repo_layer(&global, &file("bare", "bare"), "bare").is_some());
+        assert!(read_repo_layer(&global, &file("new", "/x/new"), "new").is_none());
+    }
 
-        let empty = "{\n  repos: {}, // none yet\n}";
-        let out = splice_repo_entry(empty, "first", "{\n  \"view\": \"graph\"\n}").unwrap();
-        let parsed: SettingsFile = json5::from_str(&out).unwrap();
-        assert_eq!(parsed.repos["first"].view.as_deref(), Some("graph"));
-        assert!(out.contains("// none yet"));
+    /// A global file with a typing mistake is not written over with an
+    /// empty one.
+    #[test]
+    fn a_global_file_that_does_not_parse_is_left_alone() {
+        let dir = scratch("broken-global");
+        let global = dir.join("ghh-settings.json");
+        put(&global, "{ defaults: { view: 'graph', ");
+        let settings = Settings::load_from(global.clone(), dir.join("repos/r-1.json"), dir.join("none"), "r".into());
+        assert_eq!(settings.resolved, RepoSettings::default());
+        settings.save(RepoSettings { watch_secs: Some(9), ..Default::default() });
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), "{ defaults: { view: 'graph', ");
+        assert_eq!(entry_in(&dir.join("repos/r-1.json")).watch_secs, Some(9));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
-        // No repos section: not understood, caller falls back.
-        assert!(splice_repo_entry("{ defaults: {} }", "x", "{}").is_none());
+    /// At the start: the file of a repository whose folder is gone goes
+    /// to `lost/`. A folder that is there, a path that is not absolute
+    /// and a file without a path stay.
+    #[test]
+    fn files_of_gone_repositories_go_to_lost() {
+        let dir = scratch("prune");
+        std::fs::create_dir_all(dir.join("here")).unwrap();
+        let (repos, lost) = (dir.join("repos"), dir.join("lost"));
+        put(&repos.join("gone-1.json"), &format!(r#"{{ path: "{}/gone", view: "simple" }}"#, dir.display()));
+        put(&repos.join("here-2.json"), &format!(r#"{{ path: "{}/here" }}"#, dir.display()));
+        put(&repos.join("relative-3.json"), r#"{ path: "faq" }"#);
+        put(&repos.join("bare-4.json"), r#"{ view: "graph" }"#);
+        prune_gone_repos_in(&dir.join("ghh-settings.json"));
+        let names = |dir: &Path| {
+            let mut names: Vec<String> =
+                repo_files(dir).into_iter().map(|(file, _)| file.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&repos), ["bare-4.json", "here-2.json", "relative-3.json"]);
+        assert_eq!(names(&lost), ["gone-1.json"]);
+        assert_eq!(entry_in(&lost.join("gone-1.json")).view.as_deref(), Some("simple"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file in `lost/` is deleted after `global.lost_days` days there:
+    /// 180 when the file does not say, never with `0`.
+    #[test]
+    fn lost_files_are_deleted_after_lost_days() {
+        let dir = scratch("lost-days");
+        let (global, old, new) = (dir.join("ghh-settings.json"), dir.join("lost/old-1.json"), dir.join("lost/new-2.json"));
+        let days_ago = |file: &Path, days: u64| {
+            put(file, r#"{ path: "/no/such/ghh-folder" }"#);
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 60 * 60);
+            std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+        };
+        let left = |text: &str| {
+            days_ago(&old, 200);
+            days_ago(&new, 100);
+            put(&global, text);
+            prune_gone_repos_in(&global);
+            (old.exists(), new.exists())
+        };
+        assert_eq!(left("{}"), (false, true));
+        assert_eq!(left("{ global: { lost_days: 0 } }"), (true, true));
+        assert_eq!(left("{ global: { lost_days: 300 } }"), (true, true));
+        assert_eq!(left("{ global: { lost_days: 50 } }"), (false, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What `find_repo_file` is asked in the tests below: the repository
+    /// `key` in the folder of that name under `dir`, its mark beside the
+    /// config folder.
+    fn find(dir: &Path, key: &str, origin: Option<&str>) -> Found {
+        let mark = dir.join(format!("{key}.id"));
+        find_repo_file(&dir.join("ghh-settings.json"), Some(&mark), key, &dir.join(key), || origin.map(String::from))
+    }
+
+    /// The name of the settings file of the folder `key` under `dir`.
+    fn name_of(dir: &Path, key: &str) -> String {
+        repo_file_name(key, &dir.join(key).to_string_lossy())
+    }
+
+    /// A repository moved to another folder, with another name: the mark
+    /// it carries names its file, which is taken over under the new name.
+    #[test]
+    fn a_moved_repository_takes_its_settings_along() {
+        let dir = scratch("moved");
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        let old = dir.join("repos").join(name_of(&dir, "old"));
+        put(&old, &format!(r#"{{ path: "{}/old", view: "graph" }}"#, dir.display()));
+        put(&dir.join("new.id"), &format!("{}\n", name_of(&dir, "old")));
+        let found = find(&dir, "new", None);
+        let own = dir.join("repos").join(name_of(&dir, "new"));
+        assert_eq!(found.file, own);
+        assert_eq!(found.taken_over, Some(dir.join("old").to_string_lossy().into_owned()));
+        assert!(!old.exists());
+        let entry = entry_in(&own);
+        assert_eq!(entry.view.as_deref(), Some("graph"));
+        assert_eq!(entry.path, Some(dir.join("new").to_string_lossy().into_owned()));
+        assert_eq!(std::fs::read_to_string(dir.join("new.id")).unwrap().trim(), name_of(&dir, "new"));
+        // The next start finds it under its name: nothing to say.
+        let again = find(&dir, "new", None);
+        assert_eq!((again.file, again.taken_over), (own, None));
+        // Its file was moved to `lost/` meanwhile: taken from there.
+        let lost = dir.join("lost").join(name_of(&dir, "old"));
+        std::fs::create_dir_all(dir.join("newer")).unwrap();
+        put(&lost, &format!(r#"{{ path: "{}/old", view: "simple" }}"#, dir.display()));
+        put(&dir.join("newer.id"), &format!("{}\n", name_of(&dir, "old")));
+        let found = find(&dir, "newer", None);
+        assert_eq!(entry_in(&found.file).view.as_deref(), Some("simple"));
+        assert!(found.taken_over.is_some() && !lost.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copied folder carries the mark of the one it was copied from,
+    /// which is still there: the copy gets a file of its own that starts
+    /// the same, and the other keeps its file.
+    #[test]
+    fn a_copied_repository_gets_a_file_of_its_own() {
+        let dir = scratch("copied");
+        std::fs::create_dir_all(dir.join("first")).unwrap();
+        std::fs::create_dir_all(dir.join("copy")).unwrap();
+        let first = dir.join("repos").join(name_of(&dir, "first"));
+        put(&first, &format!(r#"{{ path: "{}/first", view: "graph" }}"#, dir.display()));
+        put(&dir.join("copy.id"), &format!("{}\n", name_of(&dir, "first")));
+        let found = find(&dir, "copy", None);
+        assert_eq!((found.file.clone(), found.taken_over), (dir.join("repos").join(name_of(&dir, "copy")), None));
+        assert_eq!(entry_in(&found.file).view.as_deref(), Some("graph"));
+        assert_eq!(entry_in(&found.file).path, Some(dir.join("copy").to_string_lossy().into_owned()));
+        assert_eq!(entry_in(&first).path, Some(dir.join("first").to_string_lossy().into_owned()));
+        assert_eq!(std::fs::read_to_string(dir.join("copy.id")).unwrap().trim(), name_of(&dir, "copy"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The folder was away (a disk not mounted) and its file went to
+    /// `lost/`: back under the same path it gets the file back, and no
+    /// word is said.
+    #[test]
+    fn a_repository_that_is_back_gets_its_file_from_lost() {
+        let dir = scratch("back");
+        std::fs::create_dir_all(dir.join("r")).unwrap();
+        put(&dir.join("lost").join(name_of(&dir, "r")), &format!(r#"{{ path: "{}/r", view: "graph" }}"#, dir.display()));
+        let found = find(&dir, "r", None);
+        assert_eq!((found.file.clone(), found.taken_over), (dir.join("repos").join(name_of(&dir, "r")), None));
+        assert_eq!(entry_in(&found.file).view.as_deref(), Some("graph"));
+        assert!(!dir.join("lost").join(name_of(&dir, "r")).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Cloned again somewhere else (no mark): the file of a repository
+    /// that is gone is taken when it is the only one with this `origin`,
+    /// or the only one of them with this folder name. Two that fit as
+    /// well, or no `origin`: none, and nothing is touched.
+    #[test]
+    fn a_repository_cloned_again_takes_the_only_file_that_fits() {
+        let dir = scratch("cloned");
+        for key in ["r", "s", "t", "u"] {
+            std::fs::create_dir_all(dir.join(key)).unwrap();
+        }
+        let gone = |file: &str, folder: &str, origin: &str, view: &str| {
+            let origin = if origin.is_empty() { String::new() } else { format!(r#"origin: "{origin}", "#) };
+            put(&dir.join(file), &format!(r#"{{ path: "/no/such/ghh/{folder}", {origin}view: "{view}" }}"#));
+        };
+        let own = |key: &str| dir.join("repos").join(name_of(&dir, key));
+        // The only one of this origin, in `lost/`, under another name.
+        gone("lost/one-1.json", "one", "git@host:one.git", "graph");
+        let found = find(&dir, "r", Some("git@host:one.git"));
+        assert_eq!((found.file.clone(), found.taken_over.as_deref()), (own("r"), Some("/no/such/ghh/one")));
+        assert_eq!(entry_in(&own("r")).view.as_deref(), Some("graph"));
+        assert!(!dir.join("lost/one-1.json").exists());
+        // Two of this origin, one with this folder name: that one. It
+        // may still lie in `repos/`.
+        gone("lost/two-1.json", "elsewhere", "git@host:two.git", "graph");
+        gone("repos/two-2.json", "s", "git@host:two.git", "simple");
+        let found = find(&dir, "s", Some("git@host:two.git"));
+        assert_eq!(entry_in(&found.file).view.as_deref(), Some("simple"));
+        assert!(dir.join("lost/two-1.json").exists() && !dir.join("repos/two-2.json").exists());
+        // Two of this origin and no name to tell them apart: none.
+        gone("lost/three-1.json", "x", "git@host:three.git", "graph");
+        gone("lost/three-2.json", "y", "git@host:three.git", "simple");
+        let found = find(&dir, "t", Some("git@host:three.git"));
+        assert_eq!((found.file, found.taken_over), (own("t"), None));
+        assert!(!own("t").exists() && dir.join("lost/three-1.json").exists() && dir.join("lost/three-2.json").exists());
+        // No origin on either side is no likeness.
+        gone("lost/four-1.json", "u", "", "graph");
+        let found = find(&dir, "u", None);
+        assert_eq!((found.file, found.taken_over), (own("u"), None));
+        assert!(!own("u").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A mark that holds a path is not followed.
+    #[test]
+    fn a_mark_is_a_plain_file_name() {
+        let dir = scratch("mark");
+        let mark = dir.join("id");
+        let read = |text: &str| {
+            put(&mark, text);
+            read_mark(&mark)
+        };
+        assert_eq!(read("r-12345678.json\n").as_deref(), Some("r-12345678.json"));
+        assert_eq!(read("../r-12345678.json"), None);
+        assert_eq!(read("/etc/r.json"), None);
+        assert_eq!(read("r-12345678"), None);
+        assert_eq!(read(""), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The commented reference file must stay a valid settings file and
@@ -2032,7 +2205,12 @@ mod tests {
     #[test]
     fn example_template_parses_and_covers_every_setting() {
         let parsed: SettingsFile = json5::from_str(EXAMPLE_BODY).unwrap();
-        let entry = &parsed.repos["example-repo"];
+        assert_eq!(parsed.global.lost_days, Some(LOST_DAYS));
+        assert!(parsed.repos.is_empty(), "the old section is not shown");
+        // The file of a repository, shown under a made-up name.
+        let all: BTreeMap<String, serde_json::Value> = json5::from_str(EXAMPLE_BODY).unwrap();
+        let entry: RepoSettings = serde_json::from_value(all["repos/example-repo-1a2b3c4d.json"].clone()).unwrap();
+        let entry = &entry;
         assert!(entry.short_name.is_some() && entry.path.is_some() && entry.origin.is_some());
         assert_eq!(entry.view.as_deref(), Some("focused"));
         assert_eq!(entry.show_details, Some(true));

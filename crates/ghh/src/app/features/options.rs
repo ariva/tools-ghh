@@ -39,7 +39,7 @@ pub enum Source {
     BuiltIn,
     /// Global file, `defaults`.
     Defaults,
-    /// Global file, the entry of this repository.
+    /// The file of this repository beside the global one (`repos/`).
     Repo,
     /// `.ghh-settings.json` of the repository.
     Local,
@@ -144,18 +144,24 @@ impl App {
 
     /// The rows of the "More Information" group: label and value.
     fn option_infos(&self) -> Vec<(&'static str, String)> {
-        let (global, local) = self.settings.paths();
+        let (global, repo, local) = self.settings.paths();
         let canonical = (self.repo_path.canonicalize()).unwrap_or_else(|_| self.repo_path.clone());
         vec![
             ("Settings file", global.display().to_string()),
             (
                 "Settings file of this repository",
+                match repo.exists() {
+                    true => repo.display().to_string(),
+                    false => format!("none yet ({} is written with the first change)", repo.display()),
+                },
+            ),
+            (
+                "Settings file inside this repository",
                 match local.exists() {
                     true => local.display().to_string(),
                     false => format!("none ({} is not there)", local.display()),
                 },
             ),
-            ("Name of this repository in the file", self.settings.repo_key.clone()),
             ("Repository", canonical.display().to_string()),
             (
                 "Origin",
@@ -255,7 +261,7 @@ impl App {
             false => setting.default.to_string(),
         };
         // The strongest place first: `overrides`, then a change not written
-        // yet, the repository's own file, its entry in the global file, the
+        // yet, the file inside the repository, its file beside the global one, the
         // global defaults, and last what is built in.
         let source = if settings_list::is_set(&layers.overrides, key) {
             Source::Overrides
@@ -323,7 +329,7 @@ impl App {
             false if cfg!(test) => String::new(),
             false => format!(
                 " Not saved: {} could not be written.",
-                self.settings.paths().0.display()
+                self.settings.paths().1.display()
             ),
         };
         self.status_message = Some(format!("{}: {shown}.{when}{saved}", setting.label));
@@ -638,6 +644,7 @@ mod tests {
         app.initial_history_loader_rx = None;
         app.settings = Settings::load_from(
             dir.join("ghh-settings.json"),
+            repo_file(dir),
             dir.join("repo").join(".ghh-settings.json"),
             "repo".into(),
         );
@@ -654,9 +661,20 @@ mod tests {
         view.list_state.select(Some(at));
     }
 
-    /// The settings file as it is on disk now.
+    /// The global settings file as it is on disk now.
     fn on_file(dir: &Path) -> crate::settings::SettingsFile {
         json5::from_str(&std::fs::read_to_string(dir.join("ghh-settings.json")).unwrap()).unwrap()
+    }
+
+    /// The settings file of the repository. Under this name an entry
+    /// `repo` of an old `repos` section (no path) is moved, too.
+    fn repo_file(dir: &Path) -> PathBuf {
+        dir.join("repos").join(format!("repo-{}.json", crate::settings::repo_hash("repo")))
+    }
+
+    /// The settings file of the repository as it is on disk now.
+    fn entry(dir: &Path) -> crate::settings::RepoSettings {
+        json5::from_str(&std::fs::read_to_string(repo_file(dir)).unwrap()).unwrap()
     }
 
     /// `O` and `7` open the view from any other; `Esc` goes back to the list.
@@ -690,13 +708,13 @@ mod tests {
         select(&mut app, "confirm_quit");
         press(&mut app, KeyCode::Char(' '));
         assert!(app.confirm_quit);
-        assert_eq!(on_file(&dir).repos["repo"].confirm_quit, Some(true));
+        assert_eq!(entry(&dir).confirm_quit, Some(true));
         select(&mut app, "pull_mode");
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.settings.resolved.pull_mode.as_deref(), Some("rebase"));
         press(&mut app, KeyCode::Char('-'));
         press(&mut app, KeyCode::Char('-'));
-        assert_eq!(on_file(&dir).repos["repo"].pull_mode.as_deref(), Some("merge"));
+        assert_eq!(entry(&dir).pull_mode.as_deref(), Some("merge"));
         // A number: typed, moved into its range, then one down.
         select(&mut app, "watch_secs");
         press(&mut app, KeyCode::Enter);
@@ -704,12 +722,12 @@ mod tests {
         press(&mut app, KeyCode::Backspace);
         type_text(&mut app, "500");
         press(&mut app, KeyCode::Enter);
-        assert_eq!(on_file(&dir).repos["repo"].watch_secs, Some(60));
+        assert_eq!(entry(&dir).watch_secs, Some(60));
         press(&mut app, KeyCode::Char('-'));
-        assert_eq!(on_file(&dir).repos["repo"].watch_secs, Some(59));
+        assert_eq!(entry(&dir).watch_secs, Some(59));
         // d: back to the default, and out of the file.
         press(&mut app, KeyCode::Char('d'));
-        assert_eq!(on_file(&dir).repos["repo"].watch_secs, None);
+        assert_eq!(entry(&dir).watch_secs, None);
         assert_eq!(app.option_value(settings_list::find("watch_secs").unwrap()).source, Source::BuiltIn);
         assert_eq!(app.option_value(settings_list::find("pull_mode").unwrap()).source, Source::Repo);
         let _ = std::fs::remove_dir_all(dir);
@@ -791,7 +809,7 @@ mod tests {
         assert_eq!(app.splits.list_pct, 40);
         assert_eq!(app.status_message.as_deref(), Some("3 settings back to their defaults."));
         let file = on_file(&dir);
-        let entry = &file.repos["repo"];
+        let entry = entry(&dir);
         assert_eq!((entry.watch_secs, entry.undo_keep, entry.splits), (None, None, None));
         assert_eq!(file.overrides.unwrap().pull_mode.as_deref(), Some("merge"));
         assert_eq!(app.option_value(settings_list::find("pull_mode").unwrap()).value, "merge");
@@ -861,7 +879,7 @@ mod tests {
         assert_eq!(second.status_message, None);
         // The second quits: its size is written, the first one's changes stay.
         second.save_settings();
-        let entry = on_file(&dir).repos["repo"].clone();
+        let entry = entry(&dir);
         assert_eq!(entry.pull_mode.as_deref(), Some("rebase"));
         assert_eq!(entry.undo_keep, Some(21));
         assert_eq!(entry.splits.unwrap().list_pct, 61);
@@ -880,7 +898,7 @@ mod tests {
         std::fs::remove_dir_all(dir.join("repo").join(".git")).unwrap();
         app.show_commit_diff = false;
         app.save_settings();
-        assert!(!dir.join("ghh-settings.json").exists() || on_file(&dir).repos.is_empty());
+        assert!(!repo_file(&dir).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -896,7 +914,7 @@ mod tests {
         // Not the default (the pane is shown): it is written.
         second.show_commit_diff = false;
         second.save_settings();
-        let entry = on_file(&dir).repos["repo"].clone();
+        let entry = entry(&dir);
         assert_eq!(entry.confirm_quit, Some(true));
         assert_eq!(entry.show_details, Some(false));
         let _ = std::fs::remove_dir_all(dir);
@@ -907,20 +925,20 @@ mod tests {
     #[test]
     fn a_broken_file_changes_nothing() {
         let (mut app, dir) = app_with_settings("broken", r#"{ repos: { repo: { watch_secs: 5 } } }"#);
-        let file = dir.join("ghh-settings.json");
-        std::fs::write(&file, "{ repos: { repo: { watch_secs: 9, ").unwrap();
+        let file = repo_file(&dir);
+        std::fs::write(&file, "{ watch_secs: 9, ").unwrap();
         app.reload_settings_if_changed();
         assert_eq!(app.settings.resolved.watch_secs, Some(5));
         assert!(app.status_message.as_deref().unwrap().starts_with("Settings not reloaded"));
         app.status_message = None;
         app.reload_settings_if_changed();
         assert_eq!(app.status_message, None);
-        std::fs::write(&file, r#"{ repos: { repo: { watch_secs: 11 } } }"#).unwrap();
+        std::fs::write(&file, r#"{ watch_secs: 11 }"#).unwrap();
         app.reload_settings_if_changed();
         assert_eq!(app.settings.resolved.watch_secs, Some(11));
-        // Another repository's entry changed: nothing to say.
+        // Another repository's file changed: nothing to say.
         app.status_message = None;
-        std::fs::write(&file, r#"{ repos: { repo: { watch_secs: 11 }, other: { view: "graph" } } }"#).unwrap();
+        std::fs::write(file.with_file_name("other-00000000.json"), r#"{ view: "graph" }"#).unwrap();
         app.reload_settings_if_changed();
         assert_eq!(app.status_message, None);
         let _ = std::fs::remove_dir_all(dir);

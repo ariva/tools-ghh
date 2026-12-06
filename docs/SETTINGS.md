@@ -5,26 +5,30 @@ pane sizes) and its behaviour settings across sessions.
 
 Every setting below can be read and changed inside ghh, in the Options
 view (`O` or `7`): see [README](../README.md#options-o). The files are
-for what the view does not write — `defaults` and `overrides` — and for
-editing by hand.
+for what the view does not write — `global`, `defaults` and `overrides` —
+and for editing by hand.
 
 ## Files
 
 | File | Role |
 |------|------|
-| `~/.config/ghh/ghh-settings.json` | Global: `defaults` for every repo + one entry per repo under `repos` |
+| `~/.config/ghh/ghh-settings.json` | Global, for every repo: `global`, `defaults`, `overrides`. Written by hand; the app only seeds it |
+| `~/.config/ghh/repos/<name>-<hash>.json` | The settings of one repo (flat repo-settings object), written by the app. `<name>`: the repository directory name; `<hash>`: 8 hex digits made from its path, so two repositories of the same name have a file each |
+| `~/.config/ghh/lost/` | The files of repositories whose folder is gone: see [Moved and deleted repositories](#moved-and-deleted-repositories) |
 | `<repo>/.ghh-settings.json` | Local override for that repo (flat repo-settings object) |
+| `<repo>/.git/ghh/id` | No settings: the name of the repo's file in `repos/`, so that a moved repo finds it again |
 | `~/.config/ghh/ghh-repos.json` | No settings: the list of the Repositories view (`9`), the repositories ghh was opened in, most recent first. Plain JSON, `[{ "path": …, "opened": <seconds since 1970> }]`, at most 100 entries, written by the app at every start and switch |
 
-`$XDG_CONFIG_HOME` is honored for the base directory of the global file
-and of `ghh-repos.json`. `ghh --config-dir <DIR>` names the folder of both
-for one run (`<DIR>/ghh-settings.json`, `<DIR>/ghh-repos.json`);
-`ghh --no-save` writes neither of them, nor the session.
+`$XDG_CONFIG_HOME` is honored for the base directory of the global file,
+of `repos/`, `lost/` and of `ghh-repos.json`. `ghh --config-dir <DIR>`
+names the folder of all of them for one run (`<DIR>/ghh-settings.json`,
+`<DIR>/repos/`, `<DIR>/lost/`, `<DIR>/ghh-repos.json`);
+`ghh --no-save` writes none of them, nor the session, and moves no file.
 `ghh --version` prints the path of the global file this user's ghh reads
 (`Config: …`); the About popup (a click on `ghh` in the first line) shows it
 too.
 
-Both files are parsed as **JSON5**: hand-edited files may use comments
+All of them are parsed as **JSON5**: hand-edited files may use comments
 (`//`, `/* */`), trailing commas, unquoted keys and single-quoted strings.
 The app itself always writes plain pretty-printed JSON (valid JSON5), so
 JSON5 syntax survives only in files the app does not rewrite — see
@@ -57,7 +61,7 @@ start-up does not rewrite the file at all.
 
 ## Smart save
 
-The app never stores default values. On quit, a repo entry keeps ONLY what
+The app never stores default values. On quit, a repo's file keeps ONLY what
 deviates from the inherited baseline (built-in defaults overlaid with the
 global `defaults` section) — plus the identity fields (`short_name`,
 `path`, `origin`), which have no defaults. A repo running entirely on
@@ -81,8 +85,8 @@ it are lost on the next such refresh — it is app-owned.
 
 Field-by-field; **latest overrides previous**. Two axes:
 
-1. **File axis** — global settings file → local repo settings file
-   (the local `.ghh-settings.json` beats the global file's per-repo entry).
+1. **File axis** — the repo's file in `repos/` → local repo settings file
+   (the local `.ghh-settings.json` beats the repo's file in `repos/`).
 2. **Section axis** — `defaults` → repo-level settings → `overrides`
    (each section beats the one before it).
 
@@ -90,7 +94,7 @@ Combined, the full order is:
 
 1. Built-in defaults
 2. Global `defaults`
-3. Global `repos["<repo dir name>"]`
+3. The repo's file, `repos/<name>-<hash>.json`
 4. Local `<repo>/.ghh-settings.json`
 5. Global `overrides` — **god level**: beats everything above, including
    the local file. One place to force a setting across all repos:
@@ -98,17 +102,32 @@ Combined, the full order is:
 ```json5
 {
   defaults: { /* … */ },
-  repos: { /* … */ },
   overrides: {
     debug: { log_level: "ERROR" }, // quiet everywhere, no exceptions
   },
 }
 ```
 
-The repo key is the repository directory name (e.g. `ariva-tools`).
-`overrides` takes the same fields as any repo entry. The app seeds it as an
+`overrides` takes the same fields as a repo's file. The app seeds it as an
 empty section (right before `defaults`) so it's always visible; its contents
 are hand-maintained only — the app never writes into it.
+
+## Global settings
+
+The `global` section of `ghh-settings.json` holds what no repository has
+a value of its own for. It is read from that file only (not from a repo's
+file, not from `.ghh-settings.json`), written by hand, and not shown in
+the Options view.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `global.lost_days` | number | Days the file of a repository whose folder is gone waits in `lost/` before it is deleted. `0`: never deleted. Default `180` |
+
+```json5
+{
+  global: { lost_days: 365 },
+}
+```
 
 ## Fields
 
@@ -169,15 +188,18 @@ Global `~/.config/ghh/ghh-settings.json`:
     view: "focused",
     show_details: true,
   },
-  repos: {
-    "ariva-tools": {
-      short_name: "ariva-tools.git",
-      path: "/home/arunas/dev/ariva/tools/ariva-tools",
-      origin: "git@github.com-personal:ariva/ariva-tools.git",
-      show_details: false, // this repo starts with the pane closed
-      splits: { list_pct: 30, diff_info_pct: 40, details_height: 8 },
-    },
-  },
+}
+```
+
+One repo, `~/.config/ghh/repos/ariva-tools-3fa9c1d2.json`:
+
+```json5
+{
+  short_name: "ariva-tools.git",
+  path: "/home/arunas/dev/ariva/tools/ariva-tools",
+  origin: "git@github.com-personal:ariva/ariva-tools.git",
+  show_details: false, // this repo starts with the pane closed
+  splits: { list_pct: 30, diff_info_pct: 40, details_height: 8 },
 }
 ```
 
@@ -193,18 +215,11 @@ Local `<repo>/.ghh-settings.json`:
 ## When settings are saved
 
 On every clean quit, and at once after a change in the Options view,
-the settings are written to the global file under `repos["<key>"]`
-(directory created if missing; entries for other repos are preserved).
+the settings are written to the repo's file in `repos/` (folder created
+if missing). The global file and the files of other repos are not
+touched: two ghh in two repositories never write the same file.
 Nothing is written when ghh was started in a folder that is no git
 repository.
-
-At the start, in the background, the `repos` entries whose `path` is an
-absolute path where nothing is any more (a deleted clone, a scratch
-repository) are taken out of the global file; comments stay. Entries
-without a `path`, or with one that is not absolute, are left. Not in an
-`--auto` run and not with `--no-save`. A repository on a disk that is
-not mounted at that moment loses its entry too: keep what must survive
-that in `<repo>/.ghh-settings.json` or in `defaults`.
 
 Only what was changed in this ghh is written over what the file says at
 that moment: the file is read again first, and a setting this ghh did
@@ -213,16 +228,17 @@ therefore do not put their old values back over each other's changes.
 
 ## When settings are read again
 
-A running ghh compares modification time and size of the global file
-and of the local one every two seconds. When one changed — another ghh
-saved, or it was edited by hand — both are read and resolved again:
+A running ghh compares modification time and size of the global file,
+of the repo's file and of the local one every two seconds. When one
+changed — another ghh saved, or it was edited by hand — all are read and
+resolved again:
 
 | What changed in the file | What the running ghh does |
 |---|---|
 | a setting that works at once | uses the new value; the status line says `Settings reloaded: <keys>` |
 | a size, a pane switch, the view, the diff pane | the same, unless it was changed in this ghh too and not saved yet: that one stays, and is written on quit |
 | `restore_session`, `restore_search`, `undo_journal`, `logs` | noted (the Options view shows the new value); used from the next start |
-| only another repository's entry | nothing, and nothing is said |
+| only another repository's file | nothing: it is not looked at |
 | the file cannot be parsed | the values in use stay; the status line names the file and the error once; read again when it changes again |
 
 `r` in the Options view reads the files at once.
@@ -237,21 +253,63 @@ ghh --save-local-settings
 After that, the file keeps auto-updating without the flag. If you want a
 hand-maintained local file with comments that the app never rewrites, don't
 run with the flag — settings files are only written for repos the app was
-quit in, and only the global entry is unconditional.
+quit in, and only the repo's file in `repos/` is unconditional.
 
-**Comment preservation.** Saves are surgical: when nothing changed, the
-file is not written at all; when this repo's entry changed, only that
-entry's bytes are replaced — JSON5 comments everywhere else (in `defaults`,
-`overrides`, around sections, next to other repos) survive every save.
-Only comments *inside* this repo's own `repos["<key>"]` entry are lost on
-update (that block is machine-written). If the file's shape can't be
-parsed for splicing, the app falls back to a full plain-JSON rewrite
-(spliced output is validated before writing — a bad splice can never
-corrupt the file).
+**Comment preservation.** The global file is yours: a save never writes
+it, so JSON5 comments in `global`, `defaults` and `overrides` stay. (It
+is written only to seed a missing `app` stamp or `overrides` section, and
+once to take the old `repos` section out, see below.) A global file that
+does not parse is left as it is and read as empty.
 
-> The local `.ghh-settings.json` is rewritten whole when it changes (it IS
-> the machine-written entry), so keep hand-written comments in the global
-> file — or don't enable local auto-save.
+> A repo's file in `repos/` and the local `.ghh-settings.json` are
+> machine-written: each is rewritten whole when it changes (not at all
+> when nothing changed), and comments in it are lost. Keep hand-written
+> comments in the global file.
+
+## Moved and deleted repositories
+
+The name of a repo's file holds a hash of the repo's path. So that a
+repository in a new place keeps its settings, ghh writes the name of the
+file into `<repo>/.git/ghh/id` (the mark), and looks for the file like
+this when none is there under the name for the path:
+
+| Case | How it is found | What happens |
+|---|---|---|
+| the folder was moved or renamed | the mark moved with it and names the old file | the file is renamed for the new path; the status line says `Settings of <old path> taken over.` |
+| the folder was copied (`cp -r`) | the mark names the file of the first one, which is still there | the copy gets a copy of the file; from then on the two are separate |
+| the repository was deleted and cloned again elsewhere | no mark. Among the files of repositories that are gone: the only one with this `origin` and folder name, else the only one with this `origin` | that file is taken over, as for a move. Two that fit as well, or no `origin`: none, the repository starts with defaults |
+| the folder was away for a while (a disk not mounted) | under its own name in `lost/` | the file is moved back |
+
+At the start, in the background, the file of every repository whose
+`path` is an absolute path where nothing is any more (a deleted clone, a
+scratch repository, a disk not mounted) is moved from `repos/` to
+`lost/`. Nothing is deleted then: a file waits there for
+[`global.lost_days`](#global-settings) days (180), and is deleted at a
+later start. Files without a `path`, or with one that is not absolute,
+stay in `repos/`. Not in an `--auto` run and not with `--no-save`.
+
+In a linked worktree the mark lies in that worktree's git directory:
+each worktree has its own path, file and mark.
+
+## From one file to a file per repository
+
+Up to ghh 0.4.2 the settings of all repositories stood in
+`ghh-settings.json`, in a section `repos` keyed by directory name. The
+first start of a newer ghh moves them, once:
+
+1. `ghh-settings.json` is copied to `ghh-settings.json.bak` (kept; never
+   written over).
+2. Each entry becomes `repos/<key>-<hash of its path>.json`. A file that
+   is there already is kept.
+3. `ghh-settings.json` is written again without the section, as plain
+   JSON: comments that stood in it are only in the `.bak`.
+
+Two repositories with the same directory name shared one entry before;
+the entry goes to the one whose `path` it names, the other starts with
+defaults. With `--no-save` nothing is moved and the old entry is read
+where it stands. An older ghh started afterwards does not see the files
+and writes a `repos` section again; the next start of the newer one
+moves it without touching files that are there.
 
 Add `.ghh-settings.json` to the repo's (or your global) gitignore if it
 should stay machine-local; commit it to pin a layout for the whole team.

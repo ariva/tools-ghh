@@ -159,7 +159,7 @@ force-push afterwards. Each asks before doing anything.
 
 | # | Question | Answer | More |
 |---|---|---|---|
-| 5.1 | Where are my settings kept? | `~/.config/ghh/ghh-settings.json`; a repository can override with `.ghh-settings.json` | [settings](SETTINGS.md) |
+| 5.1 | Where are my settings kept? | `~/.config/ghh/repos/<name>-<hash>.json`, a file per repository; `~/.config/ghh/ghh-settings.json` holds `defaults` and `overrides` for all of them; a repository can override with `.ghh-settings.json` | [settings](SETTINGS.md#files) |
 | 5.2 | How do I keep settings for one repository only? | start once with `--save-local-settings`; the file then keeps updating by itself | [settings](SETTINGS.md) |
 | 5.3 | Where is the log? | `/tmp/ghh/logs.txt` unless `--logs <file>` or the `logs` setting says otherwise; `off` disables it | [README](../README.md#logging---logs) |
 | 5.4 | How do I get more detail in the log? | `RUST_LOG=debug ghh` | [README](../README.md#logging---logs) |
@@ -175,6 +175,7 @@ force-push afterwards. Each asks before doing anything.
 | 5.14 | I changed a setting in one ghh. Does another ghh on the same repository see it? | within two seconds: it reads the file again and names what it took over in the status line. A size you dragged in that window yourself stays. Editing the file by hand works the same way | [settings](SETTINGS.md#when-settings-are-read-again) |
 | 5.15 | How do I get all settings back to their defaults? | in the Options view (`O`): `R`, or the button `Restore default settings` under the list (`Tab`, `Enter`; or a click). It asks first and lists what will change; only this repository, and not what `overrides` forces. `d` does it for one setting | [README](../README.md#options-o) |
 | 5.16 | Where is the list of repositories of view `9` kept, and how does a repository get into it? | `~/.config/ghh/ghh-repos.json`, beside the settings. Every repository ghh is opened in goes on top (not in an `--auto` run); the most recent 100 stay. A row whose folder is gone says `missing` until `x` takes it off; a folder that is no git repository is never listed | [settings](SETTINGS.md#files) |
+| 5.17 | I moved a repository to another folder. Are its settings gone? | no. The repository carries the name of its settings file (`.git/ghh/id`); at the next start the file is taken over for the new path and the status line says `Settings of <old path> taken over.` A deleted repository's file waits 180 days in `~/.config/ghh/lost/` (`global.lost_days`), and a new clone with the same `origin` takes it from there | [settings](SETTINGS.md#moved-and-deleted-repositories) |
 
 ## 6. When something looks wrong
 

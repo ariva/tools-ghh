@@ -212,7 +212,7 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
     let field = |label: &str, value: String| {
         Line::from(vec![Span::styled(format!("{label:<9}"), quiet), Span::raw(value)])
     };
-    let (global, local) = app.settings.paths();
+    let (global, repo, local) = app.settings.paths();
     if view.button_focused {
         return vec![
             Line::styled("Restore default settings", heading),
@@ -236,7 +236,7 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
             let from = match value.source {
                 Source::BuiltIn => "the built-in default".to_string(),
                 Source::Defaults => format!("`defaults` in {}", global.display()),
-                Source::Repo => format!("this repository's entry in {}", global.display()),
+                Source::Repo => repo.display().to_string(),
                 Source::Local => local.display().to_string(),
                 Source::Overrides => format!("`overrides` in {}", global.display()),
                 Source::Here => "changed in this ghh, saved on quit".to_string(),
@@ -298,9 +298,9 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
                 Line::styled("Enter or Space folds and unfolds the group.", quiet),
                 Line::raw(""),
                 Line::raw("A change is used at once where it can be, and written at once to:"),
-                Line::raw(format!("  {}", global.display())),
+                Line::raw(format!("  {}", repo.display())),
                 Line::styled(
-                    "into the entry of this repository; other repositories keep their own values.",
+                    "the settings file of this repository; other repositories keep their own values.",
                     quiet,
                 ),
             ]
@@ -311,7 +311,7 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
             Line::raw(value.clone()),
             Line::raw(""),
             Line::styled(
-                "For reading. Every repository has its own entry in the settings file; `defaults` and `overrides` there are written by hand (docs/SETTINGS.md).",
+                "For reading. Every repository has a settings file of its own; `global`, `defaults` and `overrides` of the settings file for all of them are written by hand (docs/SETTINGS.md).",
                 quiet,
             ),
         ],

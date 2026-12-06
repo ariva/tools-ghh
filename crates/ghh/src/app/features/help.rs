@@ -495,7 +495,7 @@ impl App {
                 "           past the last line) and Enter, or a click".into(),
                 "           A change is used at once (About says when only the".into(),
                 "           next start takes it) and written at once, into the".into(),
-                "           entry of this repository in the settings file".into(),
+                "           settings file of this repository".into(),
                 "locked     set in `overrides` of the settings file: it wins over".into(),
                 "           every change, so it is changed in that file".into(),
                 "── Other ghh, other editors ──".into(),

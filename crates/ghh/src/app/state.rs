@@ -484,7 +484,9 @@ impl App {
             move_before: None,
             preload,
             session_guard: None,
-            result_after_reload: None,
+            // A repository that was moved: said once that its settings
+            // came along, when the history is in.
+            result_after_reload: crate::settings::taken_over().map(|old| format!("Settings of {old} taken over.")),
             quit_now: false,
             working_tree: Default::default(),
             repo_watch: crate::app::features::repo_watch::RepoWatchState::new(

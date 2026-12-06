@@ -110,8 +110,9 @@ test, a script, a look into somebody's repository):
   and what guards them is still written (the undo journal, the state
   of an unfinished cherry-pick or pull). In the Repositories view `a`
   and `x` answer `The list cannot be written: ghh runs with --no-save`.
-- `--config-dir <DIR>`: the settings file and the list of repositories
-  are read from and written to `<DIR>` instead of `~/.config/ghh`. The
+- `--config-dir <DIR>`: the settings file, the settings files of the
+  repositories (`<DIR>/repos/`) and the list of repositories are read
+  from and written to `<DIR>` instead of `~/.config/ghh`. The
   session stays in the repository.
 Pass a path directly, like any editor:
 
@@ -1032,16 +1033,19 @@ its value:
 | `r` | read the settings files again now |
 | `Esc` | back to the commit list |
 
-- A change is used at once and written at once, into the entry of this
-  repository in the settings file (and into `.ghh-settings.json` of the
-  repository when that file exists). Other repositories keep their values.
+- A change is used at once and written at once, into the settings file
+  of this repository (`~/.config/ghh/repos/<name>-<hash>.json`; and into
+  `.ghh-settings.json` of the repository when that file exists). Other
+  repositories keep their values. A repository that is moved to another
+  folder keeps its settings
+  ([how](docs/SETTINGS.md#moved-and-deleted-repositories)).
   Four settings are used from the next start only (the session, where the
   undo list is kept, the log file); the pane beside the list says so.
 - A value that is not the default is drawn bright. The pane beside the
   list says what the setting means, what it takes, its default, and
   where the value comes from: the built-in default, `defaults` of the
-  settings file, this repository's entry, the repository's own file, or
-  `overrides`.
+  settings file, this repository's settings file, the file inside the
+  repository, or `overrides`.
 - A setting forced by `overrides` is shown as `locked` and is not
   changed: `overrides` wins over everything, so it is changed in that file.
 - The group Layout (the sizes of the panes of every view, the panes

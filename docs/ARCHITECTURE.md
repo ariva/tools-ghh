@@ -83,7 +83,7 @@ layers, each knowing only the ones below it:
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
 | `events/` | `AppEvent`, `EventBus` (ring buffer of the last 500 events) |
 | `tracer.rs` | `tracing` setup: log file plus a layer that forwards into the event bus |
-| `settings.rs` | global and per-repository settings ([SETTINGS.md](SETTINGS.md)): files, merge order, the surgical save, `changed_on_disk` |
+| `settings.rs` | global and per-repository settings ([SETTINGS.md](SETTINGS.md)): files, merge order, the file of a repository found again after a move (`find_repo_file`), `changed_on_disk` |
 | `settings_list.rs` | the list of settings (key, label, kind, range, default, text) and `get` / `set` by key; `app/features/options.rs` is the view over it |
 | `recent.rs` | `ghh-repos.json`: the repositories ghh was opened in, most recent first; `app/features/repos.rs` is the view over it, `main.rs` (`open_app`, `close_app`, `switch_repository`) does the switch |
 | `faq.rs` | `ghh faq`: parses the compiled-in [FAQ.md](FAQ.md), filters, prints text or JSON. CLI only: no `git/`, `app/`, `ui/` |
@@ -366,10 +366,11 @@ corrupt the screen.
 
 ## Settings
 
-`settings.rs`. A global file `~/.config/ghh/ghh-settings.json` and an
-optional `.ghh-settings.json` in the repository. Merge order, later
-wins, field by field: built-in defaults, global `defaults`, global
-`repos[<name>]`, the local file. Pane splits are stored as percentages
+`settings.rs`. A global file `~/.config/ghh/ghh-settings.json`, one file
+per repository beside it (`repos/<name>-<hash>.json`) and an optional
+`.ghh-settings.json` in the repository. Merge order, later wins, field
+by field: built-in defaults, global `defaults`, the repository's file,
+the local file, global `overrides`. Pane splits are stored as percentages
 so a saved layout fits any terminal size. Every key is described in
 [SETTINGS.md](SETTINGS.md).
 

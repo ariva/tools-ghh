@@ -253,6 +253,28 @@ impl EditField {
     }
 }
 
+/// The pane whose keys the first screen row names, the same for every
+/// view: each view's own focus is mapped to one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HintPane {
+    /// The list the view is named after (commits, refs, files to stage,
+    /// stashes, undo entries, settings).
+    #[default]
+    List,
+    /// Commit-info pane above the patch (commit list).
+    Info,
+    /// Commits of the selected ref (branches and tags).
+    Commits,
+    /// Changed files column.
+    Files,
+    /// The patch.
+    Diff,
+    /// Details pane of the "Uncommitted changes" row (commit list).
+    Details,
+    /// The button under the settings (options).
+    Button,
+}
+
 /// The pane of the commit list screen that has the keys.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CommitListFocus {

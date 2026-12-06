@@ -4,7 +4,10 @@
 //! `Esc` does.
 
 use crate::app::App;
-use crate::app::models::Mode;
+use crate::app::features::diff_files::SideFocus;
+use crate::app::features::refs::RefsFocus;
+use crate::app::features::staging::StagingFocus;
+use crate::app::models::{CommitListFocus, HintPane, Mode};
 use crate::git::RefGroup;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -61,11 +64,18 @@ impl App {
 
     /// Keys of the commit list, most used first.
     fn commit_list_hints(&self) -> Vec<String> {
-        vec![
+        let mut hints = vec![
             "h/?: help".into(),
             "/: search".into(),
             ":: go".into(),
             "v: diff".into(),
+        ];
+        // The panes beside the list have hints of their own: say how to
+        // get there, once there is one to go to.
+        if self.show_commit_diff || self.working_tree_selected() {
+            hints.push("Tab: next pane".into());
+        }
+        hints.extend([
             "e: edit".into(),
             "C: squash".into(),
             "E: move".into(),
@@ -83,12 +93,115 @@ impl App {
             format!("o: order {}", self.commit_sort.label()),
             ".: menu".into(),
             "q: quit".into(),
-        ]
+        ]);
+        hints
+    }
+
+    /// The pane of view `view` that has the keys. A side pane that is
+    /// not shown cannot have them: the list has.
+    pub(crate) fn hint_pane(&self, view: usize) -> HintPane {
+        let side = |focus: SideFocus| match focus {
+            SideFocus::List => HintPane::List,
+            SideFocus::Files => HintPane::Files,
+            SideFocus::Changes => HintPane::Diff,
+        };
+        match view {
+            1 => match self.commit_list_focus {
+                CommitListFocus::Details if self.working_tree_selected() => HintPane::Details,
+                CommitListFocus::DiffInfo if self.show_commit_diff => HintPane::Info,
+                CommitListFocus::Files if self.show_commit_diff => HintPane::Files,
+                CommitListFocus::Diff if self.show_commit_diff => HintPane::Diff,
+                _ => HintPane::List,
+            },
+            2..=4 => match self.refs.as_ref().filter(|refs| !refs.side.hidden).map(|refs| refs.side.focus) {
+                Some(RefsFocus::Commits) => HintPane::Commits,
+                Some(RefsFocus::Files) => HintPane::Files,
+                Some(RefsFocus::Changes) => HintPane::Diff,
+                Some(RefsFocus::List) | None => HintPane::List,
+            },
+            5 => match self.staging.as_ref().map(|staging| staging.focus) {
+                Some(StagingFocus::Diff) => HintPane::Diff,
+                _ => HintPane::List,
+            },
+            6 => self.stash.as_ref().map_or(HintPane::List, |stash| side(stash.focus)),
+            7 => (self.undo_view.as_ref().filter(|view| !view.hide_changes))
+                .map_or(HintPane::List, |view| side(view.focus)),
+            _ if self.options.as_ref().is_some_and(|options| options.button_focused) => HintPane::Button,
+            _ => HintPane::List,
+        }
+    }
+
+    /// Key hints of a pane beside the list: the keys that mean this pane,
+    /// between the help and the ways out. The keys of the view that work
+    /// from here too (`e` on the commit, `f`, the digits) are in the help.
+    fn pane_hints(&self, view: usize, pane: HintPane) -> Vec<String> {
+        // `n`, `z` and `Z` act only on a search that is kept.
+        let in_diff = !self.diff_look.find.text.is_empty();
+        let in_files = !self.diff_look.file_find.text.is_empty();
+        let wrapped = self.settings.resolved.diff_wrap == Some(true);
+        let folds = self.folds_untracked();
+        let own: &[(&str, bool)] = match pane {
+            HintPane::List => &[],
+            HintPane::Info => &[
+                ("j/k: scroll", true),
+                ("PgUp/PgDn: page", true),
+                ("g/G: top / end", true),
+                (".: copy menu", true),
+            ],
+            HintPane::Commits => &[
+                ("j/k: select a commit", true),
+                ("c: cherry-pick", true),
+                ("/: filter commits", true),
+                (".: menu", true),
+            ],
+            HintPane::Files => &[
+                ("j/k: pick a file", true),
+                ("/: find a file", true),
+                ("n/N: next / previous file found", in_files),
+                ("z: only the files found", in_files),
+                ("Z: drop the search", in_files),
+                (".: menu of the file", true),
+            ],
+            HintPane::Diff => &[
+                ("/: find in the diff", true),
+                ("n/N: next / previous match", in_diff),
+                ("z: only the matching lines", in_diff),
+                ("Z: drop the search", in_diff),
+                (":: go to line", true),
+                ("j/k: scroll", true),
+                ("PgUp/PgDn: page", true),
+                ("g/G: top / end", true),
+                ("~: wrap lines", true),
+                ("#: line numbers", true),
+                // Wrapped lines have nothing to the side.
+                ("(/): sideways", !wrapped),
+                (".: menu", true),
+            ],
+            HintPane::Details => &[
+                ("j/k: scroll the files", true),
+                ("PgUp/PgDn: page", true),
+                ("Enter: staging", true),
+                ("\\: untracked as folders", !folds),
+                ("\\: untracked as files", folds),
+            ],
+            HintPane::Button => &[("Enter/Space: restore default settings", true)],
+        };
+        let back = if view == 5 { "Esc: back to the file list" } else { "Esc: back to the list" };
+        (["h/?: help"].into_iter())
+            .chain(own.iter().filter(|(_, shown)| *shown).map(|(hint, _)| *hint))
+            .chain(["Tab: next pane", back, "q: quit"])
+            .map(String::from)
+            .collect()
     }
 
     /// Key hints of a view, most used first: on a narrow terminal the
-    /// first page is what is seen without paging.
+    /// first page is what is seen without paging. They are the hints of
+    /// the pane that has the keys.
     fn view_hints(&self, view: usize) -> Vec<String> {
+        let pane = self.hint_pane(view);
+        if pane != HintPane::List {
+            return self.pane_hints(view, pane);
+        }
         let items: Vec<String> = match view {
             // Inside a merge the way out comes first: nothing else on the
             // screen says how to get back to the whole list.
@@ -157,6 +270,8 @@ impl App {
                     ("x: discard file", true),
                     ("X: discard all", true),
                     ("W: stash", true),
+                    ("/: find a file", true),
+                    (".: menu of the file", true),
                     ("\\: untracked as folders", !folds),
                     ("\\: untracked as files", folds),
                     ("Tab: file list / diff", true),
@@ -203,7 +318,6 @@ impl App {
                 "p: pop",
                 "d: drop",
                 "Tab: list / files / changes",
-                "PgUp/PgDn: scroll changes",
                 "-: previous branch",
                 "r: reload",
                 "Esc: back",
@@ -217,13 +331,13 @@ impl App {
     /// The first screen row for a terminal `width` columns wide.
     pub(crate) fn title_layout(&self, width: u16) -> crate::app::layout::TitleLayout {
         let view = self.base_view();
-        crate::app::layout::title_layout(
-            view,
-            &self.strip_views(),
-            &self.view_hints(view),
-            width,
-            self.hints_page,
-        )
+        // The page belongs to the pane it was paged in: another pane has
+        // other hints and starts on its first page. (`follow_hints_pane`
+        // forgets the page after the key; this is the frame in between
+        // and a focus that moved without a key.)
+        let same_pane = self.hints_pane == (view, self.hint_pane(view));
+        let page = if same_pane { self.hints_page } else { 0 };
+        crate::app::layout::title_layout(view, &self.strip_views(), &self.view_hints(view), width, page)
     }
 
     /// The views the strip names, in its order. Options and Undo can be
@@ -239,6 +353,17 @@ impl App {
                 _ => true,
             })
             .collect()
+    }
+
+    /// After every key and click: the keys went to another pane, so the
+    /// page its hints were on is forgotten. Coming back starts on the
+    /// first page too.
+    pub(crate) fn follow_hints_pane(&mut self) {
+        let view = self.base_view();
+        let pane = (view, self.hint_pane(view));
+        if self.hints_pane != pane {
+            (self.hints_pane, self.hints_page) = (pane, 0);
+        }
     }
 
     /// `>` / `<`, or a click on `…›` / `‹…`: the next or previous page of
@@ -257,6 +382,8 @@ impl App {
         } else {
             layout.page.saturating_sub(1)
         };
+        let view = self.base_view();
+        self.hints_pane = (view, self.hint_pane(view));
     }
 
     /// A left click on the first screen row: a view, or a hints pager.
@@ -852,6 +979,115 @@ mod tests {
                 "{hint}"
             );
         }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The first line names the keys of the pane that has them, in every
+    /// view; a pane that is not shown has none, the list's stay.
+    #[test]
+    fn hints_follow_the_pane_that_has_the_keys() {
+        let (mut app, dir) = app("views-pane-hints");
+        let hints = |app: &App| app.view_hints(app.base_view());
+        let has = |app: &App, hint: &str| hints(app).iter().any(|item| item == hint);
+        // Whatever pane: the help first, the ways out last.
+        let framed = |app: &App| {
+            let hints = hints(app);
+            assert_eq!(hints[0], "h/?: help");
+            assert_eq!(hints.last().map(String::as_str), Some("q: quit"));
+            assert!(hints[hints.len() - 2].starts_with("Esc: back to the "), "{hints:?}");
+            assert!(hints[hints.len() - 3].starts_with("Tab: "), "{hints:?}");
+        };
+
+        // Commit list. Without the diff there is no pane to go to.
+        app.show_commit_diff = false;
+        assert!(has(&app, "e: edit"));
+        assert_eq!(has(&app, "Tab: next pane"), app.working_tree_selected());
+        app.commit_list_focus = CommitListFocus::Diff;
+        assert!(has(&app, "e: edit"), "the diff is hidden: the keys are the list's");
+        app.show_commit_diff = true;
+        framed(&app);
+        assert!(!has(&app, "e: edit") && !has(&app, "D: delete commit"));
+        assert!(has(&app, "/: find in the diff") && has(&app, ":: go to line"));
+        // `n` and `z` only with a search that is kept.
+        assert!(!has(&app, "n/N: next / previous match"));
+        app.diff_look.find.text = "x".into();
+        assert!(has(&app, "n/N: next / previous match") && has(&app, "Z: drop the search"));
+        app.commit_list_focus = CommitListFocus::Files;
+        framed(&app);
+        assert!(has(&app, "/: find a file") && !has(&app, "/: find in the diff"));
+        app.commit_list_focus = CommitListFocus::DiffInfo;
+        assert!(has(&app, ".: copy menu"));
+        // Details has the keys only on the row of the uncommitted changes.
+        app.commit_list_focus = CommitListFocus::Details;
+        assert_eq!(app.hint_pane(1) == HintPane::Details, app.working_tree_selected());
+        app.commit_list_focus = CommitListFocus::List;
+        assert!(has(&app, "e: edit") && has(&app, "Tab: next pane"));
+
+        // Branches: the commits pane.
+        press(&mut app, '2');
+        assert!(has(&app, "Enter: switch"));
+        let refs = app.refs.as_mut().unwrap();
+        (refs.side.hidden, refs.side.focus) = (false, RefsFocus::Commits);
+        framed(&app);
+        assert!(has(&app, "/: filter commits") && !has(&app, "Enter: switch"));
+        app.refs.as_mut().unwrap().side.hidden = true;
+        assert!(has(&app, "Enter: switch"), "hidden panes: the list's keys");
+
+        // Staging: the diff.
+        press(&mut app, '5');
+        assert!(has(&app, "Space: toggle") && has(&app, "/: find a file"));
+        app.staging.as_mut().unwrap().focus = StagingFocus::Diff;
+        framed(&app);
+        assert!(!has(&app, "Space: toggle") && has(&app, "Esc: back to the file list"));
+
+        // Stashes and Undo: files and changes.
+        press(&mut app, '6');
+        assert!(has(&app, "d: drop"));
+        app.stash.as_mut().unwrap().focus = SideFocus::Changes;
+        framed(&app);
+        assert!(!has(&app, "d: drop") && has(&app, "~: wrap lines"));
+        press(&mut app, '0');
+        assert!(has(&app, "x: forget"));
+        let undo = app.undo_view.as_mut().unwrap();
+        (undo.hide_changes, undo.focus) = (false, SideFocus::Files);
+        framed(&app);
+        assert!(!has(&app, "x: forget") && has(&app, "j/k: pick a file"));
+
+        // Options: the button under the list.
+        press(&mut app, '7');
+        assert!(has(&app, "d: default"));
+        app.options.as_mut().unwrap().button_focused = true;
+        framed(&app);
+        assert!(has(&app, "Enter/Space: restore default settings") && !has(&app, "d: default"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The page of hints is the pane's it was paged in: another pane
+    /// shows its first page.
+    #[test]
+    fn another_pane_starts_on_its_first_page_of_hints() {
+        let (mut app, dir) = app("views-pane-page");
+        app.show_commit_diff = true;
+        app.page_hints_in(80, true);
+        assert_eq!(app.title_layout(80).page, 1);
+        app.commit_list_focus = CommitListFocus::Diff;
+        let diff = app.title_layout(80);
+        assert_eq!(diff.page, 0);
+        assert_eq!(diff.hints[0].0, "h/?: help");
+        // Paged there, it is the diff's page; the list starts over.
+        app.page_hints_in(80, true);
+        assert_eq!(app.title_layout(80).page, 1);
+        app.commit_list_focus = CommitListFocus::List;
+        assert_eq!(app.title_layout(80).page, 0);
+        // Through the keys the page is forgotten: back in the diff it
+        // is the first one again.
+        app.commit_list_focus = CommitListFocus::Diff;
+        app.page_hints_in(80, true);
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.hint_pane(1), HintPane::List);
+        app.process_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_ne!(app.hint_pane(1), HintPane::List);
+        assert_eq!((app.title_layout(80).page, app.hints_page), (0, 0));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

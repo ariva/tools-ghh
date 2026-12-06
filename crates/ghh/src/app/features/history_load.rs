@@ -2631,7 +2631,9 @@ mod tests {
                 .unwrap();
             let buffer = terminal.backend().buffer().clone();
             let mut marks = 0usize;
-            for cell in buffer.content() {
+            // Not the first row: its key hints are yellow and bold too,
+            // and which of them fit changes with the diff pane (`Tab`).
+            for cell in buffer.content().iter().skip(140) {
                 if cell.style().fg == Some(Color::Yellow)
                     && cell.style().add_modifier.contains(Modifier::BOLD)
                     && "search".contains(cell.symbol())

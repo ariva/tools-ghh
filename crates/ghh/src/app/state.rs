@@ -212,6 +212,9 @@ pub struct App {
     pub show_about: bool,
     /// Page of key hints shown on the first screen row (narrow terminals).
     pub(crate) hints_page: usize,
+    /// View and pane `hints_page` was paged in. Another pane has other
+    /// hints and shows its first page.
+    pub(crate) hints_pane: (usize, crate::app::models::HintPane),
     /// First help line shown, when the text is longer than the popup.
     pub(crate) help_scroll: usize,
     /// The open right-click menu.
@@ -472,6 +475,7 @@ impl App {
             show_help: false,
             show_about: false,
             hints_page: 0,
+            hints_pane: (1, crate::app::models::HintPane::List),
             help_scroll: 0,
             context_menu: None,
             menu_file: None,

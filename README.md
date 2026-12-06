@@ -114,8 +114,16 @@ from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  0 Undo  │  …keys of the view on screen…
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  0 Undo  │  …keys of the pane that has the focus…
 ```
+
+The keys named after the views are those of the pane that has the focus.
+In the list of a view they are the keys of the view. With `Tab` (or a
+click) in another pane — the files, the diff, the commit info, the commits
+of a branch — the line names what that pane does (`/: find in the diff`,
+`:: go to line`, `.: menu`, …) between `h/?: help` and the ways out (`Tab`,
+`Esc`, `q`). The keys of the view that still work from there (`e` on the
+selected commit, `f`, the digits) are not repeated; `h` lists them all.
 
 | Key | View | Also |
 |---|---|---|
@@ -143,7 +151,7 @@ around both ends, and a mouse click on a name in that line goes there too.
   `B`, `T`, `s`, `S`, `O` for the options and `u` for the undo list. `U` undoes the newest
   change, `-` switches to the previous branch and `f` fetches, from every
   view. In staging "unstage all" is `A` (it was `u`).
-- After the views come the keys of the view on screen, most used first.
+- After the views come the keys of the pane that has the focus, most used first.
   They are shown whole or not at all: on a terminal too narrow for all of
   them the line ends in `…›`. `>` or a click on it shows the next ones,
   `<` or a click on `‹…` the ones before. `h` lists every key in any case.

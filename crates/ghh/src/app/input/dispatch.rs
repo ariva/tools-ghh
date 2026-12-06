@@ -65,6 +65,7 @@ impl App {
             should_quit
         };
         self.follow_view_status();
+        self.follow_hints_pane();
         let screen_after = self.current_screen();
         if screen_before != screen_after {
             self.event_bus.emit(AppEvent::ScreenChange {

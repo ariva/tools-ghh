@@ -24,6 +24,7 @@ impl App {
         let quit = self.route_mouse(mouse);
         // A click on the first line may have changed the view.
         self.follow_view_status();
+        self.follow_hints_pane();
         quit
     }
 

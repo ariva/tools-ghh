@@ -205,7 +205,9 @@ The cursor stays on its ref when the order changes.
 The first line of the screen names only the keys that act on the list
 shown: on remote branches there is no `w`, `R`, `d` or `^` (a remote
 branch is not pushed, renamed or deleted locally, and tracks nothing), on
-tags no `^`. Pressed there anyway, they say so on the status line.
+tags no `^`. Pressed there anyway, they say so on the status line. With
+the focus in the commits, the files or the changes (`Tab`), it names the
+keys of that pane instead.
 
 Mouse: a click selects a ref or focuses a pane, a double click on a ref
 is `Enter` (switch to it), the wheel moves the selection in the list and

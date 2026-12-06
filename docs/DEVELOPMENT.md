@@ -139,10 +139,10 @@ How it is put together:
   session; a scene with setup lines comes after them: ghh is quit, its
   lines run where the film does not look, ghh starts again.
 - The image (`Dockerfile`) compiles ghh; `record` composes a tape per
-  scene (pictures) or one of all the film's scenes; `make-repo` builds
-  the made-up repository `shop-api` with its remote, afresh for every
-  scene; `enter` runs the setup lines.
-- Recordings repeat exactly: fixed dates in `make-repo`, a stopped
+  scene (pictures) or one of all the film's scenes; `make-lab` builds
+  the made-up repository `shop-api` with its remote and six small
+  repositories for the Repositories view, afresh for every scene; `enter` runs the setup lines.
+- Recordings repeat exactly: fixed dates in `make-lab`, a stopped
   clock for ghh (`ghh-wrapper`: faketime), durations shown as zero
   (`GHH_DEMO`), a pause after every `Screenshot`. A picture that did not
   change on screen is the same file, byte for byte, so `git status`

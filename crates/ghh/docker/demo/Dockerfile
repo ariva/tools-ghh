@@ -1,7 +1,7 @@
 # Recordings for the documentation: a rust stage builds the binary, the VHS
 # image (ttyd + ffmpeg + headless Chrome) plays the scenes: `record stills`
 # writes the feature pictures, `record film` the demo GIF (`just features`,
-# `just demo`). The tape opens a repository that `make-repo` builds inside
+# `just demo`). The tape opens a repository that `make-lab` builds inside
 # the container, so nothing on screen comes from a real project.
 FROM rust:1-slim-bookworm AS build
 # libgit2 is compiled by libgit2-sys (C compiler comes with the image) and

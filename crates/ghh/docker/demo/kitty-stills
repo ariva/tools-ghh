@@ -22,7 +22,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # The repository: docs/screenshot.png committed, then replaced. Fixed
-# dates, as in make-repo.
+# dates, as in make-lab.
 REPO="$WORK/shop-api"
 mkdir -p "$REPO/docs"
 cd "$REPO"

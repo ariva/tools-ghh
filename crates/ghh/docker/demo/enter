@@ -13,6 +13,6 @@ if [ -n "$SCENE" ]; then
     sed -n 's/^# setup: //p' "$SCENE" > "$SETUP"
 fi
 chmod a+r "$SETUP"
-rm -rf /home/dev/shop-api /home/dev/origin.git /home/dev/other /home/dev/.config/ghh
+rm -rf /home/dev/shop-api /home/dev/shop-web /home/dev/planet-express /home/dev/garage /home/dev/origin.git /home/dev/other /home/dev/.config/ghh
 exec setpriv --reuid=dev --regid=dev --init-groups env HOME=/home/dev USER=dev \
-    bash -c "'$HERE/make-repo' /home/dev/shop-api && cd /home/dev/shop-api && PATH=\"$HERE:\$PATH\" bash -e '$SETUP' && cd /home/dev && exec bash --norc"
+    bash -c "'$HERE/make-lab' /home/dev/shop-api && cd /home/dev/shop-api && PATH=\"$HERE:\$PATH\" bash -e '$SETUP' && cd /home/dev && exec bash --norc"

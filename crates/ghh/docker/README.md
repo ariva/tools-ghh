@@ -29,7 +29,7 @@ This folder is the machinery.
 | `header.tape` | terminal size, font, theme: the same for every recording |
 | `scenes/<id>.tape` | a scene: the body of a VHS tape — keys, `Sleep`s, `Screenshot name.png`. `# setup: <command>` lines run in the repository before ghh starts. In the film a scene with setup lines comes after the scenes without: ghh is quit, the lines run unseen, ghh starts again (`--fresh`). Starts on the commit list; ends there when it is part of the film |
 | `enter` | the hidden first command of every tape: builds the repository afresh as `dev` (no settings, no session left from another scene), runs the scene's setup lines, becomes a `dev` shell |
-| `make-repo` | builds `~/shop-api` and its remote `~/origin.git`: three merged pull requests, two tags, three plain commits on top that are not pushed, one commit on the remote that is not here (so `main` and `origin/main` have diverged), branches `release/1.1` (merged, pushed), `feature/coupons` (not merged, one commit to push), `origin/feature/search` (remote only), two stashes. Names, code and dates are made up, and the dates are fixed |
+| `make-lab` | builds `~/shop-api` and its remote `~/origin.git`: three merged pull requests, two tags, three plain commits on top that are not pushed, one commit on the remote that is not here (so `main` and `origin/main` have diverged), branches `release/1.1` (merged, pushed), `feature/coupons` (not merged, one commit to push), `origin/feature/search` (remote only), two stashes. Names, code and dates are made up, and the dates are fixed Beside it `~/shop-web`, the repository the scene `repositories` adds and opens, and five small ones (`~/planet-express/*`, `~/garage/*`) that `ghh-wrapper` puts into the list of the Repositories view. People: first and last names of cartoon characters, shuffled |
 | `kitty-stills` | not run in the container: `just features-kitty` runs it on the host (kitty, ImageMagick, X11). Takes the pictures marked `by_hand` in the features list, which VHS cannot (xterm.js has no graphics protocol): one changed image — two of the feature pictures, before and after — drawn by kitty itself (`image-diff-kitty.png`) and with half blocks (`image-diff-blocks.png`). Fixed dates, the recorder's colours; the font is the host's, so these two do not repeat byte for byte on another machine |
 | `remote-commit` | for setup lines: a colleague's commit on a branch of the remote, through a second clone, with a fixed date |
 | `ghh-wrapper` | `ghh` on the PATH in the container: the binary under a stopped clock (faketime) and with `GHH_DEMO` set (durations show as zero) |
@@ -52,7 +52,7 @@ commit is `unknown`; no scene shows it. VHS has no mouse: what only a
 click does (the About popup, dragging a border) has no picture.
 
 Row positions in the scenes (`Down 5`, the `Down` in move mode) depend
-on the commits `make-repo` creates: change one, check the other.
+on the commits `make-lab` creates: change one, check the other.
 
 Iterating on a scene or the repository without a rebuild (the image
 already has the binary):

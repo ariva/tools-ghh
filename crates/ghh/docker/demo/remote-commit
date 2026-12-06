@@ -4,7 +4,7 @@
 # clone, with a fixed date. For `# setup:` lines of scenes that need the
 # remote to have moved (pull, fetch).
 set -euo pipefail
-BRANCH="$1" FILE="$2" TEXT="$3" MESSAGE="$4" AUTHOR="${5:-Maya Okafor}"
+BRANCH="$1" FILE="$2" TEXT="$3" MESSAGE="$4" AUTHOR="${5:-Amy Farnsworth}"
 OTHER=/home/dev/other
 if [ ! -d "$OTHER" ]; then
     git clone -q /home/dev/origin.git "$OTHER"

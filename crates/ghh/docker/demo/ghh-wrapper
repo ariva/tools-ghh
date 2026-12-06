@@ -12,5 +12,20 @@ settings="${XDG_CONFIG_HOME:-$HOME/.config}/ghh/ghh-settings.json"
 if [ ! -e "$settings" ]; then
     mkdir -p "$(dirname "$settings")"
     echo '{ "defaults": { "show_details": false } }' > "$settings"
+    # The Repositories view: five repositories of make-lab, as if ghh had
+    # been used in them hours and days before the stopped clock. The one
+    # that is opened goes on top by itself.
+    now=$(date -u -d '2026-03-04 09:30:00' +%s)
+    {
+        echo '['
+        sep=''
+        for row in planet-express/smell-o-scope:3 garage/portal-gun:26 planet-express/finglonger:75 \
+            planet-express/what-if-machine:200 garage/butter-robot:700; do
+            [ -d "$HOME/${row%:*}" ] || continue
+            printf '%s  { "path": "%s", "opened": %s }' "$sep" "$HOME/${row%:*}" "$((now - ${row#*:} * 3600))"
+            sep=$',\n'
+        done
+        printf '\n]\n'
+    } > "$(dirname "$settings")/ghh-repos.json"
 fi
 exec faketime -f '2026-03-04 09:30:00' /usr/local/libexec/ghh "$@"

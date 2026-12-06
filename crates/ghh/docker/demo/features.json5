@@ -53,7 +53,7 @@
           id: "diff-look",
           title: "Line numbers, wrapped lines and sideways scroll in every diff",
           keys: "`#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$`",
-          text: "Every line of a patch has its number in the file before the change and after it; `#` hides them. A line longer than the pane is cut, and `Shift+→` or `)` moves the patch sideways, `$` to the end of the longest line, `^` back; the sideways wheel does the same. `~` wraps long lines instead. The same keys work in every diff: commits, staging, stashes, branches, undo. Two settings keep your choice.",
+          text: "Every line of a patch has its number in the file before the change and after it; `#` hides them. A line longer than the pane is cut, and `Shift+→` or `)` moves the patch sideways, `$` to the end of the longest line, `^` back; the sideways wheel does the same. `~` wraps long lines instead. Each file of a patch says its size before and after. The same keys work in every diff: commits, staging, stashes, branches, undo. Two settings keep your choice.",
           stills: [{ file: "diff-wrap.png", alt: "The patch with line numbers and its long lines wrapped" }],
           scene: "commit-list",
           in_demo: true,
@@ -105,6 +105,7 @@
       more: [
         { label: "Search inside a merge view", link: "../README.md#search-inside-a-merge-view" },
         { label: "File search on a large repository", link: "../README.md#file-search-on-a-large-repository" },
+        { label: "Quick go", link: "../README.md#quick-go-" },
         { label: "FAQ: finding commits", link: "FAQ.md#2-finding-commits" },
       ],
       features: [
@@ -128,6 +129,26 @@
           stills: [{ file: "search-filter.png", alt: "The commit list filtered to the search matches" }],
           scene: "search",
           in_demo: true,
+        },
+        {
+          id: "diff-find",
+          title: "Find a text inside a diff",
+          keys: "`Ctrl+F`, or `/` in the diff; `]` `[`, `n` `N`, `z`",
+          text: "`Ctrl+F` opens a find bar on the lower border of the diff, from any pane; `/` does when the keys are in the diff. Every occurrence is marked while you type, the bar counts them (`match 2 / 4`) and the Files column says how many each file has. `]` and `[` go to the next and the previous one, `z` shows only the lines with a match. The search stays while you go through commits, stashes or files; `Z` drops it. It works in every diff: commits, staging, stashes, branches, undo.",
+          stills: [{ file: "diff-find.png", alt: "The find bar under the diff: every occurrence marked, the second of four the current one" }],
+          scene: "commit-list",
+          in_demo: true,
+        },
+        {
+          id: "quick-go",
+          title: "Go straight to a row, a hash, an author or a file",
+          keys: "`:`",
+          text: "`:` opens a one-line bar under the commit list. A number goes to that row; any other text to the nearest commit with it in its hash, message, author or date; `author bob`, `file main.rs` and `msg fix typo` look in one field only. It is the search with one field filled: the matches are marked, `n` / `N` go on and `z` shows only them. In a diff the same bar takes a line number.",
+          stills: [
+            { file: "quick-go.png", alt: "The go bar under the commit list" },
+            { file: "quick-go-done.png", alt: "The cursor on the nearest commit of that author, the others marked" },
+          ],
+          scene: "quick-go",
         },
       ],
     },
@@ -202,6 +223,17 @@
           stills: [{ file: "stashes.png", alt: "Stashes: the list and the changes of the selected stash" }],
           scene: "stashes",
           in_demo: true,
+        },
+        {
+          id: "discard",
+          title: "Discard changes and delete new files, with an undo",
+          keys: "`x` `X`, `d` `D` in staging",
+          text: "In staging `x` discards the changes of the file under the cursor that are not staged, `X` those of every file. `d` deletes the new file or the whole new folder under the cursor, `D` every new file. All four ask first, as DANGER with No preselected, and name the file or how many files. `U` brings back what was discarded or deleted.",
+          stills: [
+            { file: "discard-confirm.png", alt: "x in staging: discard the changes of one file, DANGER, default No" },
+            { file: "delete-untracked.png", alt: "d on a folder of new files: how many files would be deleted" },
+          ],
+          scene: "discard",
         },
       ],
     },
@@ -336,6 +368,7 @@
       title: "Changing history",
       more: [
         { label: "Move a commit", link: "../README.md#move-a-commit-up-or-down-e" },
+        { label: "Delete a commit", link: "../README.md#delete-a-commit-d" },
         { label: "FAQ: changing history", link: "FAQ.md#3-changing-history" },
       ],
       features: [
@@ -362,6 +395,42 @@
           text: "`E` picks the commit up; `j` / `k` move it through the list as a preview; `Enter` applies the new order after a confirm. A move that conflicts stops and offers to continue or to put everything back.",
           stills: [{ file: "move-commit.png", alt: "Moving a commit: the new order as a preview" }],
           scene: "move",
+          in_demo: true,
+        },
+        {
+          id: "cherry-pick",
+          title: "Cherry-pick a commit of another branch",
+          keys: "`Tab`, `c`",
+          text: "In the branches views, `Tab` to the commits of a branch or tag and press `c` on one: ghh asks, naming the commit and the branch you are on, then copies the commit onto that branch. Uncommitted changes are stashed first and put back afterwards. A conflict stops the pick without losing anything: resolve it, mark the files resolved in staging, and `c` continues or cancels back to exactly before. `U` undoes a pick.",
+          stills: [
+            { file: "cherry-pick.png", alt: "c on a commit of a branch: the question names the commit and the branch it goes to" },
+            { file: "cherry-pick-done.png", alt: "The picked commit on top of the current branch" },
+          ],
+          scene: "cherry-pick",
+          in_demo: true,
+        },
+        {
+          id: "revert",
+          title: "Revert a commit",
+          keys: "`R`",
+          text: "`R` on a commit makes one new commit on top that takes its changes back, with git's own message `Revert \"…\"`; no history is rewritten, so it is safe for commits that are pushed. ghh asks first and names the commit and the branch. A conflict stops the revert as it stops a cherry-pick: continue or cancel back to exactly before. `U` undoes a revert.",
+          stills: [
+            { file: "revert-confirm.png", alt: "R on a commit: a new commit will take its changes back" },
+            { file: "revert-done.png", alt: "The revert commit on top of the branch" },
+          ],
+          scene: "revert",
+          in_demo: true,
+        },
+        {
+          id: "delete-commit",
+          title: "Delete a commit",
+          keys: "`D`",
+          text: "`D` drops the selected commit from the branch: its changes are gone and every commit above it is applied again. ghh asks first, with No preselected; when the remote already has the commit the question is a DANGER one and says that the next push must be forced. `U` brings the commit back. A setting switches the key off.",
+          stills: [
+            { file: "delete-commit.png", alt: "D on a commit: the question names the commit and the branch" },
+            { file: "delete-commit-done.png", alt: "The commit is gone; U brings it back" },
+          ],
+          scene: "revert",
           in_demo: true,
         },
         {
@@ -401,6 +470,7 @@
         { label: "Start where you left", link: "../README.md#start-where-you-left" },
         { label: "FAQ at the command line", link: "../README.md#faq-at-the-command-line-ghh-faq" },
         { label: "Options", link: "../README.md#options-o" },
+        { label: "Another repository", link: "../README.md#another-repository-9-i" },
         { label: "Settings", link: "SETTINGS.md" },
       ],
       features: [
@@ -415,6 +485,19 @@
             { file: "options-restore.png", alt: "Restore default settings asks first and lists what will change" },
           ],
           scene: "options",
+          in_demo: true,
+        },
+        {
+          id: "repositories",
+          title: "Another repository without leaving ghh",
+          keys: "`9` or `i`, `Enter`, `a`, `Tab`",
+          text: "`9` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. The name of the open repository is always the first item of the status line.",
+          stills: [
+            { file: "repos-add.png", alt: "Add a repository: the path completed with Tab, and what is found there" },
+            { file: "repos-switched.png", alt: "The other repository is open: from where to where" },
+            { file: "repositories.png", alt: "The list of repositories with the commits of the one under the cursor" },
+          ],
+          scene: "repositories",
           in_demo: true,
         },
         {

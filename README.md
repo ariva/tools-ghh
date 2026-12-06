@@ -28,7 +28,7 @@ too. The Linux kernel, 1.5 million commits: first page in ~50 ms, the whole
 history in a few seconds, and you work while it loads. More numbers:
 [ghh on the Linux kernel](#ghh-on-the-linux-kernel).
 
-![ghh on a made-up repository: the commit list and its diff pane, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, the undo list](docs/assets/demo.gif)
+![ghh on a made-up repository: the commit list and its diff pane with a text found in it, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, a cherry-pick, a revert and the delete of that commit, the undo list, the options, a switch to another repository, staging with a commit, a fixup and a stash, a changed picture](docs/assets/demo.gif)
 
 **Every feature with a picture: [docs/FEATURES.md](docs/FEATURES.md).** At
 the command line: `ghh features`.
@@ -473,7 +473,7 @@ looks at the remote and asks.
 │  origin/feature/coupons has 1 commit                  │
 │  your branch does not build on.                       │
 │  A force-push removes it from the remote:             │
-│    3f2a91c Add coupon codes to checkout (Ines Duarte) │
+│    3f2a91c Add coupon codes to checkout (Leela Conrad) │
 │  Your 1 commit takes their place.                     │
 │  Who pulled them has to repair their branch.          │
 │  To keep them instead: No, then F (pull).             │
@@ -505,7 +505,7 @@ numbered 0, above the newest commit:
 
 ```text
 0 ● Uncommitted changes: 1 staged, 2 unstaged, 1 untracked
-1 ○ a33788b 2026-03-03 01:27 Ines Duarte  [main] Bump version to 1.2.0.dev0
+1 ○ a33788b 2026-03-03 01:27 Leela Conrad  [main] Bump version to 1.2.0.dev0
 ```
 
 - Select it: the Details pane lists the files, each marked staged, unstaged or

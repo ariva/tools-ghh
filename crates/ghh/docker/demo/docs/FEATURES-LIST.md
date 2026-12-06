@@ -15,12 +15,15 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Fold a merged branch away](../../../../../docs/FEATURES.md#fold-a-merged-branch-away) | `Space` | yes |
 | [Search by text, hash, author, date, file, branch or tag](../../../../../docs/FEATURES.md#search-by-text-hash-author-date-file-branch-or-tag) | `/`, `Enter`, `n` `N` | yes |
 | [Show only the matches](../../../../../docs/FEATURES.md#show-only-the-matches) | `z`, `Z` | yes |
+| [Find a text inside a diff](../../../../../docs/FEATURES.md#find-a-text-inside-a-diff) | `Ctrl+F`, or `/` in the diff; `]` `[`, `n` `N`, `z` | yes |
+| [Go straight to a row, a hash, an author or a file](../../../../../docs/FEATURES.md#go-straight-to-a-row-a-hash-an-author-or-a-file) | `:` |  |
 | [Uncommitted changes on top of the list](../../../../../docs/FEATURES.md#uncommitted-changes-on-top-of-the-list) | row 0, `v` |  |
 | [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `5`, `Space`, `a` `A`, `Enter`, `W` | yes |
 | [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `6`, `a` `p` `d` | yes |
+| [Discard changes and delete new files, with an undo](../../../../../docs/FEATURES.md#discard-changes-and-delete-new-files-with-an-undo) | `x` `X`, `d` `D` in staging |  |
 | [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `B`, `T`), `o` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |
 | [Read a branch without switching to it](../../../../../docs/FEATURES.md#read-a-branch-without-switching-to-it) | `Tab`, `j` `k`, `v` | yes |
@@ -35,9 +38,13 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Edit a commit's message, author or date](../../../../../docs/FEATURES.md#edit-a-commits-message-author-or-date) | `e` |  |
 | [Squash commits into one](../../../../../docs/FEATURES.md#squash-commits-into-one) | `C`, `Space`, `Enter` |  |
 | [Move a commit up or down](../../../../../docs/FEATURES.md#move-a-commit-up-or-down) | `E`, `j` `k`, `Enter` | yes |
+| [Cherry-pick a commit of another branch](../../../../../docs/FEATURES.md#cherry-pick-a-commit-of-another-branch) | `Tab`, `c` | yes |
+| [Revert a commit](../../../../../docs/FEATURES.md#revert-a-commit) | `R` | yes |
+| [Delete a commit](../../../../../docs/FEATURES.md#delete-a-commit) | `D` | yes |
 | [Reopen your last commits](../../../../../docs/FEATURES.md#reopen-your-last-commits) | `.` → Reset branch to here |  |
 | [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` or `0` | yes |
 | [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `O` or `7`, `Space`, `+` `-`, `d`, `/` | yes |
+| [Another repository without leaving ghh](../../../../../docs/FEATURES.md#another-repository-without-leaving-ghh) | `9` or `i`, `Enter`, `a`, `Tab` | yes |
 | [A changed image is shown as a picture](../../../../../docs/FEATURES.md#a-changed-image-is-shown-as-a-picture) | `v`, `s` | yes |
 | [Earlier messages and names come back](../../../../../docs/FEATURES.md#earlier-messages-and-names-come-back) | `↑` `↓`, `Tab`, `Alt+p` `Alt+n` | yes |
 | [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?` |  |

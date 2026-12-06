@@ -1,0 +1,27 @@
+# Another repository: the list, one added by its path (Tab completes
+# it) and opened, and back to the first one.
+Type "9"
+Sleep 1500ms
+Type "a"
+Sleep 1000ms
+Type "shop-w"
+Sleep 1000ms
+Tab
+Sleep 1200ms
+Screenshot repos-add.png
+Enter
+Sleep 2500ms
+Screenshot repos-switched.png
+Enter
+Sleep 1500ms
+Type "9"
+Sleep 1500ms
+Down
+Sleep 1800ms
+Screenshot repositories.png
+Enter
+Sleep 2500ms
+Enter
+Sleep 600ms
+Type "1"
+Sleep 800ms

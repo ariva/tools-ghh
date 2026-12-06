@@ -28,7 +28,7 @@ The diff of the selected commit stands beside the list: the commit's info on top
 
 Keys: `#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$`
 
-Every line of a patch has its number in the file before the change and after it; `#` hides them. A line longer than the pane is cut, and `Shift+→` or `)` moves the patch sideways, `$` to the end of the longest line, `^` back; the sideways wheel does the same. `~` wraps long lines instead. The same keys work in every diff: commits, staging, stashes, branches, undo. Two settings keep your choice.
+Every line of a patch has its number in the file before the change and after it; `#` hides them. A line longer than the pane is cut, and `Shift+→` or `)` moves the patch sideways, `$` to the end of the longest line, `^` back; the sideways wheel does the same. `~` wraps long lines instead. Each file of a patch says its size before and after. The same keys work in every diff: commits, staging, stashes, branches, undo. Two settings keep your choice.
 
 <p><img src="assets/features/diff-wrap.png" alt="The patch with line numbers and its long lines wrapped" width="860"></p>
 
@@ -86,7 +86,25 @@ Keys: `z`, `Z`
 
 <p><img src="assets/features/search-filter.png" alt="The commit list filtered to the search matches" width="860"></p>
 
-→ [Search inside a merge view](../README.md#search-inside-a-merge-view) · [File search on a large repository](../README.md#file-search-on-a-large-repository) · [FAQ: finding commits](FAQ.md#2-finding-commits)
+### Find a text inside a diff
+
+Keys: `Ctrl+F`, or `/` in the diff; `]` `[`, `n` `N`, `z`
+
+`Ctrl+F` opens a find bar on the lower border of the diff, from any pane; `/` does when the keys are in the diff. Every occurrence is marked while you type, the bar counts them (`match 2 / 4`) and the Files column says how many each file has. `]` and `[` go to the next and the previous one, `z` shows only the lines with a match. The search stays while you go through commits, stashes or files; `Z` drops it. It works in every diff: commits, staging, stashes, branches, undo.
+
+<p><img src="assets/features/diff-find.png" alt="The find bar under the diff: every occurrence marked, the second of four the current one" width="860"></p>
+
+### Go straight to a row, a hash, an author or a file
+
+Keys: `:`
+
+`:` opens a one-line bar under the commit list. A number goes to that row; any other text to the nearest commit with it in its hash, message, author or date; `author bob`, `file main.rs` and `msg fix typo` look in one field only. It is the search with one field filled: the matches are marked, `n` / `N` go on and `z` shows only them. In a diff the same bar takes a line number.
+
+<p><img src="assets/features/quick-go.png" alt="The go bar under the commit list" width="860"></p>
+
+<p><img src="assets/features/quick-go-done.png" alt="The cursor on the nearest commit of that author, the others marked" width="860"></p>
+
+→ [Search inside a merge view](../README.md#search-inside-a-merge-view) · [File search on a large repository](../README.md#file-search-on-a-large-repository) · [Quick go](../README.md#quick-go-) · [FAQ: finding commits](FAQ.md#2-finding-commits)
 
 ## Uncommitted work
 
@@ -145,6 +163,16 @@ Keys: `S` or `6`, `a` `p` `d`
 The stashes view lists every stash with what it holds. `a` applies one and keeps it, `p` applies and removes it, `d` deletes it — that one asks first, with No as the default.
 
 <p><img src="assets/features/stashes.png" alt="Stashes: the list and the changes of the selected stash" width="860"></p>
+
+### Discard changes and delete new files, with an undo
+
+Keys: `x` `X`, `d` `D` in staging
+
+In staging `x` discards the changes of the file under the cursor that are not staged, `X` those of every file. `d` deletes the new file or the whole new folder under the cursor, `D` every new file. All four ask first, as DANGER with No preselected, and name the file or how many files. `U` brings back what was discarded or deleted.
+
+<p><img src="assets/features/discard-confirm.png" alt="x in staging: discard the changes of one file, DANGER, default No" width="860"></p>
+
+<p><img src="assets/features/delete-untracked.png" alt="d on a folder of new files: how many files would be deleted" width="860"></p>
 
 → [Uncommitted changes (row 0)](../README.md#uncommitted-changes-row-0) · [Message editor](../README.md#message-editor) · [Browse stashes](../README.md#browse-stashes-s)
 
@@ -282,6 +310,36 @@ Keys: `E`, `j` `k`, `Enter`
 
 <p><img src="assets/features/move-commit.png" alt="Moving a commit: the new order as a preview" width="860"></p>
 
+### Cherry-pick a commit of another branch
+
+Keys: `Tab`, `c`
+
+In the branches views, `Tab` to the commits of a branch or tag and press `c` on one: ghh asks, naming the commit and the branch you are on, then copies the commit onto that branch. Uncommitted changes are stashed first and put back afterwards. A conflict stops the pick without losing anything: resolve it, mark the files resolved in staging, and `c` continues or cancels back to exactly before. `U` undoes a pick.
+
+<p><img src="assets/features/cherry-pick.png" alt="c on a commit of a branch: the question names the commit and the branch it goes to" width="860"></p>
+
+<p><img src="assets/features/cherry-pick-done.png" alt="The picked commit on top of the current branch" width="860"></p>
+
+### Revert a commit
+
+Keys: `R`
+
+`R` on a commit makes one new commit on top that takes its changes back, with git's own message `Revert "…"`; no history is rewritten, so it is safe for commits that are pushed. ghh asks first and names the commit and the branch. A conflict stops the revert as it stops a cherry-pick: continue or cancel back to exactly before. `U` undoes a revert.
+
+<p><img src="assets/features/revert-confirm.png" alt="R on a commit: a new commit will take its changes back" width="860"></p>
+
+<p><img src="assets/features/revert-done.png" alt="The revert commit on top of the branch" width="860"></p>
+
+### Delete a commit
+
+Keys: `D`
+
+`D` drops the selected commit from the branch: its changes are gone and every commit above it is applied again. ghh asks first, with No preselected; when the remote already has the commit the question is a DANGER one and says that the next push must be forced. `U` brings the commit back. A setting switches the key off.
+
+<p><img src="assets/features/delete-commit.png" alt="D on a commit: the question names the commit and the branch" width="860"></p>
+
+<p><img src="assets/features/delete-commit-done.png" alt="The commit is gone; U brings it back" width="860"></p>
+
 ### Reopen your last commits
 
 Keys: `.` → Reset branch to here
@@ -292,7 +350,7 @@ The commit list's menu (`.` or a right click) has "Reset branch to here, keep ch
 
 <p><img src="assets/features/reset-soft.png" alt="Soft reset: what leaves the branch, DANGER, default No" width="860"></p>
 
-→ [Move a commit](../README.md#move-a-commit-up-or-down-e) · [FAQ: changing history](FAQ.md#3-changing-history)
+→ [Move a commit](../README.md#move-a-commit-up-or-down-e) · [Delete a commit](../README.md#delete-a-commit-d) · [FAQ: changing history](FAQ.md#3-changing-history)
 
 ## Undo
 
@@ -321,6 +379,18 @@ The Options view lists every setting with its value; the pane beside it says wha
 <p><img src="assets/features/options-changed.png" alt="A changed value stands out; Undo is no longer named in the first line" width="860"></p>
 
 <p><img src="assets/features/options-restore.png" alt="Restore default settings asks first and lists what will change" width="860"></p>
+
+### Another repository without leaving ghh
+
+Keys: `9` or `i`, `Enter`, `a`, `Tab`
+
+`9` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. The name of the open repository is always the first item of the status line.
+
+<p><img src="assets/features/repos-add.png" alt="Add a repository: the path completed with Tab, and what is found there" width="860"></p>
+
+<p><img src="assets/features/repos-switched.png" alt="The other repository is open: from where to where" width="860"></p>
+
+<p><img src="assets/features/repositories.png" alt="The list of repositories with the commits of the one under the cursor" width="860"></p>
 
 ### A changed image is shown as a picture
 
@@ -364,4 +434,4 @@ Keys: `ghh features`, `ghh faq`
 
 <p><img src="assets/features/cli-faq.png" alt="ghh faq stash" width="860"></p>
 
-→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Settings](SETTINGS.md)
+→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Another repository](../README.md#another-repository-9-i) · [Settings](SETTINGS.md)

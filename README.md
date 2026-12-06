@@ -1157,8 +1157,9 @@ last on top, and opens another one without leaving ghh:
   the repository that is open, not on the one looked at: cherry-pick of
   a commit (`c`) and "Find this file in history".
 - Which repository is open is always on screen: its folder name is
-  the first item of the status row in every view (at most 24 columns),
-  the messages follow it after `  |  `; and the terminal's window or
+  the first item of the status row in every view, one column in (at
+  most 24 columns), the messages follow it after `  |  `; and the
+  terminal's window or
   tab is titled `ghh — <name>`. On quit the title the terminal had is
   put back where the terminal keeps one (xterm's title stack);
   elsewhere the shell's prompt sets its own.

@@ -1533,15 +1533,15 @@ mod screen_tests {
         app.status_message = Some("A message.".into());
         let buffer = draw(&mut app, 110, 22);
         let row = &rows_of(&buffer)[21];
-        assert!(row.starts_with("a-repository-with-a-v...  |  A message. "), "{row:?}");
-        assert_eq!(buffer[(0, 21)].fg, crate::ui::helpers::MUTED);
+        assert!(row.starts_with(" a-repository-with-a-v...  |  A message. "), "{row:?}");
+        assert_eq!(buffer[(1, 21)].fg, crate::ui::helpers::MUTED);
 
         app.repo_name = "two".into();
         app.status_message = None;
         assert_eq!(rows_of(&draw(&mut app, 110, 22))[21].trim(), "two");
         // Narrow: the name is still there, the message is what is cut.
         app.status_message = Some("A message.".into());
-        assert_eq!(rows_of(&draw(&mut app, 12, 22))[21], "two  |  A me");
+        assert_eq!(rows_of(&draw(&mut app, 12, 22))[21], " two  |  A m");
     }
 
     /// Row 0: numbered 0, in its own colour, with the key that opens it;

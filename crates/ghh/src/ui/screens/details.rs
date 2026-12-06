@@ -231,12 +231,16 @@ pub fn render_view_status(frame: &mut Frame, app: &App, area: Rect) {
 const REPO_NAME_WIDTH: usize = 24;
 
 /// The repository ghh is in, first in the status row `area` of every
-/// view, then `  |  ` unless nothing follows (`alone`). Returns what is
+/// view after one space, then `  |  ` unless nothing follows (`alone`). Returns what is
 /// left of the row for the messages. Drawn however narrow the row is:
 /// where one is comes before what was said.
 pub(crate) fn render_repo_name(frame: &mut Frame, app: &App, area: Rect, alone: bool) -> Rect {
     let muted = Style::default().fg(crate::ui::helpers::MUTED);
-    let mut name = Line::styled(crate::ui::helpers::truncate(&app.repo_name, REPO_NAME_WIDTH), muted);
+    // One column in: under the text of the panes above, not their border.
+    let mut name = Line::styled(
+        format!(" {}", crate::ui::helpers::truncate(&app.repo_name, REPO_NAME_WIDTH)),
+        muted,
+    );
     // `--no-save`: said beside the name for the whole run.
     if !crate::settings::saving() {
         name.push_span(Span::styled(" [no-save]", Style::default().fg(Color::Yellow)));
@@ -253,7 +257,7 @@ pub(crate) fn render_repo_name(frame: &mut Frame, app: &App, area: Rect, alone: 
 /// the repository's name.
 #[cfg(test)]
 pub(crate) fn named(app: &App, text: &str) -> String {
-    format!("{}  |  {text}", crate::ui::helpers::truncate(&app.repo_name, REPO_NAME_WIDTH))
+    format!(" {}  |  {text}", crate::ui::helpers::truncate(&app.repo_name, REPO_NAME_WIDTH))
 }
 
 /// Compute the status bar content for the main commit-list view.

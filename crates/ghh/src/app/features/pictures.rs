@@ -82,7 +82,12 @@ pub(crate) fn start(repo: &Path, proven_only: bool) -> Result<ProtocolType, &'st
     if size.width == 0 || size.height == 0 || size.columns == 0 || size.rows == 0 {
         return Err("the terminal does not say its size in pixels");
     }
-    let mut picker = Picker::from_fontsize((size.width / size.columns, size.height / size.rows));
+    // Deprecated in favour of `from_query_stdio`, which asks the terminal
+    // and waits for its answer; the protocol is decided here from the
+    // environment instead (`protocol_of`), without a question that an
+    // unknown terminal never answers.
+    #[allow(deprecated)]
+    let mut picker = Picker::from_fontsize((size.width / size.columns, size.height / size.rows).into());
     picker.set_protocol_type(protocol);
     STORE.with(|store| {
         *store.borrow_mut() = Some(Store {
@@ -97,7 +102,8 @@ pub(crate) fn start(repo: &Path, proven_only: bool) -> Result<ProtocolType, &'st
 /// Tests: real pictures with this protocol, for a cell of 10 × 20 pixels.
 #[cfg(test)]
 pub(crate) fn start_for_test(repo: &Path, protocol: ProtocolType) {
-    let mut picker = Picker::from_fontsize((10, 20));
+    #[allow(deprecated)]
+    let mut picker = Picker::from_fontsize((10, 20).into());
     picker.set_protocol_type(protocol);
     STORE.with(|store| {
         *store.borrow_mut() = Some(Store {
@@ -132,7 +138,7 @@ pub(crate) fn with_picture(source: &str, columns: u16, rows: u16, draw: impl FnO
                 .and_then(|bytes| image::load_from_memory(&bytes).ok())
                 .and_then(|picture| {
                     let place = Rect::new(0, 0, columns, rows);
-                    store.picker.new_protocol(picture, place, Resize::Fit(None)).ok()
+                    store.picker.new_protocol(picture, place.as_size(), Resize::Fit(None)).ok()
                 });
             store.ready.insert(key.clone(), prepared);
         }

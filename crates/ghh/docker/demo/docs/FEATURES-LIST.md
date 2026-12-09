@@ -43,6 +43,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Delete a commit](../../../../../docs/FEATURES.md#delete-a-commit) | `D` | yes |
 | [Reopen your last commits](../../../../../docs/FEATURES.md#reopen-your-last-commits) | `.` → Reset branch to here |  |
 | [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` | yes |
+| [Find a lost commit and bring it back](../../../../../docs/FEATURES.md#find-a-lost-commit-and-bring-it-back) | `7`, `O`, `v`, `d`, `n` `t` `c`, `.` | yes |
 | [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `o`, `Space`, `+` `-`, `d`, `/` | yes |
 | [Another repository without leaving ghh](../../../../../docs/FEATURES.md#another-repository-without-leaving-ghh) | `i`, `Enter`, `a`, `Tab` | yes |
 | [A changed image is shown as a picture](../../../../../docs/FEATURES.md#a-changed-image-is-shown-as-a-picture) | `v`, `s` | yes |

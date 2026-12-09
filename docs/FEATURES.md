@@ -12,7 +12,7 @@ All features in one table, with their keys: [the features list](../crates/ghh/do
 
 Keys: `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `O`
 
-ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, local branches, remote branches, tags, staging, stashes, undo — and the keys of the view you are in; a digit, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `O` the order.
+ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, local branches, remote branches, tags, staging, stashes, reflog, repositories, undo, options — and the keys of the view you are in; its key, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `O` the order.
 
 <p><img src="assets/features/commit-list.png" alt="The commit list: graph, views in the first line, details of the selected commit" width="860"></p>
 
@@ -364,7 +364,17 @@ Keys: `U`, `u`
 
 <p><img src="assets/features/undo-confirm.png" alt="Undo asks first and says what will happen" width="860"></p>
 
-→ [Undo](BRANCHES-AND-TAGS.md#undo)
+### Find a lost commit and bring it back
+
+Keys: `7`, `O`, `v`, `d`, `n` `t` `c`, `.`
+
+The reflog view lists where HEAD has been: every commit, amend, reset, switch and rebase, newest first, with what the selected entry's commit changed beside it. A commit that no branch or tag reaches any more — amended away, reset away, on a deleted branch — is marked; `O` shows only those. `n` puts a branch on the entry's commit, `t` a tag, `c` cherry-picks it. `b` reads the reflog of a branch or of the stash, and the `.` menu can put a branch back to an entry, after a question that names the commits leaving it.
+
+<p><img src="assets/features/reflog.png" alt="Reflog: where HEAD has been, lost commits marked, the changes of the selected entry" width="860"></p>
+
+<p><img src="assets/features/reflog-lost.png" alt="After O: only the commits no branch reaches" width="860"></p>
+
+→ [Undo](BRANCHES-AND-TAGS.md#undo) · [Reflog](../README.md#reflog-7)
 
 ## Comfort
 

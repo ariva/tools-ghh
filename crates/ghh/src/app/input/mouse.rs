@@ -66,6 +66,7 @@ impl App {
             && !self.refs_filter_input()
             && !self.options_typing()
             && !self.repos_typing()
+            && !self.reflog_typing()
             && self.current_view().is_some()
         {
             let width = Self::screen_area().map_or(u16::MAX, |area| area.width);
@@ -237,6 +238,13 @@ impl App {
             ),
             Mode::Repos if !self.repos_typing() => (
                 self.repos.as_ref().zip(self.repos_regions()).is_some_and(|(view, (list, ..))| {
+                    let row = row_in(list, view.list_state.offset());
+                    row.is_some() && row == view.list_state.selected()
+                }),
+                KeyCode::Enter,
+            ),
+            Mode::Reflog if !self.reflog_typing() => (
+                self.reflog.as_ref().zip(self.reflog_regions()).is_some_and(|(view, (list, ..))| {
                     let row = row_in(list, view.list_state.offset());
                     row.is_some() && row == view.list_state.selected()
                 }),
@@ -522,6 +530,23 @@ impl App {
             return Some(false);
         }
 
+        // Reflog view: the menu of the entry under the click, which is
+        // selected first.
+        if right_click
+            && matches!(self.mode(), Mode::Reflog)
+            && !self.reflog_typing()
+            && let Some((list, ..)) = self.reflog_regions()
+            && Self::rect_contains(list, mouse.column, mouse.row)
+        {
+            if let Some(row) = crate::app::layout::undo_row_at(list, mouse.row)
+                && let Some(view) = self.reflog.as_mut()
+            {
+                view.select_row(view.list_state.offset() + row);
+            }
+            self.open_reflog_menu(mouse.column, mouse.row);
+            return Some(false);
+        }
+
         // A files pane, in any view: the menu of the file under the
         // click (the pick stays where it is), and the search of the pane.
         if right_click
@@ -661,8 +686,11 @@ impl App {
                 let (list, diff, _) = self.staging_regions()?;
                 beside(list, diff).then_some(ResizeTarget::ListDiff)
             }
-            Mode::Stash => {
-                let (list, diff, details) = self.stash_regions()?;
+            Mode::Stash | Mode::Reflog => {
+                let (list, diff, details) = match self.mode() {
+                    Mode::Reflog => self.reflog_regions()?,
+                    _ => self.stash_regions()?,
+                };
                 if beside(list, diff) {
                     return Some(ResizeTarget::ListDiff);
                 }
@@ -733,6 +761,7 @@ impl App {
             Mode::UndoList => Some(&mut self.splits.undo),
             Mode::Options => Some(&mut self.splits.options),
             Mode::Repos => Some(&mut self.splits.repos),
+            Mode::Reflog => Some(&mut self.splits.reflog),
             _ => None,
         };
         if let Some(sizes) = own {
@@ -953,6 +982,7 @@ impl App {
             Mode::UndoList => self.mouse_in_undo(mouse),
             Mode::Options => self.mouse_in_options(mouse),
             Mode::Repos => self.mouse_in_repos(mouse),
+            Mode::Reflog => self.mouse_in_reflog(mouse),
             // The commit list, also under squash and move.
             _ => self.mouse_in_list(mouse),
         }
@@ -1292,6 +1322,48 @@ impl App {
             // Selecting another stash reads its patch.
             if target != row && target < stash.entries.len() {
                 stash.select(&self.repo_path, target);
+            }
+        }
+    }
+
+    /// Reflog view: a click focuses a pane and selects an entry or a
+    /// file; the wheel moves or scrolls the pane under the cursor.
+    fn mouse_in_reflog(&mut self, mouse: MouseEvent) {
+        // -1 / 1: the wheel. 0: a click.
+        let delta: isize = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::Down(_) => 0,
+            _ => return,
+        };
+        let Some((list_rect, ..)) = self.reflog_regions() else {
+            return;
+        };
+        // Hidden (`v`): no pane beside the list, and nothing is hit there.
+        let (files_rect, diff_rect) = self.files_patch_regions().unwrap_or_default();
+        let drawn = self.drawn_scroll.reflog_diff;
+        let Some(view) = self.reflog.as_mut().filter(|view| !view.filter_input) else {
+            return;
+        };
+        if Self::rect_contains(files_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                view.focus = SideFocus::Files;
+            }
+            files_column_mouse(&mut view.files, &mut view.diff_scroll, files_rect, mouse.row, delta);
+        } else if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
+            if delta == 0 {
+                view.focus = SideFocus::Changes;
+            } else {
+                view.diff_scroll = crate::app::layout::wheel_target(view.diff_scroll, drawn, delta < 0, diff_rect);
+                view.scroll_diff(0); // stops at the end of the changes
+            }
+        } else if Self::rect_contains(list_rect, mouse.column, mouse.row) {
+            if delta != 0 {
+                return view.select_by(delta);
+            }
+            view.focus = SideFocus::List;
+            if let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row) {
+                view.select_row(view.list_state.offset() + row);
             }
         }
     }
@@ -1725,7 +1797,7 @@ mod tests {
                 new: "y".into(),
             },
         );
-        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Char('u'));
         let (files, patch) = app.files_patch_regions().unwrap();
         let view = app.undo_view.as_mut().unwrap();
         view.files.set(&lines);
@@ -1789,7 +1861,7 @@ mod tests {
     #[test]
     fn a_click_selects_an_option_and_a_double_click_changes_it() {
         let (mut app, dir) = other_view_app("mouse-options");
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         let (list, _, button) = app.options_regions().unwrap();
         let before = app.current_settings();
         let selected = |app: &App| app.options.as_ref().unwrap().list_state.selected();

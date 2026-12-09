@@ -98,7 +98,7 @@ impl App {
     pub(crate) fn diff_on_screen(&self) -> bool {
         match self.mode() {
             Mode::Normal | Mode::Squash | Mode::Move => self.show_commit_diff,
-            Mode::Staging | Mode::Stash | Mode::UndoList => true,
+            Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Reflog => true,
             Mode::Refs => self.refs.as_ref().is_some_and(|refs| !refs.side.hidden),
             Mode::Repos => self.repos.as_ref().is_some_and(|view| !view.side.side.hidden),
             _ => false,
@@ -337,7 +337,8 @@ impl App {
                 | Mode::RefChoice
         ) || self.refs_filter_input()
             || self.options_typing()
-            || self.repos_typing();
+            || self.repos_typing()
+            || self.reflog_typing();
         if is_debugger_key(key) && !typing {
             self.toggle_debugger();
             return false;
@@ -371,6 +372,7 @@ impl App {
             Mode::UndoList => self.handle_undo_list(key),
             Mode::Options => self.handle_options(key),
             Mode::Repos => self.handle_repos(key),
+            Mode::Reflog => self.handle_reflog(key),
             Mode::Squash => self.handle_squash(key),
             Mode::Move => self.handle_move(key),
             Mode::SquashMessage => self.handle_squash_message(key),
@@ -729,7 +731,7 @@ impl App {
                 self.mark_perf_action("commit_list.action.drill_back");
                 self.drill_back()
             }
-            KeyCode::Char('o') => {
+            KeyCode::Char('O') => {
                 self.mark_perf_action("commit_list.action.toggle_commit_sort");
                 self.toggle_commit_sort()
             }
@@ -1973,7 +1975,7 @@ mod commit_list_tests {
             layout.hints.iter().map(|(hint, _)| hint.clone()).collect()
         };
         assert!(hints(&app).contains(&"l: view focused".to_string()));
-        assert!(hints(&app).contains(&format!("o: order {}", app.commit_sort.label())));
+        assert!(hints(&app).contains(&format!("O: order {}", app.commit_sort.label())));
         press(&mut app, KeyCode::Char('l'));
         assert!(hints(&app).contains(&"l: view graph".to_string()));
         press(&mut app, KeyCode::Char('l'));
@@ -2371,11 +2373,11 @@ mod commit_list_tests {
     /// o toggles the commit order and reloads, keeping the selected commit;
     /// a second o during the reload is refused.
     #[test]
-    fn o_switches_the_order_and_reads_the_history_again() {
+    fn shift_o_switches_the_order_and_reads_the_history_again() {
         let mut app = list(5, "keys-order");
         app.list_state.select(Some(2));
         let before = app.commit_sort;
-        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('O'));
         assert_ne!(app.commit_sort, before);
         assert!(app.history_loading);
         assert_eq!(
@@ -2389,7 +2391,7 @@ mod commit_list_tests {
             "the selected commit is selected again when it is read"
         );
         // Not twice at once.
-        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('O'));
         assert_eq!(app.commit_sort, before.toggled());
         assert_eq!(
             status(&app),

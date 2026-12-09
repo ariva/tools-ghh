@@ -884,7 +884,7 @@ mod picker_tests {
     #[test]
     fn other_keys_of_the_list_do_nothing_in_the_picker() {
         let mut app = picker(6, 2, "squash-other-keys");
-        for code in ['e', 'C', 'E', 'm', '/', '.', 'o', 'r', 'l', 'b', 's', '2'] {
+        for code in ['e', 'C', 'E', 'm', '/', '.', 'O', 'r', 'l', 'b', 's', '2'] {
             assert!(!press(&mut app, KeyCode::Char(code)), "{code:?}");
             assert!(matches!(app.mode(), Mode::Squash), "{code:?}");
         }

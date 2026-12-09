@@ -137,7 +137,6 @@ impl App {
     /// whether to pick the commit under the cursor of the commits pane
     /// into the checked-out branch. Says why when it cannot.
     pub(crate) fn ask_pick(&mut self) {
-        let repo = self.repo_path.clone();
         let shown = (self.refs_regions()).is_some_and(|(_, commits, ..)| commits.width > 0);
         let Some(refs) = self.refs.as_ref() else {
             return;
@@ -153,6 +152,14 @@ impl App {
             return;
         };
         let source = refs.selected().map(|entry| (entry.name.clone(), entry.full_name.clone()));
+        self.ask_pick_of(commit, source);
+    }
+
+    /// Ask whether to cherry-pick `commit` into the checked-out branch,
+    /// or say why not. `source`: name and full name of the ref it was
+    /// found on, when it was found on one.
+    pub(crate) fn ask_pick_of(&mut self, commit: git::RefLogLine, source: Option<(String, String)>) {
+        let repo = self.repo_path.clone();
         if self.pull_state.is_some() {
             self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
             return;

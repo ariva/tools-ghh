@@ -1,4 +1,4 @@
-//! Options view (`O`, `7`): every setting of `settings_list`, its value
+//! Options view (`o`): every setting of `settings_list`, its value
 //! now and where that value comes from; changed here, applied to the
 //! running program and written to the settings file at once.
 
@@ -113,7 +113,7 @@ fn row_id(row: &OptionRow) -> &'static str {
 }
 
 impl App {
-    /// Open the Options view (`O`, `7`), the cursor on the first setting.
+    /// Open the Options view (`o`), the cursor on the first setting.
     pub(crate) fn enter_options(&mut self) {
         self.options = Some(OptionsState {
             rows: Vec::new(),
@@ -677,11 +677,11 @@ mod tests {
         json5::from_str(&std::fs::read_to_string(repo_file(dir)).unwrap()).unwrap()
     }
 
-    /// `O` and `7` open the view from any other; `Esc` goes back to the list.
+    /// `o` opens the view from any other; `Esc` goes back to the list.
     #[test]
     fn o_and_seven_open_the_options() {
         let (mut app, dir) = app_with_settings("open", "");
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         assert_eq!(app.current_view(), Some(8));
         // Layout is folded, the rest is listed.
         let view = app.options.as_ref().unwrap();
@@ -691,8 +691,8 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.current_view(), Some(1));
         assert!(app.options.is_none());
-        press(&mut app, KeyCode::Char('0'));
-        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('o'));
         assert_eq!(app.current_view(), Some(8));
         assert!(app.undo_view.is_none());
         let _ = std::fs::remove_dir_all(dir);
@@ -704,7 +704,7 @@ mod tests {
     fn a_change_is_applied_and_written_at_once() {
         let (mut app, dir) = app_with_settings("change", "");
         app.interactive = true;
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         select(&mut app, "confirm_quit");
         press(&mut app, KeyCode::Char(' '));
         assert!(app.confirm_quit);
@@ -741,7 +741,7 @@ mod tests {
             "locked",
             r#"{ app: { name: "ghh" }, overrides: { pull_mode: "merge" }, defaults: { watch_secs: 7 }, repos: {} }"#,
         );
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         let pull = settings_list::find("pull_mode").unwrap();
         assert_eq!(app.option_value(pull).source, Source::Overrides);
         select(&mut app, "pull_mode");
@@ -772,7 +772,7 @@ mod tests {
             "restore",
             r#"{ app: { name: "ghh" }, overrides: { pull_mode: "merge" }, defaults: { undo_keep: 30 }, repos: {} }"#,
         );
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         // Nothing to restore: said, not asked.
         press(&mut app, KeyCode::Char('R'));
         assert!(matches!(app.mode(), Mode::Options));
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn the_filter_finds_settings_in_folded_groups() {
         let (mut app, dir) = app_with_settings("filter", "");
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         press(&mut app, KeyCode::Char('/'));
         type_text(&mut app, "staging width");
         // q is text while the filter is typed.
@@ -843,7 +843,7 @@ mod tests {
     #[test]
     fn main_branch_must_exist() {
         let (mut app, dir) = app_with_settings("main", "");
-        press(&mut app, KeyCode::Char('O'));
+        press(&mut app, KeyCode::Char('o'));
         select(&mut app, "main_branch");
         press(&mut app, KeyCode::Enter);
         type_text(&mut app, "no-such-branch");
@@ -860,7 +860,7 @@ mod tests {
     fn another_ghh_sees_the_change_and_does_not_undo_it() {
         let (mut first, dir) = app_with_settings("two", "");
         let mut second = second_app(&dir);
-        press(&mut first, KeyCode::Char('O'));
+        press(&mut first, KeyCode::Char('o'));
         select(&mut first, "pull_mode");
         press(&mut first, KeyCode::Char(' '));
         select(&mut first, "undo_keep");
@@ -908,7 +908,7 @@ mod tests {
     fn a_quit_writes_only_what_this_ghh_changed() {
         let (mut first, dir) = app_with_settings("quit", "");
         let mut second = second_app(&dir);
-        press(&mut first, KeyCode::Char('O'));
+        press(&mut first, KeyCode::Char('o'));
         select(&mut first, "confirm_quit");
         press(&mut first, KeyCode::Char(' '));
         // Not the default (the pane is shown): it is written.

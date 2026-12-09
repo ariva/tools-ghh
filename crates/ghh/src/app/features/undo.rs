@@ -2538,7 +2538,7 @@ mod tests {
             Some(git::ChangesOf::Stash(_))
         ));
 
-        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Char('u'));
         // The pane is read in the background: wait for the selected row.
         let read = |app: &mut App| -> String {
             for _ in 0..500 {
@@ -2693,7 +2693,7 @@ mod tests {
             },
         );
 
-        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Char('u'));
         assert!(matches!(app.mode(), Mode::UndoList));
         let titles = |app: &App| -> Vec<String> {
             let view = app.undo_view.as_ref().unwrap();
@@ -2944,7 +2944,7 @@ mod tests {
                 new: "finished".into(),
             },
         );
-        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Char('u'));
         let view = app.undo_view.as_ref().unwrap();
         assert_eq!(view.list_state.selected(), Some(0));
         assert_eq!(view.rows[0].was, "done is called finished now");
@@ -4097,7 +4097,7 @@ mod tests {
         assert_eq!(app.undo_view.as_ref().unwrap().focus, SideFocus::List, "no pane, no focus");
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode(), Mode::Normal));
-        press(&mut app, KeyCode::Char('0'));
+        press(&mut app, KeyCode::Char('u'));
         assert!(app.undo_view.as_ref().unwrap().hide_changes, "still hidden");
         press(&mut app, KeyCode::Char('v'));
         assert!(app.side_panes.undo && !app.undo_view.as_ref().unwrap().hide_changes);

@@ -950,7 +950,7 @@ impl App {
                 refs.filter_cursor = refs.filter.chars().count();
                 refs.side.focus = RefsFocus::List;
             }
-            KeyCode::Char('o') => {
+            KeyCode::Char('O') => {
                 refs.sort = refs.sort.next();
                 refs.rebuild_rows();
                 self.status_message = Some(format!("Sorted by: {}.", refs.sort.label()));
@@ -1463,16 +1463,16 @@ mod tests {
         assert_eq!(refs(&app).sort, RefSort::Updated);
         go_to(&mut app, "topic");
 
-        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('O'));
         assert_eq!(status(&app), "Sorted by: name.");
         assert_eq!(names(refs(&app)), ["done", "main", "topic"]);
         assert_eq!(cursor(&app), "topic");
-        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('O'));
         assert_eq!(status(&app), "Sorted by: recently checked out.");
         // repo(): main -> topic -> main; done was never checked out.
         assert_eq!(names(refs(&app)), ["main", "topic", "done"]);
         assert_eq!(cursor(&app), "topic");
-        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('O'));
         assert_eq!(status(&app), "Sorted by: updated.");
         assert_eq!((refs(&app).sort, cursor(&app).as_str()), (RefSort::Updated, "topic"));
         cleanup(&dir);
@@ -1556,7 +1556,7 @@ mod tests {
         press(&mut app, KeyCode::Char('g'));
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(refs(&app).list_state.selected(), Some(1));
-        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Char('O'));
         assert_eq!(refs(&app).rows.len(), 2);
         press(&mut app, KeyCode::Char('r'));
         assert_eq!(status(&app), "Branches and tags reloaded.");

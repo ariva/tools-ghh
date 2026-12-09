@@ -150,6 +150,9 @@ pub struct App {
     pub options: Option<crate::app::features::options::OptionsState>,
     /// The open Repositories view (`Mode::Repos`).
     pub repos: Option<crate::app::features::repos::ReposState>,
+    /// The open Reflog view (`Mode::Reflog`). It stays while a popup it
+    /// opened is on top.
+    pub reflog: Option<crate::app::features::reflog::ReflogState>,
     /// The file the list of repositories is kept in (`recent::file`).
     pub repos_file: PathBuf,
     /// Asked for by the Repositories view: the root of the repository to
@@ -268,10 +271,10 @@ pub struct App {
     /// the view on screen. Each view has its own (`view_status`).
     pub status_message: Option<String>,
     /// The status line of each view that is not on screen, by its number
-    /// (1-9): put aside when the view is left, shown again when it comes
+    /// (1-10): put aside when the view is left, shown again when it comes
     /// back. What the commit list has to say while another view is open
     /// (the history is loaded, the session restored) waits here too.
-    pub(crate) view_status: [Option<String>; 10],
+    pub(crate) view_status: [Option<String>; 11],
     /// The view `status_message` belongs to, and what it last said there:
     /// known from the end of the last key or click, so that a popup in
     /// between does not lose it.
@@ -470,6 +473,7 @@ impl App {
             interactive: false,
             options: None,
             repos: None,
+            reflog: None,
             repos_file: crate::recent::file(),
             switch_request: None,
             switch_pending: None,
@@ -558,6 +562,7 @@ impl App {
             details: self.working_tree.details_scroll,
             staging_diff: self.staging.as_ref().map_or(0, |s| s.diff_scroll),
             stash_diff: self.stash.as_ref().map_or(0, |s| s.diff_scroll),
+            reflog_diff: self.reflog.as_ref().map_or(0, |view| view.diff_scroll),
             help: self.help_scroll,
         };
     }
@@ -700,6 +705,9 @@ impl App {
         let panes = self.side_panes;
         if let Some(view) = self.undo_view.as_mut() {
             view.hide_changes = !panes.undo;
+        }
+        if let Some(view) = self.reflog.as_mut() {
+            view.show_changes(panes.reflog);
         }
         if let Some(refs) = self.refs.as_mut() {
             let mut panes = panes;
@@ -996,6 +1004,7 @@ impl App {
                 ScreenId::Options
             }
             Mode::Repos => ScreenId::Repos,
+            Mode::Reflog => ScreenId::Reflog,
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,
             Mode::Squash => ScreenId::SquashPicker,
             Mode::Move

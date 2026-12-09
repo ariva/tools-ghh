@@ -126,6 +126,7 @@ impl App {
         self.maybe_poll_repo();
         self.maybe_poll_refs();
         self.maybe_poll_repos();
+        self.maybe_poll_reflog();
         self.maybe_poll_undo_changes();
         self.maybe_reload_settings();
         self.maybe_refit_pictures();
@@ -3671,7 +3672,7 @@ mod reload_tests {
         let default_order = app.commit_sort;
         app.select_commit_idx(1);
         for expected in [default_order.toggled(), default_order] {
-            press(&mut app, KeyCode::Char('o'));
+            press(&mut app, KeyCode::Char('O'));
             assert_eq!(app.commit_sort, expected);
             finish_loading(&mut app);
             assert_eq!(subjects(&app), ["main two", "root"]);

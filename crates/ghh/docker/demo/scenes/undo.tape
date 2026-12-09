@@ -8,7 +8,7 @@ Type "try/idea"
 Sleep 600ms
 Enter
 Sleep 1200ms
-Type "0"
+Type "u"
 Sleep 2000ms
 Screenshot undo-list.png
 Enter

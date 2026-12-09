@@ -1,7 +1,8 @@
 //! The numbered views: `1` commit list, `2` local branches, `3` remote
-//! branches, `4` tags, `5` staging, `6` stashes, `7` options, `0` undo list. A digit pressed in any of
-//! them goes straight to another, leaving the current one the way its
-//! `Esc` does. `9` is the list of repositories.
+//! branches, `4` tags, `5` staging, `6` stashes, `7` reflog; `i` the list
+//! of repositories, `u` undo list and `o` options have a letter only. A
+//! key pressed in any of them goes straight to another, leaving the
+//! current one the way its `Esc` does.
 
 use crate::app::App;
 use crate::app::features::diff_files::SideFocus;
@@ -12,21 +13,22 @@ use crate::git::RefGroup;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Label of each view, by its number: `VIEWS[0]` is view 1, key `1`.
-/// Undo is view 7 inside and key `0` on the keyboard; Options, added
-/// later, is view 8 inside and key `7`; Repositories view 9 and key `9`.
-pub const VIEWS: [&str; 9] = [
-    "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo", "Options", "Repos",
+/// The numbers inside are the order the views were added in, not the
+/// order of the strip: Undo is view 7, Options 8, Repositories 9,
+/// Reflog 10.
+pub const VIEWS: [&str; 10] = [
+    "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo", "Options", "Repos", "Reflog",
 ];
 
-/// Key of each view, by its number.
-pub const VIEW_KEYS: [char; 9] = ['1', '2', '3', '4', '5', '6', '0', '7', '9'];
+/// Key of each view, by its number, as the strip shows it. Undo,
+/// Options and Repositories have a letter and no digit.
+pub const VIEW_KEYS: [char; 10] = ['1', '2', '3', '4', '5', '6', 'u', 'o', 'i', '7'];
 
-/// The views in the order of the strip: by their keys, `0` last. Options
-/// and Repositories came after Undo and are views 8 and 9 inside; their
-/// keys put them before.
-pub const STRIP_ORDER: [usize; 9] = [1, 2, 3, 4, 5, 6, 8, 9, 7];
+/// The views in the order of the strip: the digits, then Repositories,
+/// Undo, Options last.
+pub const STRIP_ORDER: [usize; 10] = [1, 2, 3, 4, 5, 6, 10, 9, 7, 8];
 
-/// The view (1-9) a digit key goes to.
+/// The view (1-10) the key the strip shows goes to.
 pub fn view_of_key(key: char) -> Option<usize> {
     VIEW_KEYS.iter().position(|k| *k == key).map(|i| i + 1)
 }
@@ -42,10 +44,12 @@ enum TitleHit {
 }
 
 impl App {
-    /// The view the screen is drawn for (1-9), also while a popup of that
+    /// The view the screen is drawn for (1-10), also while a popup of that
     /// view is open on top of it.
     pub fn base_view(&self) -> usize {
-        if self.repos.is_some() {
+        if self.reflog.is_some() {
+            10
+        } else if self.repos.is_some() {
             9
         } else if self.options.is_some() {
             8
@@ -94,7 +98,7 @@ impl App {
             "-: previous branch".into(),
             "U: undo".into(),
             format!("l: view {}", self.commit_list_view.label()),
-            format!("o: order {}", self.commit_sort.label()),
+            format!("O: order {}", self.commit_sort.label()),
             ".: menu".into(),
             "q: quit".into(),
         ]);
@@ -128,6 +132,8 @@ impl App {
                 _ => HintPane::List,
             },
             6 => self.stash.as_ref().map_or(HintPane::List, |stash| side(stash.focus)),
+            10 => (self.reflog.as_ref().filter(|view| !view.hide_changes))
+                .map_or(HintPane::List, |view| side(view.focus)),
             7 => (self.undo_view.as_ref().filter(|view| !view.hide_changes))
                 .map_or(HintPane::List, |view| side(view.focus)),
             9 => match self.repos.as_ref().filter(|view| !view.side.side.hidden).map(|view| view.side.side.focus) {
@@ -247,7 +253,7 @@ impl App {
                     ("w: push", local || tags),
                     ("X: delete on remote", true),
                     ("^: upstream", local),
-                    ("o: sort", true),
+                    ("O: sort", true),
                     ("v: commits", true),
                     ("Tab: list / commits / files / changes", true),
                     ("y: copy name", true),
@@ -330,6 +336,26 @@ impl App {
             ]
             .map(String::from)
             .to_vec(),
+            10 => [
+                "h/?: help",
+                "Enter: files",
+                "n: branch",
+                "t: tag",
+                "c: cherry-pick",
+                ".: menu",
+                "O: only lost",
+                "d: entry / commit changes",
+                "v: changes",
+                "b: next ref",
+                "/: filter",
+                "y: copy hash",
+                "Tab: list / files / changes",
+                "U: undo",
+                "r: read again",
+                "Esc: back",
+            ]
+            .map(String::from)
+            .to_vec(),
             7 => [
                 "h/?: help",
                 "Enter: undo the selected change",
@@ -373,7 +399,7 @@ impl App {
         crate::app::layout::title_layout(view, &self.strip_views(), &self.view_hints(view), width, page)
     }
 
-    /// The views the strip names, in its order. Options and Undo can be
+    /// The views the strip names, in its order. Options, Undo and Reflog can be
     /// left out by the settings (`menu`); the one that is open is always
     /// named, else nothing on screen would say where one is.
     pub(crate) fn strip_views(&self) -> Vec<usize> {
@@ -383,6 +409,7 @@ impl App {
             .filter(|view| match view {
                 7 => menu.undo || open == 7,
                 8 => menu.options || open == 8,
+                10 => menu.reflog || open == 10,
                 _ => true,
             })
             .collect()
@@ -450,7 +477,7 @@ impl App {
         true
     }
 
-    /// Number of the view on screen (1-9); `None` in a mode that is not
+    /// Number of the view on screen (1-10); `None` in a mode that is not
     /// one of them (a popup, an editor, squash, move).
     pub fn current_view(&self) -> Option<usize> {
         match self.mode() {
@@ -465,6 +492,7 @@ impl App {
             Mode::UndoList => Some(7),
             Mode::Options => Some(8),
             Mode::Repos => Some(9),
+            Mode::Reflog => Some(10),
             _ => None,
         }
     }
@@ -482,10 +510,11 @@ impl App {
             return false;
         }
         match key.code {
-            KeyCode::Char(digit) if view_of_key(digit).is_some() => self.switch_view(digit),
-            KeyCode::Char(letter @ ('B' | 'T' | 's' | 'S' | 'u' | 'O' | 'i')) => {
+            // Before the keys of the strip: `i`, `u` and `o` are among those too.
+            KeyCode::Char(letter @ ('B' | 'T' | 's' | 'S' | 'u' | 'o' | 'i')) => {
                 self.switch_view_by_letter(letter)
             }
+            KeyCode::Char(digit) if view_of_key(digit).is_some() => self.switch_view(digit),
             KeyCode::Right => self.step_view(true),
             KeyCode::Left => self.step_view(false),
             KeyCode::Char('>') => self.page_hints(true),
@@ -504,7 +533,7 @@ impl App {
 
     /// The letter shortcuts of the views, the same from every one of them:
     /// `B` local branches, `T` tags, `s` staging, `S` stashes, `u` undo,
-    /// `O` options, `i` repositories.
+    /// `o` options, `i` repositories.
     pub(crate) fn switch_view_by_letter(&mut self, letter: char) {
         let (target, name) = match letter {
             'B' => (2, "commit_list.action.enter_refs"),
@@ -512,7 +541,7 @@ impl App {
             's' => (5, "commit_list.action.enter_staging"),
             'S' => (6, "commit_list.action.enter_stash"),
             'u' => (7, "commit_list.action.enter_undo"),
-            'O' => (8, "commit_list.action.enter_options"),
+            'o' => (8, "commit_list.action.enter_options"),
             'i' => (9, "commit_list.action.enter_repos"),
             _ => return,
         };
@@ -545,7 +574,7 @@ impl App {
         }
     }
 
-    /// Go to view `target` (1-9): by digit, letter, arrow or a click on the
+    /// Go to view `target` (1-10): by digit, letter, arrow or a click on the
     /// strip. The view that is open is left the way its `Esc` leaves it.
     /// Nothing happens in a mode that is not a view, or when the target
     /// refuses to open (staging while the history still loads).
@@ -613,6 +642,10 @@ impl App {
                 self.repos = None;
                 self.nav.pop();
             }
+            Mode::Reflog => {
+                self.reflog = None;
+                self.nav.pop();
+            }
             _ => {}
         }
         self.status_message = None;
@@ -623,6 +656,7 @@ impl App {
             (7, _) => self.enter_undo_view(),
             (8, _) => self.enter_options(),
             (9, _) => self.enter_repos(),
+            (10, _) => self.enter_reflog(),
             _ => {} // 1: the commit list is what is left
         }
     }
@@ -638,20 +672,29 @@ mod tests {
         app.process_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
 
-    /// The Undo view is on `0` and last in the strip; `7` is Options,
-    /// which stands before it.
+    /// Undo and Options have a letter and no digit: `u` and `o`, the last
+    /// two of the strip. `9` and `0` are keys of no view.
     #[test]
-    fn zero_is_the_undo_view_and_seven_the_options() {
+    fn undo_and_options_are_on_letters_and_last_in_the_strip() {
         let (mut app, dir) = app("views-zero");
         for from in ['1', '2', '5', '6'] {
             press(&mut app, from);
-            press(&mut app, '7');
-            assert_eq!(app.current_view(), Some(8), "7 in view {from}");
-            press(&mut app, '0');
-            assert_eq!(app.current_view(), Some(7), "0 in view {from}");
+            press(&mut app, 'o');
+            assert_eq!(app.current_view(), Some(8), "o in view {from}");
+            press(&mut app, 'u');
+            assert_eq!(app.current_view(), Some(7), "u in view {from}");
         }
-        let wide = app.title_layout(200);
-        assert_eq!(wide.strip.last().map(|(label, ..)| label.as_str()), Some("0 Undo"));
+        for (key, view) in [('7', 10), ('i', 9)] {
+            press(&mut app, key);
+            assert_eq!(app.current_view(), Some(view), "{key}");
+        }
+        press(&mut app, '1');
+        for key in ['8', '9', '0'] {
+            press(&mut app, key);
+            assert_eq!(app.current_view(), Some(1), "{key} is the key of no view");
+        }
+        let labels: Vec<String> = app.title_layout(200).strip.into_iter().map(|(label, ..)| label).collect();
+        assert_eq!(labels[6..], ["7 Reflog", "i Repos", "u Undo", "o Options"]);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -663,6 +706,7 @@ mod tests {
         app.settings.resolved.menu = Some(crate::settings::Menu {
             options: false,
             undo: false,
+            reflog: false,
         });
         let labels = |app: &App| -> Vec<String> {
             (app.title_layout(200).strip.into_iter())
@@ -671,16 +715,16 @@ mod tests {
         };
         assert_eq!(
             labels(&app),
-            ["1 List", "2 Local", "3 Remote", "4 Tags", "5 Staging", "6 Stashes", "9 Repos"]
+            ["1 List", "2 Local", "3 Remote", "4 Tags", "5 Staging", "6 Stashes", "i Repos"]
         );
-        press(&mut app, '9');
+        press(&mut app, 'i');
         app.process_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(app.current_view(), Some(1), "right from the last one named");
         app.process_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert_eq!(app.current_view(), Some(9));
-        // Right of Options stands Repositories; Undo is the last one.
+        // Each is the last one named while the other is left out.
         for (key, view, label, right) in
-            [('O', 8, "7 Options", 9), ('7', 8, "7 Options", 9), ('u', 7, "0 Undo", 1), ('0', 7, "0 Undo", 1)]
+            [('o', 8, "o Options", 1), ('u', 7, "u Undo", 1)]
         {
             press(&mut app, '1');
             press(&mut app, key);
@@ -739,7 +783,7 @@ mod tests {
         app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
-    /// Arrows walk all nine views in strip order and wrap at both ends;
+    /// Arrows walk all ten views in strip order and wrap at both ends;
     /// under a popup they belong to the popup; a view that refuses to open
     /// (staging while the history loads) leaves the open one in place.
     #[test]
@@ -749,27 +793,29 @@ mod tests {
         app.initial_history_loader_rx = None;
         app.history_loading = false;
         let mut seen = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..11 {
             seen.push(app.current_view().unwrap());
             arrow(&mut app, KeyCode::Right);
         }
-        // Options and Repositories (views 8 and 9 inside) stand before
-        // Undo (7), as in the strip.
+        // As in the strip: Reflog and Repositories (views 10 and 9
+        // inside), then Undo (7), Options (8) last.
         assert_eq!(
             seen,
-            [1, 2, 3, 4, 5, 6, 8, 9, 7, 1],
+            [1, 2, 3, 4, 5, 6, 10, 9, 7, 8, 1],
             "right, wrapping to the list"
         );
         arrow(&mut app, KeyCode::Left);
         assert_eq!(app.current_view(), Some(1));
         arrow(&mut app, KeyCode::Left);
-        assert_eq!(app.current_view(), Some(7), "left from the list wraps");
+        assert_eq!(app.current_view(), Some(8), "left from the list wraps: Options");
+        arrow(&mut app, KeyCode::Left);
+        assert_eq!(app.current_view(), Some(7), "Undo stands before Options");
         arrow(&mut app, KeyCode::Left);
         assert_eq!(app.current_view(), Some(9), "Repositories stands before Undo");
         arrow(&mut app, KeyCode::Left);
-        assert_eq!(app.current_view(), Some(8), "Options before Repositories");
+        assert_eq!(app.current_view(), Some(10), "Reflog before Repositories");
         arrow(&mut app, KeyCode::Left);
-        assert_eq!(app.current_view(), Some(6));
+        assert_eq!(app.current_view(), Some(6), "Stashes before Reflog");
         arrow(&mut app, KeyCode::Left);
         assert_eq!(app.current_view(), Some(5));
         arrow(&mut app, KeyCode::Left);
@@ -817,7 +863,7 @@ mod tests {
         // Round all the views by arrow: each arrives with what it has to
         // say, and the list has its line at the end.
         app.view_status[2] = None;
-        for _ in 0..9 {
+        for _ in 0..10 {
             arrow(&mut app, KeyCode::Right);
         }
         assert_eq!(app.current_view(), Some(1));
@@ -825,11 +871,11 @@ mod tests {
 
         // A view's own line comes back too: Options, after a change
         // (said after the last key there, as a background result is).
-        press(&mut app, 'O');
+        press(&mut app, 'o');
         app.status_message = Some("Ask before quitting: yes.".into());
         press(&mut app, '1');
         assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
-        press(&mut app, 'O');
+        press(&mut app, 'o');
         assert_eq!(said(&app), "Ask before quitting: yes.");
 
         // A popup in between loses nothing: help over the list.
@@ -998,14 +1044,14 @@ mod tests {
             assert_eq!(app.hints_page, 0);
         }
 
-        // Narrow: all nine views stay, only the current one is named.
+        // Narrow: all ten views stay, only the current one is named.
         let narrow = app.title_layout(80);
         let labels: Vec<&str> = narrow
             .strip
             .iter()
             .map(|(label, ..)| label.as_str())
             .collect();
-        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "7", "9", "0"]);
+        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "7", "i", "u", "o"]);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -1096,7 +1142,7 @@ mod tests {
         app.stash.as_mut().unwrap().focus = SideFocus::Changes;
         framed(&app);
         assert!(!has(&app, "d: drop") && has(&app, "~: wrap lines"));
-        press(&mut app, '0');
+        press(&mut app, 'u');
         assert!(has(&app, "x: forget"));
         let undo = app.undo_view.as_mut().unwrap();
         (undo.hide_changes, undo.focus) = (false, SideFocus::Files);
@@ -1104,7 +1150,7 @@ mod tests {
         assert!(!has(&app, "x: forget") && has(&app, "j/k: pick a file"));
 
         // Options: the button under the list.
-        press(&mut app, '7');
+        press(&mut app, 'o');
         assert!(has(&app, "d: default"));
         app.options.as_mut().unwrap().button_focused = true;
         framed(&app);
@@ -1215,7 +1261,7 @@ mod tests {
         let branch = |dir: &std::path::Path| crate::git::current_branch(dir);
         let mut expected = ["topic", "main"].into_iter().cycle();
         // Not Options: `-` is the previous value of a setting there.
-        for view in VIEW_KEYS.into_iter().filter(|key| *key != '7') {
+        for view in VIEW_KEYS.into_iter().filter(|key| *key != 'o') {
             press(&mut app, '1');
             press(&mut app, view);
             press(&mut app, '-');
@@ -1363,7 +1409,7 @@ mod tests {
         assert_eq!(details_now.height, details.height + 3);
 
         // Undo: the same two borders, its own numbers.
-        press(&mut app, '0');
+        press(&mut app, 'u');
         let (list, changes, details) = app.undo_regions().unwrap();
         assert_eq!(details.height, 10, "its default, not the stashes' new size");
         drag(&mut app, (changes.x - 1, list.y + 1), (40, list.y + 1));
@@ -1438,7 +1484,7 @@ mod tests {
         press(&mut app, '2');
         assert!(!refs_side(&app), "local is still hidden");
         // Through every other view and back, by every way in.
-        for away in ['1', '5', '6', '0'] {
+        for away in ['1', '5', '6', 'u'] {
             press(&mut app, away);
             press(&mut app, '2');
             assert!(!refs_side(&app), "local after view {away}");
@@ -1456,7 +1502,7 @@ mod tests {
         assert!(refs_side(&app), "remote, by the arrow");
 
         // Undo has its own as well, kept the same way.
-        press(&mut app, '0');
+        press(&mut app, 'u');
         assert!(undo_side(&app));
         press(&mut app, 'v');
         press(&mut app, '1');
@@ -1480,6 +1526,7 @@ mod tests {
                 undo: false,
                 options: true,
                 repos: true,
+                reflog: true,
             }
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -1508,7 +1555,7 @@ mod tests {
         // A search with matches, and history still being read.
         app.search.matches = vec![0, 1, 2];
         app.history_loading = true;
-        for view in ['2', '3', '4', '6', '0'] {
+        for view in ['2', '3', '4', '6', 'u'] {
             app.history_loading = false; // views open only on a loaded list
             press(&mut app, '1');
             press(&mut app, view);
@@ -1661,7 +1708,7 @@ mod tests {
                 },
             );
         }
-        press(&mut app, '0');
+        press(&mut app, 'u');
         key(&mut app, KeyCode::PageDown);
         let view = app.undo_view.as_mut().unwrap();
         assert_eq!((view.list_state.selected(), view.changes_scroll), (Some(2), 0));

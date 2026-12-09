@@ -1,4 +1,4 @@
-//! Undo view (0): every change ghh recorded, newest first, with whether
+//! Undo view (`u`): every change ghh recorded, newest first, with whether
 //! it can be taken back right now. Among them: changes of branches and
 //! tags, pulls, rewrites of history (squash, edit, move), dropped stashes
 //! and forced pushes.
@@ -273,10 +273,10 @@ mod tests {
         app.undo_view.as_mut().unwrap().changes_for = Some("1".into());
         assert!(!draw(&mut app, 90).contains(" Changes ["));
         app.undo_view.as_mut().unwrap().hide_changes = true;
-        let screen = draw(&mut app, 150);
+        let screen = draw(&mut app, 160);
         assert!(!screen.contains(" Changes ["));
         for part in [
-            "0 Undo",
+            "u Undo",
             "Undo (2 of at most 20 kept)",
             "Deleted branch feature/search",
             "can undo: Recreates feature/search at 7c1d2aa.",

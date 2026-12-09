@@ -6,7 +6,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 
 | Feature | Keys | In the demo |
 |---|---|---|
-| [History as a graph, one row per commit](../../../../../docs/FEATURES.md#history-as-a-graph-one-row-per-commit) | `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `o` | yes |
+| [History as a graph, one row per commit](../../../../../docs/FEATURES.md#history-as-a-graph-one-row-per-commit) | `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `O` | yes |
 | [What a commit changed, beside the list](../../../../../docs/FEATURES.md#what-a-commit-changed-beside-the-list) | `v`, `Tab` | yes |
 | [Line numbers, wrapped lines and sideways scroll in every diff](../../../../../docs/FEATURES.md#line-numbers-wrapped-lines-and-sideways-scroll-in-every-diff) | `#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$` | yes |
 | [Fast on huge repositories](../../../../../docs/FEATURES.md#fast-on-huge-repositories) |  |  |
@@ -24,7 +24,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `6`, `a` `p` `d` | yes |
 | [Discard changes and delete new files, with an undo](../../../../../docs/FEATURES.md#discard-changes-and-delete-new-files-with-an-undo) | `x` `X`, `d` `D` in staging |  |
-| [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `B`, `T`), `o` | yes |
+| [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `B`, `T`), `O` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |
 | [Read a branch without switching to it](../../../../../docs/FEATURES.md#read-a-branch-without-switching-to-it) | `Tab`, `j` `k`, `v` | yes |
 | [Switch branches without losing work](../../../../../docs/FEATURES.md#switch-branches-without-losing-work) | `Enter`, `-` |  |
@@ -42,9 +42,9 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Revert a commit](../../../../../docs/FEATURES.md#revert-a-commit) | `R` | yes |
 | [Delete a commit](../../../../../docs/FEATURES.md#delete-a-commit) | `D` | yes |
 | [Reopen your last commits](../../../../../docs/FEATURES.md#reopen-your-last-commits) | `.` → Reset branch to here |  |
-| [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` or `0` | yes |
-| [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `O` or `7`, `Space`, `+` `-`, `d`, `/` | yes |
-| [Another repository without leaving ghh](../../../../../docs/FEATURES.md#another-repository-without-leaving-ghh) | `9` or `i`, `Enter`, `a`, `Tab` | yes |
+| [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` | yes |
+| [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `o`, `Space`, `+` `-`, `d`, `/` | yes |
+| [Another repository without leaving ghh](../../../../../docs/FEATURES.md#another-repository-without-leaving-ghh) | `i`, `Enter`, `a`, `Tab` | yes |
 | [A changed image is shown as a picture](../../../../../docs/FEATURES.md#a-changed-image-is-shown-as-a-picture) | `v`, `s` | yes |
 | [Earlier messages and names come back](../../../../../docs/FEATURES.md#earlier-messages-and-names-come-back) | `↑` `↓`, `Tab`, `Alt+p` `Alt+n` | yes |
 | [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?` |  |

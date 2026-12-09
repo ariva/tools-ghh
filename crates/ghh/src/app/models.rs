@@ -208,12 +208,14 @@ pub enum Mode {
     Stash,
     /// Branches and tags: lists with details, filter, preview.
     Refs,
-    /// View 0: the undo journal as a list (`App::undo_view`).
+    /// Key `u`: the undo journal as a list (`App::undo_view`).
     UndoList,
-    /// View 7: every setting, changed in place (`App::options`).
+    /// Key `o`: every setting, changed in place (`App::options`).
     Options,
-    /// View 8: the repositories ghh was used in (`App::repos`).
+    /// Key `i`: the repositories ghh was used in (`App::repos`).
     Repos,
+    /// Key `7`: the reflog of HEAD or of a branch (`App::reflog`).
+    Reflog,
     /// Popup with several answers and, for some, a name to type
     /// (`App::ref_choice`): switch with changes, new branch, rename.
     RefChoice,
@@ -547,6 +549,25 @@ pub enum ContextMenuAction {
     RepoOpen,
     RepoAdd,
     RepoForget,
+    // About the entry under the cursor of the Reflog view.
+    /// What `n`, `t` and `c` do there.
+    ReflogNewBranch,
+    ReflogNewTag,
+    ReflogPick,
+    /// The branch the entry's checkout left, when it is gone: a new
+    /// branch with its name where it was.
+    ReflogBranchAgain,
+    /// Check the commit of the entry out, without a branch.
+    ReflogSwitch,
+    /// Leave the view for the commit list, the cursor on the commit.
+    ReflogShowInList,
+    /// The Changes pane: what the entry changed, or its commit (`d`).
+    ReflogEntryDiff,
+    ReflogCopyHash,
+    /// `HEAD@{3}`.
+    ReflogCopySelector,
+    /// Move the checked-out branch to the commit of the entry; asks first.
+    ReflogPutBack,
 }
 
 impl ContextMenuAction {
@@ -562,7 +583,11 @@ impl ContextMenuAction {
     pub fn is_destructive(self) -> bool {
         matches!(
             self,
-            Self::EditCommit | Self::SquashFromHere | Self::DeleteCommit | Self::ResetSoftHere
+            Self::EditCommit
+                | Self::SquashFromHere
+                | Self::DeleteCommit
+                | Self::ResetSoftHere
+                | Self::ReflogPutBack
         )
     }
 
@@ -584,7 +609,13 @@ impl ContextMenuAction {
             | Self::RepoCopyPath
             | Self::RepoCopyBranch
             | Self::RepoCopyOrigin
-            | Self::RepoCopyInfo => "copy",
+            | Self::RepoCopyInfo
+            | Self::ReflogCopyHash
+            | Self::ReflogCopySelector => "copy",
+            Self::ReflogNewBranch | Self::ReflogBranchAgain | Self::ReflogNewTag => "create",
+            Self::ReflogPick | Self::ReflogSwitch => "apply",
+            Self::ReflogShowInList | Self::ReflogEntryDiff => "view",
+            Self::ReflogPutBack => "rewrites history",
             Self::RepoOpen | Self::RepoAdd | Self::RepoForget => "repository",
             Self::GotoMergeCommit | Self::DrillIntoMerge => "merge",
             Self::ViewDetails | Self::HideDetails | Self::ShowRefsHere => "view",
@@ -687,6 +718,16 @@ impl ContextMenuAction {
             Self::RepoOpen => "Open this repository  Enter",
             Self::RepoAdd => "Add a repository\u{2026}  a",
             Self::RepoForget => "Take off the list\u{2026}  x",
+            Self::ReflogNewBranch => "New branch here\u{2026}  n",
+            Self::ReflogBranchAgain => "Make the branch left here again\u{2026}",
+            Self::ReflogNewTag => "New tag here\u{2026}  t",
+            Self::ReflogPick => "Cherry-pick into the current branch\u{2026}  c",
+            Self::ReflogSwitch => "Switch to this commit (detached)\u{2026}",
+            Self::ReflogShowInList => "Show in the commit list",
+            Self::ReflogEntryDiff => "Changes of the entry / of its commit  d",
+            Self::ReflogCopyHash => "Copy full hash  y",
+            Self::ReflogCopySelector => "Copy the entry's name (HEAD@{n})",
+            Self::ReflogPutBack => "Put the current branch back to this entry\u{2026}",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",
             Self::CopyHash => "Copy hash",

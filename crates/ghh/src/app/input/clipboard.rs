@@ -49,6 +49,12 @@ impl App {
                     view.refresh_rows();
                 }
             }
+            Mode::Reflog => {
+                if let Some(view) = self.reflog.as_mut().filter(|view| view.filter_input) {
+                    crate::app::editor::line::insert_text(&mut view.filter, &mut view.filter_cursor, &text);
+                    view.refresh_rows();
+                }
+            }
             Mode::Refs => {
                 if let Some(refs) = self.refs.as_mut().filter(|refs| refs.side.commit_filter_input) {
                     let side = &mut refs.side;
@@ -90,6 +96,7 @@ impl App {
             Mode::RefChoice => (self.ref_choice.as_ref()).is_some_and(|choice| choice.input.is_some()),
             Mode::Refs => self.refs_filter_input(),
             Mode::Repos => self.repos_typing(),
+            Mode::Reflog => self.reflog_typing(),
             _ => false,
         }
     }

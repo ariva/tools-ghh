@@ -1,4 +1,4 @@
-//! Repositories view (`Mode::Repos`, keys `9` and `i`): the repositories ghh was
+//! Repositories view (`Mode::Repos`, key `i`): the repositories ghh was
 //! used in, most recent first (`recent.rs`). Enter opens the one under
 //! the cursor in this ghh, `a` adds one by its path, `x` takes one off
 //! the list. Beside the list: the last commits of the repository under
@@ -333,7 +333,7 @@ fn path_offer(text: &str, base: &Path) -> Offer {
 }
 
 impl App {
-    /// Open the Repositories view (`9`, `i`), the cursor on the
+    /// Open the Repositories view (`i`), the cursor on the
     /// repository that is open.
     pub(crate) fn enter_repos(&mut self) {
         let current = git::repo_root(&self.repo_path).ok();
@@ -835,21 +835,21 @@ mod tests {
         recent::put_on_top(&app.repos_file, "/no/such/ghh-folder", 300).unwrap();
         recent::put_on_top(&app.repos_file, two.to_str().unwrap(), 400).unwrap();
         let file = std::fs::read_to_string(&app.repos_file).unwrap();
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         assert_eq!(listed(&app), [one.to_str().unwrap(), two.to_str().unwrap(), "/no/such/ghh-folder"]);
         assert_eq!(selected(&app), one.to_str().unwrap());
         assert_eq!(std::fs::read_to_string(&app.repos_file).unwrap(), file);
         cleanup(&[&one, &two]);
     }
 
-    /// `9` and `i` open the list with the cursor on the repository
+    /// `i` opens the list with the cursor on the repository
     /// that is open; Enter on another one asks the main loop for it and
     /// stays in the view (the session is saved with it), Enter on the
     /// open one only goes back.
     #[test]
     fn enter_asks_for_the_switch_and_the_open_one_only_goes_back() {
         let (mut app, one, two) = app("repos-open");
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         assert_eq!(app.current_view(), Some(9));
         assert_eq!(listed(&app), [one.to_str().unwrap(), two.to_str().unwrap()]);
         assert_eq!(selected(&app), one.to_str().unwrap());
@@ -893,7 +893,7 @@ mod tests {
         let (mut app, one, two) = app("repos-panes");
         set_screen(160, 40);
         crate::git::refs::testing::run(&two, &["commit", "-q", "--allow-empty", "-m", "only in two"]);
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         // Nothing is read before the cursor rests on the row.
         app.maybe_poll_repos();
         assert!(app.repos.as_ref().unwrap().side.preview.is_empty());
@@ -955,7 +955,7 @@ mod tests {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
         let (mut app, one, two) = app("repos-menus");
         set_screen(160, 40);
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         let copied = |app: &App, text: &str| {
             let said = status(app);
             assert!(said == format!("Copied: {text}") || said == "Clipboard unavailable.", "{said}");
@@ -1030,7 +1030,7 @@ mod tests {
         let (mut app, one, two) = app("repos-parity");
         set_screen(160, 40);
         crate::git::refs::testing::commit(&two, "two.txt", "only in two");
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         press(&mut app, KeyCode::Char('j'));
         wait_for(&mut app, |view| !view.side.preview.is_empty() && view.side.changes_shown());
 
@@ -1109,7 +1109,7 @@ mod tests {
     fn filter_missing_rows_and_taking_a_row_off() {
         let (mut app, one, two) = app("repos-rows");
         recent::put_on_top(&app.repos_file, "/no/such/ghh-folder", 300).unwrap();
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         assert_eq!(listed(&app).len(), 3);
 
         press(&mut app, KeyCode::Char('/'));
@@ -1147,7 +1147,7 @@ mod tests {
         let (mut app, one, two) = app("repos-norepo");
         recent::put_on_top(&app.repos_file, "/no/such/ghh-folder", 300).unwrap();
         std::fs::remove_dir_all(two.join(".git")).unwrap();
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         assert_eq!(listed(&app), [one.to_str().unwrap(), "/no/such/ghh-folder"]);
         let on_file: Vec<String> =
             recent::load(&app.repos_file).unwrap().into_iter().map(|repo| repo.path).collect();
@@ -1175,7 +1175,7 @@ mod tests {
             }
             press(app, KeyCode::Enter);
         };
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
 
         add(&mut app, "/no/such/ghh-folder", 1);
         assert_eq!(error(&app), "No such folder: /no/such/ghh-folder");
@@ -1229,7 +1229,7 @@ mod tests {
         other.save_session_guarded();
         assert!(Session::load(&one).is_some());
 
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Enter);
         let choice = app.ref_choice.clone().expect("the question");
@@ -1320,7 +1320,7 @@ mod tests {
         let (mut app, one, two) = app("repos-tab");
         let input = |app: &App| app.ref_choice.as_ref().unwrap().input.as_ref().unwrap().1.clone();
         let chosen = |app: &App| app.ref_choice.as_ref().unwrap().selected;
-        press(&mut app, KeyCode::Char('9'));
+        press(&mut app, KeyCode::Char('i'));
         press(&mut app, KeyCode::Char('a'));
         let parent = crate::ui::helpers::short_path(one.parent().unwrap().to_str().unwrap());
         assert_eq!(input(&app), format!("{parent}/"));

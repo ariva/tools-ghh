@@ -1477,7 +1477,7 @@ mod switch_tests {
 
         // Closed in the Repositories view: the next start is there
         // again, as with every other view.
-        press(&mut app, '9');
+        press(&mut app, 'i');
         assert_eq!(app.current_view(), Some(9));
         super::close_app(&mut app);
         assert_eq!(Session::load(&one).map(|session| session.view), Some(9));

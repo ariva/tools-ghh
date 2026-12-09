@@ -123,6 +123,13 @@ pub enum RefOp {
     },
     /// Soft reset of the current branch to a commit (DANGER).
     ResetSoft(crate::app::features::reset::PendingReset),
+    /// Reflog view: move `branch`, while it is still at `before`, to
+    /// `target`, keeping uncommitted changes (DANGER).
+    PutBack {
+        branch: String,
+        before: String,
+        target: String,
+    },
     /// Pull (`F`) on a branch that tracks nothing: make it track
     /// `upstream`, then pull.
     TrackAndPull {
@@ -355,6 +362,8 @@ impl App {
         if let Some(stash) = self.stash.as_mut() {
             let _ = stash.reload(&repo);
         }
+        // Every change of a ref is a new entry of a reflog.
+        self.reload_reflog(None);
         if git::head_commit_hash(&self.repo_path) != self.head_hash {
             // The result of the action outlives the reload it causes.
             self.result_after_reload = Some(status.clone());
@@ -710,7 +719,7 @@ impl App {
 
     /// The "New branch" popup. `place` is how the popup names the starting
     /// point, `start` the ref or hash the branch is created at.
-    fn ask_new_branch_at(&mut self, place: String, start: String) {
+    pub(crate) fn ask_new_branch_at(&mut self, place: String, start: String) {
         self.open_choice(RefChoice {
             title: "New branch".into(),
             lines: vec![fit(&format!("At {place}."))],
@@ -750,7 +759,7 @@ impl App {
 
     /// The "New tag" popup: lightweight, or annotated with a message asked
     /// for next. `place` is how the popup names `target`.
-    fn ask_new_tag_at(&mut self, place: String, target: String) {
+    pub(crate) fn ask_new_tag_at(&mut self, place: String, target: String) {
         let create = |annotated| ChoiceAction::CreateTag {
             target: target.clone(),
             annotated,
@@ -1010,6 +1019,7 @@ impl App {
             RefOp::DeleteUntracked { paths, keep } => self.execute_delete_untracked(paths, keep),
             RefOp::ForgetRepo { path } => self.forget_repo(&path),
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),
+            RefOp::PutBack { branch, before, target } => self.execute_put_back(branch, before, target),
             RefOp::DeleteOnRemote {
                 remote,
                 full_ref,

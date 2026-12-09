@@ -1,4 +1,4 @@
-//! Repositories view (9): the repositories ghh was used in; beside the
+//! Repositories view (`i`): the repositories ghh was used in; beside the
 //! list the last commits of the selected one and the changes of a commit
 //! (drawn by the panes of the branches screen), under them its details.
 

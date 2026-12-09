@@ -1,7 +1,7 @@
 # Options: every setting with its value and what it means; one is found
 # by a word and changed with Space: Undo leaves the first line. Restore
 # default settings asks first, and puts it back.
-Type "O"
+Type "o"
 Sleep 1500ms
 Screenshot options.png
 Sleep 700ms

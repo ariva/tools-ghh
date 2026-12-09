@@ -19,6 +19,7 @@ pub mod pick;
 pub mod pictures;
 pub mod pull;
 pub mod ref_actions;
+pub mod reflog;
 pub mod refs;
 pub mod remote_actions;
 pub mod repo_watch;

@@ -65,6 +65,7 @@ layers, each knowing only the ones below it:
 | `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
 | `git/stash.rs` | stash list, patch, stat, apply/pop/drop (git command) |
+| `git/reflog.rs` | entries of a reflog, and which of their commits no ref reaches (git command) |
 | `git/submodule.rs` | a git repository inside the working tree: reading it, what is in the way, making it a submodule (`git submodule add` on the folder), taking an uncommitted submodule back. `.gitmodules` is changed by section, file and index apart |
 | `git/graph.rs` | classic lane engine; `compute_merge_points` (which merge brought a commit in) |
 | `git/tree_layout.rs` | gitk-style layout for the focused view |
@@ -75,10 +76,10 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `views`, `stash`, `context_menu`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `working_tree`, `repo_watch`, `refs`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `views`, `stash`, `context_menu`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
-| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `debugger` |
+| `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `reflog`, `debugger` |
 | `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `help` |
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
 | `events/` | `AppEvent`, `EventBus` (ring buffer of the last 500 events) |

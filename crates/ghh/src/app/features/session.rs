@@ -132,7 +132,7 @@ pub struct Session {
     pub stamp: String,
     /// When it was saved, seconds since the epoch: shown, never compared.
     pub saved_at: u64,
-    /// The numbered view on screen, 1-9.
+    /// The numbered view on screen, 1-10.
     pub view: usize,
     /// Hash of the selected commit, and the first row the list showed.
     pub selected_commit: Option<String>,
@@ -1827,7 +1827,7 @@ mod tests {
 
         // The undo list: the dropped stash, its changes read on a thread.
         app.execute_stash_drop(entry);
-        press(&mut app, '0');
+        press(&mut app, 'u');
         turn_until(&mut app, "the changes of the entry", |app| {
             app.undo_view.as_ref().is_some_and(|view| view.changes_shown())
         });
@@ -2092,7 +2092,7 @@ mod tests {
         let mut three = begin(&dir);
         assert_eq!(three.current_view(), Some(6), "restored");
         let mut four = begin(&dir);
-        press(&mut three, '0');
+        press(&mut three, 'u');
         assert!(three.process_key(key(KeyCode::Char('q'))));
         assert_eq!(three.save_session_guarded(), SessionSave::Written);
         let third = stamp(&dir).unwrap();

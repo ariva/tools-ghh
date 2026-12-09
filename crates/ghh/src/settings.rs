@@ -48,6 +48,8 @@ pub struct Splits {
     pub options: PaneSizes,
     /// Repositories view.
     pub repos: PaneSizes,
+    /// Reflog view.
+    pub reflog: PaneSizes,
 }
 
 /// Sizes of one view other than the commit list. A view uses the ones it
@@ -108,6 +110,8 @@ impl Splits {
         options: PaneSizes::new(55, 8),
         // Name, branch, when opened and the path need the width.
         repos: PaneSizes::new(55, 8),
+        // Number, date, kind and text of an entry need the width.
+        reflog: PaneSizes::new(50, 6),
     };
 }
 
@@ -132,6 +136,7 @@ impl Splits {
             undo: self.undo.clamped(),
             options: self.options.clamped(),
             repos: self.repos.clamped(),
+            reflog: self.reflog.clamped(),
         }
     }
 }
@@ -152,6 +157,8 @@ pub struct SidePanes {
     /// Repositories view: commits of the selected repository and their
     /// changes.
     pub repos: bool,
+    /// Reflog view: the changes of the selected entry.
+    pub reflog: bool,
 }
 
 /// Force-push after a push git refused because the remote has commits
@@ -179,7 +186,7 @@ impl Default for ForcePush {
 }
 
 /// Which views the strip of the first line names. A view left out of it
-/// keeps its keys (`O` / `7`, `u` / `0`) and is named while it is open.
+/// keeps its key (`o`, `u`, `7`) and is named while it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Menu {
@@ -187,6 +194,8 @@ pub struct Menu {
     pub options: bool,
     /// The Undo view is named in the strip.
     pub undo: bool,
+    /// The Reflog view is named in the strip.
+    pub reflog: bool,
 }
 
 impl Default for Menu {
@@ -194,6 +203,7 @@ impl Default for Menu {
         Self {
             options: true,
             undo: true,
+            reflog: true,
         }
     }
 }
@@ -218,6 +228,7 @@ impl Default for SidePanes {
             undo: true,
             options: true,
             repos: true,
+            reflog: true,
         }
     }
 }
@@ -1314,13 +1325,14 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
       refs:    { list_pct: 62, top_pct: 40, details_height: 8 },   // branches and tags
       undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
       repos:   { list_pct: 55, top_pct: 40, details_height: 8 },   // the Repositories view
+      reflog:  { list_pct: 50, top_pct: 40, details_height: 6 },   // the Reflog view
       options: { list_pct: 55 },   // the Options view: its list width only
     },
 
     // v in the views that have panes beside their list: shown (true) or
     // hidden (false), each view on its own; saved automatically. The
     // commit list's is `show_details` above. Default: all true.
-    side_panes: { local: true, remote: true, tags: true, undo: true, options: true, repos: true },
+    side_panes: { local: true, remote: true, tags: true, undo: true, options: true, repos: true, reflog: true },
 
     // Seconds between checks for changes made outside ghh (files edited,
     // commits, branch switch) while the commit list is shown. The check
@@ -1401,9 +1413,9 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     session_conflict: "ask",
 
     // Which views the strip of the first line names. false: the view is
-    // left out of the strip; its keys still open it (O or 7: Options,
-    // u or 0: Undo), and it is named while it is open. Default: both true.
-    menu: { options: true, undo: true },
+    // left out of the strip; its key still opens it (o: Options, u: Undo,
+    // 7: Reflog), and it is named while it is open. Default: all true.
+    menu: { options: true, undo: true, reflog: true },
 
     // Enter in staging: "new" (default) opens the message editor and
     // makes a new commit; "fixup" puts the staged changes into the last

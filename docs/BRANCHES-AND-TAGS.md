@@ -9,7 +9,7 @@ tool today.
 |---|---|
 | Lists, columns, filter, sort, preview, details | built |
 | Local branches: switch (local, remote, previous), uncommitted changes, create, rename, delete, upstream | built |
-| Undo of those: `U` for the newest, view `0` (`u`) for any of them | built |
+| Undo of those: `U` for the newest, the undo list (`u`) for any of them | built |
 | Tags: check out (detached), create, delete, rename, with undo | built |
 | From the commit list: branch or tag at the selected commit, refs at a commit | built |
 | Lists follow changes made outside; branches of other worktrees marked | built |
@@ -37,7 +37,7 @@ screen, so `2`, `3` or `4` opens them from the commit list, from staging
 and from the stashes as well.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
 ┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
 │    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
 │  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
@@ -116,7 +116,7 @@ does not open help.
 
 ### Sort
 
-`o` goes through three orders:
+`O` goes through three orders:
 
 | Order | First |
 |---|---|
@@ -183,7 +183,7 @@ The cursor stays on its ref when the order changes.
 |---|---|
 | `B` / `T` (commit list) | open on local branches / on tags |
 | `-`, `U` (in every view) | switch to the previous branch; undo the last branch change |
-| `u` | the undo list, view `0` |
+| `u` | the undo list |
 | `Enter` | switch to the branch; check out the tag |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick or a revert is unfinished, in every view: continue or cancel it |
 | `.`, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject · `apply`: cherry-pick · `find`: filter the commits |
@@ -197,7 +197,7 @@ The cursor stays on its ref when the order changes.
 | `Tab` | focus: list / commits / files / changes of the selected commit |
 | `v` | hide / show the commits and the changes |
 | `/` | filter the refs; with the focus on the commits: [filter the commits](#filter-the-commits). `Enter` keeps it, `Esc` clears it |
-| `o` | sort |
+| `O` | sort |
 | `y` | copy the name |
 | `r` | read the lists again |
 | `Esc`, `Backspace` | on the commits: their filter off first; from the commits or the changes: back to the list; then clears the filter of the refs; then back to the commit list |
@@ -821,11 +821,11 @@ deleted there. It asks first and says exactly what will happen; pressing
 it again takes back the change before. What has no undo, and why, is
 listed [below](#what-cannot-be-undone).
 
-View `0` (key `u`, from every view) shows everything that is recorded, newest first, and any line
+The undo list (key `u`, from every view) shows everything that is recorded, newest first, and any line
 can be undone on its own, in any order:
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  0 Undo  │  Enter: undo the selected change  U: undo the newest  x: forget  X: forget all
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  Enter: undo the selected change  U: undo the newest  x: forget  X: forget all
 ┌ Undo (4 of at most 20 kept) ───────────────────────────────────────────────────────────────────────┐
 │> 2 min ago   Deleted branch feature/search    can undo: Recreates feature/search at 7c1d2aa.      │
 │  10 min ago  Renamed done to finished         can undo: Renames it back to done.                  │
@@ -996,7 +996,7 @@ watch: `r` checks again.
 | Stage, unstage (`Space`, `a`, `A`) | the opposite key takes it back at once | `Space`, `A`, `a` |
 | Submodule added from a nested repository (`Space`) | `Space` on the staged row takes it back, with its `.gitmodules` change | `Space`, or `A` |
 | Abort of a move, a pull, a cherry-pick or a revert | nothing was changed | — |
-| A changed setting | it is changed back where it was changed | the Options view (`O`) |
+| A changed setting | it is changed back where it was changed | the Options view (`o`) |
 | A forgotten undo entry (`x`, `X`) | forgetting gives the way back up; both ask first | — |
 | An undo itself (redo) | not built | do the action again |
 

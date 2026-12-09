@@ -480,6 +480,16 @@ impl App {
             | ContextMenuAction::RepoOpen
             | ContextMenuAction::RepoAdd
             | ContextMenuAction::RepoForget => self.run_repo_menu_action(action),
+            ContextMenuAction::ReflogNewBranch
+            | ContextMenuAction::ReflogNewTag
+            | ContextMenuAction::ReflogPick
+            | ContextMenuAction::ReflogBranchAgain
+            | ContextMenuAction::ReflogSwitch
+            | ContextMenuAction::ReflogShowInList
+            | ContextMenuAction::ReflogEntryDiff
+            | ContextMenuAction::ReflogCopyHash
+            | ContextMenuAction::ReflogCopySelector
+            | ContextMenuAction::ReflogPutBack => self.run_reflog_menu_action(action),
             ContextMenuAction::ResetSoftHere => self.ask_reset_soft_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {

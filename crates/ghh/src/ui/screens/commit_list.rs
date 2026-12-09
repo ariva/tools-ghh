@@ -1600,7 +1600,7 @@ mod screen_tests {
         let mut app = app_with(commits, "draw-merge-view");
         app.select_commit_idx(1);
         press(&mut app, KeyCode::Enter);
-        let rows = screen(&mut app, 120, 22);
+        let rows = screen(&mut app, 130, 22);
         assert!(rows[1].starts_with("┌ Commits ▸ hash1 (3) ─"), "{:?}", rows[1]);
         assert!(rows[0].contains("Esc/Backspace: back to"), "{:?}", rows[0]);
         assert!(rows[2].starts_with("│>       1 ▼ hash1"), "the merge: {:?}", rows[2]);

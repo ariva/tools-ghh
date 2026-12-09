@@ -1,4 +1,4 @@
-//! Options view (7): the settings in groups, each with its value; beside
+//! Options view (`o`): the settings in groups, each with its value; beside
 //! the list, what the selected one means, what it takes and where its
 //! value comes from.
 
@@ -346,11 +346,11 @@ mod tests {
         // only to start.
         let _ = std::fs::remove_dir(&dir);
         app.initial_history_loader_rx = None;
-        app.process_key(KeyEvent::new(KeyCode::Char('O'), KeyModifiers::NONE));
+        app.process_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
         let screen = draw(&mut app);
         for part in [
-            "7 Options",
-            "0 Undo",
+            "o Options",
+            "u Undo",
             "Session",
             "Start where you left",
             "Remote",

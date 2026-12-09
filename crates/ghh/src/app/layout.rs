@@ -134,9 +134,15 @@ pub(crate) fn stash_regions_in(area: Rect, splits: Splits) -> (Rect, Rect, Rect)
     list_side_details(area, splits.stashes, true)
 }
 
+/// Reflog view: the list of entries, the changes of one, the details.
+/// `show_changes` off (`v`): the list takes the whole width.
+pub(crate) fn reflog_regions_in(area: Rect, splits: Splits, show_changes: bool) -> (Rect, Rect, Rect) {
+    list_side_details(area, splits.reflog, show_changes)
+}
+
 /// Below this width the views strip shows numbers only, with the name
 /// of the view on screen spelled out.
-const COMPACT_STRIP_BELOW: u16 = 100;
+const COMPACT_STRIP_BELOW: u16 = 110;
 
 /// The first screen row of the numbered views, laid out for one width:
 /// the strip, the page of key hints that fits, and the pagers around it.
@@ -409,6 +415,7 @@ pub(crate) struct DrawnScroll {
     pub details: usize,
     pub staging_diff: usize,
     pub stash_diff: usize,
+    pub reflog_diff: usize,
     pub help: usize,
 }
 
@@ -515,6 +522,11 @@ impl App {
         Some(stash_regions_in(Self::screen_area()?, self.splits))
     }
 
+    pub(crate) fn reflog_regions(&self) -> Option<(Rect, Rect, Rect)> {
+        let show = self.reflog.as_ref().is_some_and(|view| !view.hide_changes);
+        Some(reflog_regions_in(Self::screen_area()?, self.splits, show))
+    }
+
     /// The pane of the view on screen that holds a Files column and a
     /// patch side by side: the diff column's lower part in the commit
     /// list, the Changes pane of the Stashes, Undo and Refs views. `None`
@@ -528,6 +540,7 @@ impl App {
                 Rect::new(files.x, files.y, files.width + patch.width, files.height)
             }
             Mode::Stash => self.stash_regions()?.1,
+            Mode::Reflog => self.reflog_regions()?.1,
             Mode::UndoList => self.undo_regions()?.1,
             Mode::Refs => self.refs_regions()?.2,
             Mode::Repos => self.repos_regions()?.2,

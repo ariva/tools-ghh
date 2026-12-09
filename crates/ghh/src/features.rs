@@ -344,7 +344,7 @@ mod tests {
     /// Punctuation goes, each space becomes a dash (two in a row stay two).
     #[test]
     fn anchors_are_github_anchors() {
-        assert_eq!(anchor("Views (`1` … `7`, `9`, `0`)"), "views-1--7-9-0");
+        assert_eq!(anchor("Views (`1` … `7`)"), "views-1--7");
         assert_eq!(anchor("Find the PR merge of any commit (`m`)"), "find-the-pr-merge-of-any-commit-m");
         assert_eq!(anchor("Both have new commits"), "both-have-new-commits");
     }

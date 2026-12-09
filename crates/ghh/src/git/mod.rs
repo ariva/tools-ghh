@@ -11,6 +11,7 @@ pub mod history;
 pub mod models;
 pub mod pick;
 pub mod pull;
+pub mod reflog;
 pub mod refs;
 pub mod remote;
 pub mod reorder;
@@ -39,6 +40,7 @@ pub use pull::{
     abort_merge, abort_rebase, conclude_merge, config_value, conflict_files, continue_rebase,
     commit_lines, merge_from, rebase_onto, subjects,
 };
+pub use reflog::{REFLOG_LIMIT, ReflogEntry, lost_commits, reflog_entries};
 pub use refs::{
     ahead_behind, count_commits, fast_forward, files_between, is_ancestor, reset_keep,
     reset_soft,

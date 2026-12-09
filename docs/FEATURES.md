@@ -10,9 +10,9 @@ All features in one table, with their keys: [the features list](../crates/ghh/do
 
 ### History as a graph, one row per commit
 
-Keys: `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `o`
+Keys: `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `O`
 
-ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, local branches, remote branches, tags, staging, stashes, undo — and the keys of the view you are in; a digit, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `o` the order.
+ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, local branches, remote branches, tags, staging, stashes, undo — and the keys of the view you are in; a digit, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `O` the order.
 
 <p><img src="assets/features/commit-list.png" alt="The commit list: graph, views in the first line, details of the selected commit" width="860"></p>
 
@@ -36,7 +36,7 @@ Every line of a patch has its number in the file before the change and after it;
 
 The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.
 
-→ [Views](../README.md#views-1--7-9-0) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel-some-stats) · [Stats for nerds](STATS-FOR-NERDS.md)
+→ [Views](../README.md#views-1--7) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel-some-stats) · [Stats for nerds](STATS-FOR-NERDS.md)
 
 ## Finding your way
 
@@ -180,7 +180,7 @@ In staging `x` discards the changes of the file under the cursor that are not st
 
 ### Local branches, remote branches and tags as lists
 
-Keys: `2` `3` `4` (or `B`, `T`), `o`
+Keys: `2` `3` `4` (or `B`, `T`), `O`
 
 Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.
 
@@ -356,7 +356,7 @@ The commit list's menu (`.` or a right click) has "Reset branch to here, keep ch
 
 ### Take back what you did, in any order
 
-Keys: `U`, `u` or `0`
+Keys: `U`, `u`
 
 `U` undoes the last change made through ghh: a deleted branch comes back, a switch goes back, a pull or a reset is taken back, and so is a commit, a squash, an edit of a commit, a move, a stash that was made, applied, popped or dropped, and a push that created a branch or tag on the remote. The undo list shows every recorded change with whether it can be undone right now, what exactly the undo will do, and the files it concerns; any line can be undone on its own.
 
@@ -370,7 +370,7 @@ Keys: `U`, `u` or `0`
 
 ### Every setting, changed inside ghh
 
-Keys: `O` or `7`, `Space`, `+` `-`, `d`, `/`
+Keys: `o`, `Space`, `+` `-`, `d`, `/`
 
 The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.
 
@@ -382,9 +382,9 @@ The Options view lists every setting with its value; the pane beside it says wha
 
 ### Another repository without leaving ghh
 
-Keys: `9` or `i`, `Enter`, `a`, `Tab`
+Keys: `i`, `Enter`, `a`, `Tab`
 
-`9` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. The name of the open repository is always the first item of the status line.
+`i` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. The name of the open repository is always the first item of the status line.
 
 <p><img src="assets/features/repos-add.png" alt="Add a repository: the path completed with Tab, and what is found there" width="860"></p>
 
@@ -434,4 +434,4 @@ Keys: `ghh features`, `ghh faq`
 
 <p><img src="assets/features/cli-faq.png" alt="ghh faq stash" width="860"></p>
 
-→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Another repository](../README.md#another-repository-9-i) · [Settings](SETTINGS.md)
+→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Another repository](../README.md#another-repository-i) · [Settings](SETTINGS.md)

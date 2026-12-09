@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7-9-0) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-7) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -66,16 +66,10 @@ Rust 1.100.0 or newer is needed (with `cargo`): [how to install Rust](https://ww
 
 It builds the binary from the source and installs it to `~/.cargo/bin/ghh` (or `$CARGO_HOME/bin` if set).
 
-### Latest (recomended if you want the newest features and fixes):
+### Latest:
 
 ```sh
 cargo install --git https://github.com/ariva/tools-ghh tool-ghh --locked   # from GitHub, no checkout
-```
-
-### Last release (stable but not the newest):
-
-```sh
-cargo install --git https://github.com/ariva/tools-ghh --tag release-v0.4.1 tool-ghh --locked   # specific version (tags: release-v<version>)
 ```
 
 ### In a checkout, for development:
@@ -123,14 +117,14 @@ ghh ~/dev/some-repo
 `--path <dir>` (and its alias `--repo`) remain supported for existing scripts;
 passing both the positional path and `--path` is an error.
 
-## Views (`1` … `7`, `9`, `0`)
+## Views (`1` … `7`)
 
-The first line of the screen lists the views; a number goes straight to one,
-from any of the others. `→` and `←` go to the next and the previous one,
+The first line of the screen lists the views, each with its key; the key goes
+straight to the view, from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  9 Repos  0 Undo  │  …keys of the pane that has the focus…
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  …keys of the pane that has the focus…
 ```
 
 The keys named after the views are those of the pane that has the focus.
@@ -149,9 +143,12 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
 | `4` | tags | `T` |
 | `5` | staging | `s`; `Enter` on row 0 of the commit list |
 | `6` | stashes | `S` |
-| `7` | options: every setting, changed there | `O` |
-| `9` | repositories: open another one in this ghh | `i` |
-| `0` | undo list: every recorded change | `u` |
+| `7` | reflog: where HEAD or a branch has been, and the ways back | |
+| `i` | repositories: open another one in this ghh | |
+| `u` | undo list: every recorded change | |
+| `o` | options: every setting, changed there | |
+
+`8`, `9` and `0` are keys of no view.
 
 - Every view has its own status line (the last row of the screen): what
   the commit list said — `Full history loaded in 5.89s: …`, the result of
@@ -165,22 +162,22 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
   where the source and the settings file are. Any key or click closes it.
 - The view on screen is highlighted in that line.
 - The letters work from every view too, not only from the commit list:
-  `B`, `T`, `s`, `S`, `O` for the options, `i` for the repositories and `u` for the undo list. `U` undoes the newest
+  `B`, `T`, `s`, `S`, `o` for the options, `i` for the repositories and `u` for the undo list. `U` undoes the newest
   change, `-` switches to the previous branch and `f` fetches, from every
   view. In staging "unstage all" is `A` (it was `u`).
 - After the views come the keys of the pane that has the focus, most used first.
   They are shown whole or not at all: on a terminal too narrow for all of
   them the line ends in `…›`. `>` or a click on it shows the next ones,
   `<` or a click on `‹…` the ones before. `h` lists every key in any case.
-- Below 100 columns the views are numbers with only the current one named
-  (`1 List 2 3 4 5 6 7 8 0`), which leaves the room to the keys. All nine stay
+- Below 110 columns the views are their keys with only the current one named
+  (`1 List 2 3 4 5 6 7 i u o`), which leaves the room to the keys. All ten stay
   clickable.
-- Options and Undo can be left out of that line (`menu.options`,
-  `menu.undo` in the settings, or the two lines under Looks in the
-  Options view). Their keys still open them — `O` or `7`, `u` or `0` —
+- Options, Undo and Reflog can be left out of that line (`menu.options`,
+  `menu.undo`, `menu.reflog` in the settings, or the three lines under Looks in the
+  Options view). Their keys still open them — `o`, `u`, `7` —
   the arrows step over them, and a view left out is named in the line for
   as long as it is open.
-- Leaving a view by number is the same as leaving it with `Esc`.
+- Leaving a view by its key is the same as leaving it with `Esc`.
 - A digit is text, not a view, wherever you type: the branches filter, a
   name or message popup, the message editor, search. Popups, the squash
   picker and move mode have to be answered or left first; arrows and
@@ -338,7 +335,7 @@ the diff:
   `.refs`, `.undo`).
 - `v` hides and shows the panes beside a list, and each view remembers
   its own answer: the commit list (`show_details`), local branches, remote
-  branches, tags, undo, options and repositories (`side_panes`). Hiding
+  branches, tags, undo, options, repositories and reflog (`side_panes`). Hiding
   them in one changes none of the others; the answer is kept while you
   move between views and saved on quit.
 - One rule for the keys in every view with more than one pane: `j`/`k`,
@@ -356,7 +353,7 @@ the diff:
   | `#` | hide / show the line numbers before each line: in the file before the change and after it. A removed line has only the first, an added line only the second. Setting `diff_line_numbers` |
 
   Line numbers are on at first, wrapping is off; both are kept, and
-  both are in the Options view (`O`, group Looks). Another commit or file starts at the first column
+  both are in the Options view (`o`, group Looks). Another commit or file starts at the first column
   again. Scrolling stays by line: a wrapped line is never started in its
   middle. The numbers are not text: a selection by the mouse leaves them
   out. Pictures are not moved or wrapped.
@@ -490,7 +487,7 @@ looks at the remote and asks.
   remote is still where the force-push left it — also a DANGER question.
 - Only this kind of refusal is offered a force. A refusal by the server
   (a protected branch), no network, no permission: the error, as before.
-- Three settings, group Remote in the Options view (`O`):
+- Three settings, group Remote in the Options view (`o`):
 
 | Setting | Default | |
 |---|---|---|
@@ -714,7 +711,7 @@ for it.
   collapsed merges and the search of every view come back when the load is
   in, as far as their commits are still there; a merge view whose merge is
   gone is left, and the status line says so (`No longer there: the merge
-  view.`). The same after another order (`o`), a pull or a branch switch,
+  view.`). The same after another order (`O`), a pull or a branch switch,
   and after an edit, a squash, a move or a commit made in ghh. Moved in the
   list while it loaded: your place is kept instead.
 - The list is not replaced under you: with a rebase running in another
@@ -757,7 +754,7 @@ for it.
 
 `B` in the commit list opens the branches, `T` the tags: one screen with
 three lists — local branches, remote branches, tags (`2` `3` `4`, see
-[Views](#views-1--7-9-0)).
+[Views](#views-1--7)).
 
 ```text
 ┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
@@ -776,7 +773,7 @@ three lists — local branches, remote branches, tags (`2` `3` `4`, see
   `Remote` whether the remote has the tag (`yes`, `no`, `differs`). The
   remote is asked once, in the background, when the tags are shown.
 - `/` filters while you type (every word, in name, author or last commit
-  subject); `o` sorts by update, name, or recently checked out.
+  subject); `O` sorts by update, name, or recently checked out.
 - The right pane shows the last commits of the selected ref, also of a
   branch that is not merged and so has no rows in the commit list; `+`
   marks commits that are not in the main branch. `Tab` moves the focus
@@ -806,7 +803,7 @@ Changing branches:
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch |
 | `.` | the menu of that commit: copy the hash or the subject, cherry-pick, filter the commits |
 | `U` | undo the last change (in every view) |
-| `u` | the undo list, view `0` (from every view) |
+| `u` | the undo list (from every view) |
 
 - Uncommitted changes at a switch: ghh asks first — stash them and switch
   (preselected), take them along, discard them (DANGER, asks again), or
@@ -821,7 +818,7 @@ Changing branches:
   (`undo_journal` setting). What is recorded, and the few things that
   have no undo and why:
   [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md#undo).
-- The undo list (`u` or `0`) undoes any recorded change, in any order. A
+- The undo list (`u`) undoes any recorded change, in any order. A
   Changes pane beside it shows the files the selected line is about — the
   changes a switch set aside, what differs between the two branches, or
   the commit of a deleted or created branch or tag (`v` hides it; `Tab`
@@ -992,9 +989,85 @@ Mouse: click selects / focuses, a double click on a stash asks to pop it
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
 
-## Options (`O`)
+## Reflog (`7`)
 
-`O` or `7` lists every setting of ghh, in groups (Session, Remote,
+Git notes every move of HEAD and of each branch: a commit, an amend, a
+checkout, a reset, every step of a rebase, a pull. That is the reflog, and
+it is the way back to a commit no branch has any more — as long as git keeps
+the entry (about 30 days for such a commit, 90 for the others). The undo list
+(`u`) knows what ghh did; the reflog knows what was done anywhere: a shell,
+an IDE, another ghh.
+
+```text
+┌ Reflog: HEAD (8)  3 only here ─────────────────────────────┐┌ Files [1] ───┐┌ Changes ─────────────────┐
+│>   0 2026-12-07 21:54 reset            moving to HEAD~1  c2││>M f +1 -1    ││  commit 7cf7c34  T  …     │
+│  * 1 2026-12-07 21:54 commit (amend)   c3 amended          ││              ││  c2                       │
+│    2 2026-12-07 21:54 checkout         moving from topic t…││              ││  @@ -1 +1 @@              │
+│  * 3 2026-12-07 21:54 commit           topic work          ││              ││ -1                        │
+└────────────────────────────────────────────────────────────┘└──────────────┘└───────────────────────────┘
+┌ Details · changes: the entry's commit (d) ───────────────────────────────────────────────────────────────┐
+│HEAD@{1}   date: 2026-12-07 21:54   by: T                                                                 │
+│did   commit (amend): c3 amended                                                                          │
+│now   a559e6c  c3 amended   only this reflog keeps it: n makes a branch here                              │
+│was   604a309                                                                                             │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Newest first: the number of the entry (`HEAD@{1}`), when, what moved the
+ref, git's text and the subject of the commit the ref was put on. Beside the
+list the files and the changes of that commit, as in the Stashes view; at
+the bottom who did it, the commit now and the commit before.
+
+- `*` (and yellow text): no branch, tag or stash has the commit of that
+  entry — only the reflog keeps it. `O` shows only those entries. The marks
+  come a moment after the list on a big repository (the title says
+  "looking for lost commits…").
+- The newest 1000 entries are read.
+
+| Key | Action |
+|---|---|
+| `j`/`k`, `g`/`G`, `PgUp`/`PgDn` (`P`/`p`) | select an entry — or pick a file, or scroll the changes, when that pane has the focus |
+| `Enter`, `Tab`, `Shift+Tab` | `Enter`: into the files, then the changes; `Tab`: the next pane |
+| `O` | only the entries whose commit is on no branch, tag or stash / all |
+| `d` | changes pane: what the *entry* changed (the commit before against its own — an amend, a whole rebase, a pull, a reset as one diff) / the changes of its commit |
+| `v` | hide / show the files and changes beside the list (`side_panes.reflog`); remembered, also after a restart. Hidden, they are not read; `d` shows them again |
+| `b` | the reflog of the next ref: HEAD, the checked-out branch, the branch last selected in view `2`, the stash |
+| `/` | filter the entries: words of the kind, the text, the subject, the date or the hash. In the files and the changes it is their own search, as everywhere |
+| `n` / `t` | new branch / new tag at the commit of the entry |
+| `c` | cherry-pick that commit into the checked-out branch (asks first) |
+| `y` | copy the full hash |
+| `.`, right click | the menu: the above, and the entries below |
+| `r` | read the reflog again |
+| `Esc`, `Backspace` | back a step: to the list, filter off, all entries, then to the commit list |
+
+Only in the menu:
+
+- **Make the branch left here again…** — on a `checkout: moving from topic
+  to main` entry whose `topic` was deleted since: the "New branch" popup
+  with that name, at the commit the branch was on when it was left. (git
+  deletes a branch's own reflog with the branch; HEAD's still has this.)
+- **Switch to this commit (detached)…** — asks, as a switch to a tag does.
+- **Show in the commit list** — leaves the view with the cursor on the
+  commit, when the list has it (it has not when the commit is on no branch).
+- **Copy the entry's name** — `HEAD@{3}`.
+- **Put the current branch back to this entry…** — moves the checked-out
+  branch to the commit of the entry (`git reset --keep`). A DANGER question
+  with No preselected says how many commits leave the branch and how many
+  come back. Uncommitted changes stay; git refuses, changing nothing, when
+  one of them is in a file the move rewrites. `U` moves the branch back.
+  Not offered on a detached HEAD; refused during an unfinished pull,
+  cherry-pick or rebase.
+
+A new branch, a tag and a put-back are undo entries like any other. The view
+is read again after each action; a change made outside ghh needs `r`.
+
+Mouse: a click selects, a double click on an entry is `Enter`, the wheel
+moves or scrolls the pane under it, a border between two panes can be
+dragged (`splits.reflog`).
+
+## Options (`o`)
+
+`o` lists every setting of ghh, in groups (Session, Remote,
 Commit and input, Undo, Loading, Looks, Layout, Diagnostics), each with
 its value:
 
@@ -1066,13 +1139,13 @@ its value:
 
 Every key of the settings files: [docs/SETTINGS.md](docs/SETTINGS.md).
 
-## Another repository (`9`, `i`)
+## Another repository (`i`)
 
-`9` or `i` lists the repositories ghh was used in, the one opened
+`i` lists the repositories ghh was used in, the one opened
 last on top, and opens another one without leaving ghh:
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Options  9 Repos  0 Undo  │  h/?: help  Enter: open  a: add  …›
+│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  h/?: help  Enter: open  a: add  …›
 ┌ Repositories (3) ──────────────────────────────────────────────┐┌ develop · last 30 commits ───────────────┐
 │  * tools-ghh    main      just now   ~/dev/ariva/repos/tools-ghh ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
 │>   ariva-tools  develop   3 h ago    ~/dev/ariva-tools           ││  9f8e7d6 2026-12-04 11:02 You  add the… │
@@ -1202,9 +1275,9 @@ you back there on the next start:
 | What | Restored |
 |---|---|
 | view | the numbered view you quit in |
-| commit list | the selected commit and the scroll position, the order (`o`), collapsed merges, the merge view you were inside |
+| commit list | the selected commit and the scroll position, the order (`O`), collapsed merges, the merge view you were inside |
 | search | every input field, the file action and the full-history box: `/` then `Enter` runs it again. With `restore_search: true` the last search is run again on start, with its `n`/`N` position and the `z` filter; inside merge views the search of every view on the way in, each its own. Off by default: a file search takes seconds to minutes on a large repository |
-| branches and tags | sort (`o`), filter, the selected branch / tag of each list |
+| branches and tags | sort (`O`), filter, the selected branch / tag of each list |
 | stashes, undo | the selected line (when you quit in that view) |
 | Files column | the file you picked, and with it the diff narrowed to that file: in the commit list's diff, and in the view you quit in (stashes, undo list, branches / tags; there with the commit it belongs to in the commits pane) |
 | staging | a commit message you typed and did not commit |
@@ -1342,7 +1415,7 @@ inside. Search Linus in the list, enter a merge and search Alexey, enter
 a merge inside it and search Zhu: each `Backspace` shows the search of
 the view you arrive in, Alexey, then Linus.
 
-A reload (`r`, `o`, a pull) and a rewrite (edit, squash, move, commit)
+A reload (`r`, `O`, a pull) and a rewrite (edit, squash, move, commit)
 keep all of it: the views, and the search of each, run again on the new
 list. An edit or a squash inside a merge view gives that merge another
 hash; the view is still the one of that merge. A File search over the

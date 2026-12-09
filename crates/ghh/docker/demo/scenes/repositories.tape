@@ -1,6 +1,6 @@
 # Another repository: the list, one added by its path (Tab completes
 # it) and opened, and back to the first one.
-Type "9"
+Type "i"
 Sleep 1500ms
 Type "a"
 Sleep 1000ms
@@ -14,7 +14,7 @@ Sleep 2500ms
 Screenshot repos-switched.png
 Enter
 Sleep 1500ms
-Type "9"
+Type "i"
 Sleep 1500ms
 Down
 Sleep 1800ms

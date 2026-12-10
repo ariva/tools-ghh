@@ -17,11 +17,17 @@ use std::process::Command;
 /// `--no-optional-locks`: a reading never takes `index.lock`, so a `git`
 /// command running next to ghh is not disturbed.
 fn cli(repo_path: &Path, args: &[&str]) -> Result<String> {
+    cli_with(repo_path, args, &[])
+}
+
+/// [`cli`] with `values` added to git's environment.
+fn cli_with(repo_path: &Path, args: &[&str], values: &[(&str, &str)]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
         .args(["--no-optional-locks", "-c", "core.quotePath=false"])
         .args(args)
+        .envs(values.iter().copied())
         .output()?;
     if !output.status.success() {
         return Err(Error::Cli(
@@ -1081,8 +1087,10 @@ pub fn last_commit(repo_path: &Path) -> Option<LastCommit> {
 }
 
 /// Puts what is staged into the commit HEAD is at
-/// (`git commit --amend --no-edit`): message, author and author date stay,
-/// the hash is new. The same result as a commit followed by a fixup in
+/// (`git commit --amend --no-edit`): message, author and both dates stay,
+/// the hash is new. git alone would set the committer date to now; here
+/// it is the author date, as after a move or an edit of the date: the
+/// two dates of a commit ghh rewrote are the same. The same result as a commit followed by a fixup in
 /// `git rebase -i HEAD~2`, in one step that cannot stop half-way. Through
 /// the git CLI, so hooks and signing run. Returns the hash before and
 /// after.
@@ -1091,7 +1099,8 @@ pub fn amend_staged(repo_path: &Path) -> Result<(String, String)> {
     // what happened and to take the amend back.
     let head = |repo: &Path| cli(repo, &["rev-parse", "HEAD"]).map(|out| out.trim().to_string());
     let before = head(repo_path)?;
-    cli(repo_path, &["commit", "--quiet", "--amend", "--no-edit"])?;
+    let date = cli(repo_path, &["show", "-s", "--format=%aI", "HEAD"])?;
+    cli_with(repo_path, &["commit", "--quiet", "--amend", "--no-edit"], &[("GIT_COMMITTER_DATE", date.trim())])?;
     Ok((before, head(repo_path)?))
 }
 
@@ -1407,6 +1416,14 @@ mod tests {
         use crate::git::refs::testing::{commit, repo, run};
         let dir = repo("amend");
         commit(&dir, "n.txt", "the last one");
+        // An author date of long ago: the fixup must not set the
+        // committer date to now.
+        cli_with(
+            &dir,
+            &["commit", "--quiet", "--amend", "--no-edit", "--date=2020-02-03T04:05:06+02:00"],
+            &[("GIT_COMMITTER_DATE", "2021-01-01T00:00:00+00:00")],
+        )
+        .unwrap();
         let was = last_commit(&dir).unwrap();
         assert_eq!((was.subject.as_str(), was.author.as_str(), was.parents), ("the last one", "Tester", 1));
         assert!(was.mine);
@@ -1436,6 +1453,8 @@ mod tests {
         assert_ne!(before, after);
         assert_eq!((now.subject, now.author, now.parents), (was.subject, was.author, 1));
         assert!(!has_staged_changes(&dir));
+        let dates = cli(&dir, &["show", "-s", "--format=%aI|%cI", "HEAD"]).unwrap();
+        assert_eq!(dates.trim(), "2020-02-03T04:05:06+02:00|2020-02-03T04:05:06+02:00");
         assert!(dir.join("other.txt").exists());
         let shown = cli(&dir, &["show", "HEAD:n.txt"]).unwrap();
         assert_eq!(shown, "forgotten\n");

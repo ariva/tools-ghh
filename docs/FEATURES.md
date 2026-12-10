@@ -130,7 +130,7 @@ The staging view lists changed files in groups — staged, not staged, new — w
 
 Keys: `m` in staging
 
-Stage what you forgot and press `m`: it goes into the last commit, which keeps its message and gets a new hash. No second commit, no rebase, no message to write. ghh asks first and names the commit; when that commit is already on the remote the question is a DANGER one with No preselected. `U` takes it back, with the changes staged again. A setting makes `Enter` do this; `c` then makes a normal commit.
+Stage what you forgot and press `m`: it goes into the last commit, which keeps its message and its date and gets a new hash. No second commit, no rebase, no message to write. ghh asks first and names the commit; when that commit is already on the remote the question is a DANGER one with No preselected. `U` takes it back, with the changes staged again. A setting makes `Enter` do this; `c` then makes a normal commit.
 
 <p><img src="assets/features/fixup-confirm.png" alt="m in staging: the question names the commit the staged changes go into" width="860"></p>
 
@@ -394,19 +394,19 @@ The Options view lists every setting with its value; the pane beside it says wha
 
 Keys: `i`, `Enter`, `a`, `Tab`
 
-`i` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. The name of the open repository is always the first item of the status line.
+`i` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. A shell of `!` stays with its repository: `!` before the name marks the ones that have one, the details count them. The name of the open repository is always the first item of the status line.
 
 <p><img src="assets/features/repos-add.png" alt="Add a repository: the path completed with Tab, and what is found there" width="860"></p>
 
 <p><img src="assets/features/repos-switched.png" alt="The other repository is open: from where to where" width="860"></p>
 
-<p><img src="assets/features/repositories.png" alt="The list of repositories with the commits of the one under the cursor" width="860"></p>
+<p><img src="assets/features/repositories.png" alt="The list of repositories with the commits of the one under the cursor; `!` marks the one with a shell" width="860"></p>
 
 ### Your shell in a window over ghh
 
 Keys: `!`, `Ctrl+\`, `Shift+PgUp` `Shift+PgDn`
 
-`!` opens your own shell in a popup, in the folder of the repository: prompt, history, completion and full-screen programs such as `vim` or `git rebase -i` work as in any terminal. The selected commit, branch and file are there as `$GHH_HASH`, `$GHH_BRANCH`, `$GHH_FILE` and `$GHH_PATH`. `Ctrl+\` or a click beside the popup hides it and the shell lives on, with what runs in it; a mark on the status row says so and `!` shows it again. The mouse moves the popup by its title, resizes it by its borders and corners, and presses the buttons `[-] [+] [x]`; `[x]` asks before it ends the shell.
+`!` opens your own shell in a popup, in the folder of the repository: prompt, history, completion and full-screen programs such as `vim` or `git rebase -i` work as in any terminal. The selected commit, branch and file are there as `$GHH_HASH`, `$GHH_BRANCH`, `$GHH_FILE` and `$GHH_PATH`. `Ctrl+\` or a click beside the popup hides it and the shell lives on, with what runs in it; a mark on the status row says so and `!` shows it again. Every repository has its own shell: it lives on while another one is open and is there again after coming back. The mouse moves the popup by its title, resizes it by its borders and corners, and presses the buttons `[-] [+] [x]`; `[x]` asks before it ends the shell.
 
 <p><img src="assets/features/shell.png" alt="The shell popup: a git command with the selected commit's hash, run in the repository" width="860"></p>
 

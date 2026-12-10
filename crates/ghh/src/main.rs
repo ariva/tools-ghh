@@ -662,9 +662,15 @@ fn switch_repository(app: &mut app::App, opening: &Opening) -> bool {
         .unwrap_or_else(|_| app.repo_path.clone())
         .to_string_lossy()
         .into_owned();
+    // The shell of this repository lives on for when it is opened again
+    // (`features::shell`): taken out before the old `App` goes.
+    let mut shells = std::mem::take(&mut app.shell);
+    shells.leave(std::path::PathBuf::from(&from_path));
     close_app(app);
     let closed = started.elapsed();
     *app = open_app(root, opening, true, false);
+    shells.enter(&git::repo_root(&app.repo_path).unwrap_or_else(|_| app.repo_path.clone()));
+    app.shell = shells;
     // Said in a popup. Not in a replayed run: its keys are for the views.
     if opening.interactive {
         app.switched_notice = Some(app::features::repos::SwitchedNotice {
@@ -1449,10 +1455,21 @@ mod switch_tests {
         assert!(app.session_guard.is_some() && app.interactive);
         assert!(!switch_repository(&mut app, &opening));
 
+        // A shell in the first one (`!`, G-0056): kept over the switch.
+        #[cfg(unix)]
+        {
+            let screen = ratatui::layout::Rect::new(0, 0, 100, 40);
+            crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(screen)));
+            press(&mut app, '!');
+            assert!(app.shell_shown());
+            app.process_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
+        }
         press(&mut app, '6');
         app.switch_request = Some(two.clone());
         assert!(switch_repository(&mut app, &opening));
         assert_eq!(app.repo_path, two);
+        #[cfg(unix)]
+        assert!(app.shell.shell.is_none() && app.shell.count_for(&one, false) == 1, "kept, not the second one's");
         assert!(app.switch_request.is_none() && app.session_guard.is_some());
         assert_eq!(Session::load(&one).map(|session| session.view), Some(6));
         assert_eq!(app.current_view(), Some(1), "no session of the second one yet");
@@ -1473,6 +1490,8 @@ mod switch_tests {
         app.switch_request = Some(one.clone());
         assert!(switch_repository(&mut app, &opening));
         assert_eq!(app.repo_path, one);
+        #[cfg(unix)]
+        assert!(app.shell.shell.is_some() && !app.shell_shown(), "its shell again, hidden");
         assert_eq!(Session::load(&two).map(|session| session.view), Some(2));
         assert_eq!(app.current_view(), Some(6), "back in the stashes view");
         app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));

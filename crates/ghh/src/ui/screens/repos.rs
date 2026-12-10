@@ -50,6 +50,7 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
     app.refresh_diff_look();
     let files_pct = app.splits.files_pct;
     let look = &mut app.diff_look;
+    let shells = &app.shell;
     let Some(view) = app.repos.as_mut() else {
         return;
     };
@@ -62,7 +63,7 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
     // What the borders, the cursor, the mark and the "opened" column
     // leave is shared by name and branch, six parts to four, when it is
     // not enough for both; the path gets what is left after all three.
-    let room = usize::from(list_rect.width).saturating_sub(2 + 2 + 2 + OPENED_WIDTH + 1);
+    let room = usize::from(list_rect.width).saturating_sub(2 + 2 + 3 + OPENED_WIDTH + 1);
     let name_width = NAME_WIDTH.min(room.saturating_sub(2) * 6 / 10);
     let head_width = HEAD_WIDTH.min(room.saturating_sub(name_width + 2));
     let path_width = room.saturating_sub(name_width + 1 + head_width + 1);
@@ -74,7 +75,15 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
                 RepoLook::Missing => ("missing", Style::default().fg(Color::Red)),
             };
             ListItem::new(Line::from(vec![
-                Span::styled(if row.current { "* " } else { "  " }, Style::default().fg(Color::Yellow)),
+                // `!`: a shell lives for it (`features::shell`). `*`: the open one.
+                Span::styled(
+                    format!(
+                        "{}{} ",
+                        if shells.count_for(std::path::Path::new(&row.path), row.current) > 0 { '!' } else { ' ' },
+                        if row.current { '*' } else { ' ' },
+                    ),
+                    Style::default().fg(Color::Yellow),
+                ),
                 Span::raw(format!("{:<name_width$} ", truncate(&row.name, name_width))),
                 Span::styled(format!("{:<head_width$} ", truncate(head, head_width)), head_style),
                 Span::styled(
@@ -116,7 +125,9 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
         frame.render_stateful_widget(list, list_rect, &mut view.list_state);
     }
 
-    let about = view.selected().map(|row| about_lines(row, now)).unwrap_or_default();
+    let about = (view.selected())
+        .map(|row| about_lines(row, now, shells.count_for(std::path::Path::new(&row.path), row.current)))
+        .unwrap_or_default();
     let name = view.selected().map_or(String::new(), |row| format!("\u{b7} {} ", row.name));
     frame.render_widget(
         Paragraph::new(about).wrap(Wrap { trim: false }).block(
@@ -145,10 +156,11 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
     }
 }
 
-/// The Details pane: what is known of `row`.
-fn about_lines(row: &RepoRow, now: u64) -> Vec<Line<'static>> {
+/// The Details pane: what is known of `row`, and how many `shells` of
+/// `!` live for it (the `!` of the list).
+fn about_lines(row: &RepoRow, now: u64, shells: usize) -> Vec<Line<'static>> {
     let field = |label: &'static str, value: String| {
-        Line::from(vec![Span::styled(format!("{label:<8}"), Style::default().fg(MUTED)), Span::raw(value)])
+        Line::from(vec![Span::styled(format!("{label:<15}"), Style::default().fg(MUTED)), Span::raw(value)])
     };
     let opened = match (row.opened, chrono::DateTime::from_timestamp(row.opened as i64, 0)) {
         (0, _) | (_, None) => opened_text(0, now),
@@ -174,7 +186,12 @@ fn about_lines(row: &RepoRow, now: u64) -> Vec<Line<'static>> {
             Style::default().fg(Color::Red),
         )),
     }
-    lines.push(field("Opened", opened));
+    // Before the last row: under a long path of the open repository the
+    // pane cuts that one, and the list says when it was opened too.
+    if shells > 0 {
+        lines.push(field("Shells", format!("{shells} open")));
+    }
+    lines.push(field("Last accessed", opened));
     lines
 }
 
@@ -228,6 +245,14 @@ mod tests {
         let narrow = row(&mut app, 110);
         assert!(narrow.contains("* tools-x") && narrow.contains("not opened"), "{narrow}");
         assert!(!narrow.contains("/srv"), "{narrow}");
+        // Details: the number of shells, only where one lives.
+        let row = &app.repos.as_ref().unwrap().all[0];
+        let said = |shells| -> Vec<String> {
+            super::about_lines(row, 0, shells).iter().map(|line| line.to_string()).collect()
+        };
+        assert!(said(1).iter().any(|line| line == "Shells         1 open"), "{:?}", said(1));
+        assert!(said(1).last().is_some_and(|line| line.starts_with("Last accessed  ")), "{:?}", said(1));
+        assert!(!said(0).iter().any(|line| line.contains("Shells")));
         assert_eq!(super::short_path("/srv/x"), "/srv/x");
         if let Ok(home) = std::env::var("HOME") {
             assert_eq!(super::short_path(&format!("{home}/dev/x")), "~/dev/x");

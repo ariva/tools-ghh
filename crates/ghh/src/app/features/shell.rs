@@ -4,6 +4,10 @@
 //! Every key goes to the shell. `Ctrl+\` hides the popup and leaves the
 //! shell alive, `!` shows it again; `exit` in the shell ends it.
 //!
+//! Every repository opened in this ghh has its own shell (ticket
+//! G-0056): the shell of a repository that is left is kept alive and
+//! comes back with the repository.
+//!
 //! The popup is a window for the mouse: the title moves it, the borders
 //! resize it, the buttons in the title hide it, change its size and end
 //! the shell; a click beside it hides it.
@@ -17,7 +21,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::layout::Rect;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::Instant;
 
@@ -84,12 +89,16 @@ pub enum Button {
     End,
 }
 
-/// The shell of this ghh, when one was started, its popup and where the
-/// mouse has put it. The place is kept while ghh runs, also for the next
-/// shell.
+/// The shell of the open repository, when one was started, its popup
+/// and where the mouse has put it. The place is kept while ghh runs,
+/// also for the next shell and the next repository.
 #[derive(Default)]
 pub struct ShellState {
     pub shell: Option<Shell>,
+    /// The living shells of the repositories that were left, by the
+    /// root of each.
+    // ponytail: no limit; each is a shell the user started and can end.
+    kept: HashMap<PathBuf, Shell>,
     pub shown: bool,
     pub size: PopupSize,
     /// Where the mouse has put the popup of size `Normal`.
@@ -98,6 +107,32 @@ pub struct ShellState {
     /// The last click on the title: a second one soon after changes the
     /// size.
     title_clicked: Option<Instant>,
+}
+
+impl ShellState {
+    /// The repository at `root` is left: its shell is kept alive, out of
+    /// sight.
+    pub fn leave(&mut self, root: PathBuf) {
+        self.shown = false;
+        self.held = None;
+        if let Some(shell) = self.shell.take() {
+            self.kept.insert(root, shell);
+        }
+    }
+
+    /// The repository at `root` is opened: the shell it was left with
+    /// is its shell again, hidden until `!`.
+    pub fn enter(&mut self, root: &Path) {
+        self.shell = self.kept.remove(root);
+    }
+
+    /// How many shells live for the repository at `root`, which is the
+    /// open one when `current`.
+    // ponytail: one at most today; a number, so that the list of
+    // repositories and its Details need no change when there are more.
+    pub fn count_for(&self, root: &Path, current: bool) -> usize {
+        usize::from(current && self.shell.is_some()) + usize::from(self.kept.contains_key(root))
+    }
 }
 
 impl Shell {
@@ -226,8 +261,8 @@ impl Shell {
 }
 
 impl Drop for Shell {
-    /// ghh ends, or another repository is opened: the shell goes too, as
-    /// when its terminal window is closed.
+    /// ghh ends: the shell goes too, as when its terminal window is
+    /// closed.
     fn drop(&mut self) {
         let _ = self.child.kill();
     }
@@ -444,6 +479,10 @@ impl App {
     /// Once a turn of the main loop: the size of the popup, what the
     /// shell printed, and whether it has ended.
     pub fn poll_shell(&mut self) {
+        // The shells of the repositories that were left are read too: a
+        // program that prints must not wait for its repository to be
+        // opened again. One that has ended is forgotten.
+        self.shell.kept.retain(|_, shell| !shell.read());
         let size = self.shell.shown.then(|| self.shell_size()).flatten();
         let Some(shell) = self.shell.shell.as_mut() else {
             return;
@@ -764,6 +803,64 @@ mod tests {
         assert!(!app.shell_shown());
         assert_eq!(app.status_message.as_deref(), Some("The shell has ended."));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Ticket G-0056. The switch itself is `switch_repository`
+    /// (`main.rs`), which does what is done here by hand: `leave`, the
+    /// other folder, `enter`.
+    #[cfg(unix)]
+    #[test]
+    fn every_repository_keeps_its_own_shell() {
+        let (mut app, one) = app("kept-one");
+        let two = one.with_file_name(format!("ghh-shell-kept-two-{}", std::process::id()));
+        std::fs::create_dir_all(&two).unwrap();
+        press(&mut app, KeyCode::Char('!'));
+        type_text(&mut app, "echo first-$((1 + 1)); (sleep 1; seq 1 200000; echo late-$((2 + 2))) &");
+        press(&mut app, KeyCode::Enter);
+        wait(&mut app, "the first shell", |app| text(app).contains("first-2"));
+
+        // To the second repository: no shell there, the first one lives.
+        app.shell.leave(one.clone());
+        app.repo_path = two.clone();
+        app.shell.enter(&two);
+        assert!(!app.shell_shown() && app.shell.shell.is_none());
+        assert!(app.shell.count_for(&one, false) == 1 && app.shell.count_for(&two, true) == 0);
+        press(&mut app, KeyCode::Char('!'));
+        type_text(&mut app, "pwd");
+        press(&mut app, KeyCode::Enter);
+        let folder = two.file_name().unwrap().to_string_lossy().into_owned();
+        wait(&mut app, "the second shell", |app| text(app).contains(&folder));
+        assert!(!text(&app).contains("first-2"), "{}", text(&app));
+        assert!(app.shell.count_for(&two, true) == 1);
+        // What the first one prints meanwhile is read: far more than
+        // the pipe and the channel hold, so unread it would never end.
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            app.poll_shell();
+            std::thread::sleep(Duration::from_millis(2));
+            let kept = app.shell.kept[&one].screen().contents();
+            if kept.contains("late-4") {
+                break;
+            }
+        }
+        assert!(app.shell.kept[&one].screen().contents().contains("late-4"));
+
+        // Back: the first shell as it was left, hidden until `!`.
+        app.shell.leave(two.clone());
+        app.repo_path = one.clone();
+        app.shell.enter(&one);
+        assert!(!app.shell_shown() && app.shell.shell.is_some());
+        press(&mut app, KeyCode::Char('!'));
+        assert!(text(&app).contains("late-4"), "{}", text(&app));
+        // A kept shell that ends by itself is forgotten.
+        type_text(&mut app, "sleep 0.3; exit");
+        press(&mut app, KeyCode::Enter);
+        app.shell.leave(one.clone());
+        assert!(app.shell.count_for(&one, false) == 1);
+        wait(&mut app, "the end of the kept one", |app| app.shell.count_for(&one, false) == 0);
+        for dir in [one, two] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[cfg(unix)]

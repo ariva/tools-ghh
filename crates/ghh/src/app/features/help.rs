@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::app::models::Mode;
 
 /// The shell (`features::shell`), under the help of every view.
-const SHELL_HELP: [&str; 19] = [
+const SHELL_HELP: [&str; 22] = [
     "── Shell ──",
     "!          your shell in a popup, in the folder of the repository:",
     "           its completion and history, vim, git rebase -i. Every key",
@@ -13,6 +13,9 @@ const SHELL_HELP: [&str; 19] = [
     "Ctrl+\\      in the popup: hide it; the shell lives on, ! shows it",
     "           again as it was. The repository is read again",
     "exit       in the shell (or Ctrl+D): end it. q in ghh ends it too",
+    "           Every repository has its own shell: it lives on while",
+    "           another one is open (i) and is there again after coming",
+    "           back; ! in the list of repositories marks those with one",
     "Shift+PgUp/PgDn, wheel",
     "           scroll back what was printed; any key returns to the end",
     "Mouse      on the popup: drag the title to move it, a border or",

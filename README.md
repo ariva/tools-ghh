@@ -517,7 +517,9 @@ numbered 0, above the newest commit:
   `m` puts the staged changes **into the last commit** instead — no
   message, that commit keeps its own and gets a new hash (what a commit
   followed by a fixup in `git rebase -i HEAD~2` gives;
-  `git commit --amend --no-edit`). It asks first and names the commit;
+  `git commit --amend --no-edit`). The commit keeps its date too: git
+  alone would set the committer date to now, ghh keeps it equal to the
+  author date. It asks first and names the commit;
   when that commit is already on the remote the question is a DANGER
   one with No preselected, since pushing it then needs a
   [force-push](#force-push-after-a-refused-push). Not into a merge
@@ -1147,18 +1149,19 @@ last on top, and opens another one without leaving ghh:
 ```text
 │ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  h/?: help  Enter: open  a: add  …›
 ┌ Repositories (3) ──────────────────────────────────────────────┐┌ develop · last 30 commits ───────────────┐
-│  * tools-ghh    main      just now   ~/dev/ariva/repos/tools-ghh ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
-│>   ariva-tools  develop   3 h ago    ~/dev/ariva-tools           ││  9f8e7d6 2026-12-04 11:02 You  add the… │
-│    scratch-a    missing   12 d ago   /tmp/scratch-a              │└─────────────────────────────────────────┘
+│ !* tools-ghh   main      just now   ~/dev/ariva/repos/tools-ghh ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
+│> !  ariva-tools develop   3 h ago    ~/dev/ariva-tools           ││  9f8e7d6 2026-12-04 11:02 You  add the… │
+│     scratch-a   missing   12 d ago   /tmp/scratch-a              │└─────────────────────────────────────────┘
 │                                                                  │┌ Files [2] ────┐┌ Changes ───────────────┐
 │                                                                  ││>M src/a.rs +3 ││ commit a1b2c3d  You  … │
 │                                                                  ││ M src/b.rs +1 ││ diff --git a/src/a.rs… │
 └──────────────────────────────────────────────────────────────────┘└───────────────┘└────────────────────────┘
 ┌ Details · ariva-tools ───────────────────────────────────────────────────────────────────────────────────────┐
-│Path    /home/you/dev/ariva-tools                                                                             │
-│On      develop                                                                                               │
-│Origin  git@github.com:you/ariva-tools.git                                                                    │
-│Opened  2026-12-05 19:02 (3 h ago)                                                                            │
+│Path           /home/you/dev/ariva-tools                                                                      │
+│On             develop                                                                                        │
+│Origin         git@github.com:you/ariva-tools.git                                                             │
+│Shells         1 open                                                                                         │
+│Last accessed  2026-12-05 19:02 (3 h ago)                                                                     │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -1182,6 +1185,11 @@ last on top, and opens another one without leaving ghh:
   left it ([Start where you left](#start-where-you-left)). The terminal
   stays as it is. Coming back, the first repository opens where it was
   left: in this list.
+- A shell of `!` stays with its repository ([Shell](#shell-)): it
+  lives on while another repository is open and is there again after
+  coming back. `!` before the name marks the repositories that have
+  one, `*` the open one; the Details pane says how many
+  (`Shells 1 open`).
 - `a` asks for the path of a repository; any folder inside it will do.
   `~` is the home folder, a path that is not absolute starts at the
   repository that is open (`~user` and `$VAR` are not expanded). The
@@ -1432,7 +1440,14 @@ was nothing of its kind under the cursor. They are not updated while
 the shell lives: `exit` and `!` gives a shell with the new ones.
 
 When the popup is hidden or the shell ends, ghh reads the repository
-again. The shell ends with ghh, and when another repository is opened.
+again. The shells end with ghh.
+
+Every repository has its own shell. Opening another repository
+([`i`](#another-repository-i)) hides the shell and keeps it alive, with
+what runs in it; `!` there starts or shows that repository's own
+shell. Back in the first one, `!` shows its shell as it was left. In
+the list of repositories `!` before the name says which ones have a
+living shell.
 
 It is a shell: a command can change or delete anything, ghh asks
 nothing before it and `u` does not undo it. The reflog view (`7`) shows

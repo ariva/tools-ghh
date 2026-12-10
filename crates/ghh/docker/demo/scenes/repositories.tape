@@ -1,5 +1,10 @@
 # Another repository: the list, one added by its path (Tab completes
-# it) and opened, and back to the first one.
+# it) and opened, and back to the first one. A shell started in the
+# first one is kept: the list marks it, the Details count it.
+Type "!"
+Sleep 1200ms
+Ctrl+\
+Sleep 600ms
 Type "i"
 Sleep 1500ms
 Type "a"
@@ -24,4 +29,9 @@ Sleep 2500ms
 Enter
 Sleep 600ms
 Type "1"
+Sleep 800ms
+Type "!"
+Sleep 800ms
+Type "exit"
+Enter
 Sleep 800ms

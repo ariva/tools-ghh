@@ -738,6 +738,7 @@ fn event_loop(
             perf.record_drain_traces(drain_started.elapsed());
         }
         app.maybe_finish_history_load();
+        app.poll_shell();
         let screen = app.current_screen();
         let draw_started = Instant::now();
         terminal.draw(|f| ui::render(f, app))?;
@@ -842,6 +843,7 @@ fn event_loop(
             perf.record_drain_traces(drain_started.elapsed());
         }
         app.maybe_finish_history_load();
+        app.poll_shell();
         app.maybe_load_selected_stats();
         if let Some(perf) = perf.as_deref_mut() {
             record_app_stats(app, perf);
@@ -867,10 +869,12 @@ fn event_loop(
         // crossterm is then only asked what has already arrived — input,
         // or a new size of the window.
         let poll_started = Instant::now();
-        let has_event = match wait_on_terminal(50) {
+        // Shorter while the shell of `!` is typed into or prints.
+        let wait = app.loop_wait();
+        let has_event = match wait_on_terminal(wait) {
             TerminalWait::Gone => break,
             TerminalWait::There => event::poll(std::time::Duration::ZERO)?,
-            TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(50))?,
+            TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(u64::from(wait)))?,
         };
         if let Some(perf) = perf.as_deref_mut() {
             perf.record_poll(poll_started.elapsed());

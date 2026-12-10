@@ -11,6 +11,9 @@ impl App {
     /// Puts pasted text into the text field of the current mode. Does
     /// nothing where no text is typed.
     pub fn handle_paste(&mut self, text: String) {
+        if self.shell_has_input() {
+            return self.paste_shell(&text);
+        }
         if self.go_typing() {
             return self.paste_go(&text);
         }

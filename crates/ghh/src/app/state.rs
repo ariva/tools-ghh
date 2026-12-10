@@ -247,6 +247,9 @@ pub struct App {
     /// Asked for by "Open in editor": the editor's command line and the
     /// file. The main loop takes it and hands the terminal over.
     pub editor_request: Option<(String, std::path::PathBuf)>,
+    /// The shell of `!` and whether its popup is shown
+    /// (`features::shell`).
+    pub shell: crate::app::features::shell::ShellState,
     /// Text selected with the mouse.
     pub text_selection: Option<TextSelection>,
     /// Cell (column, row) where the left button went down, while a drag
@@ -521,6 +524,7 @@ impl App {
             context_menu: None,
             menu_file: None,
             editor_request: None,
+            shell: Default::default(),
             text_selection: None,
             text_selection_drag_start: None,
             last_left_click: None,
@@ -1013,7 +1017,10 @@ impl App {
             }
             Mode::SquashMessage => ScreenId::SquashMessageEditor,
             Mode::Confirm(ConfirmAction::Commit { .. }, _) => ScreenId::Staging,
-            Mode::Confirm(ConfirmAction::RemoveOrSegment { .. } | ConfirmAction::Quit, _) => {
+            Mode::Confirm(
+                ConfirmAction::RemoveOrSegment { .. } | ConfirmAction::Quit | ConfirmAction::EndShell { .. },
+                _,
+            ) => {
                 ScreenId::CommitList
             }
             Mode::Confirm(ConfirmAction::SaveEdit, _) => ScreenId::CommitEdit,

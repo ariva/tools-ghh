@@ -27,6 +27,9 @@ json5 = { workspace = true }
 libc = { workspace = true }
 libgit2-sys = { workspace = true }
 ratatui = { workspace = true }
+portable-pty = { workspace = true }
+tui-term = { workspace = true }
+vt100 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 signal-hook = { workspace = true }

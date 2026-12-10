@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use std::time::{Duration, Instant};
 
 /// Two presses on the same spot within this time are a double click.
-const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 
 impl App {
     // ── App impl: routing ────────────────────────────────────────────────
@@ -30,6 +30,22 @@ impl App {
 
     /// The routing itself (see `handle_mouse`).
     fn route_mouse(&mut self, mouse: MouseEvent) -> bool {
+        // The shell of `!` is shown: the mouse is its own.
+        if self.shell_has_input() {
+            self.shell_mouse(mouse);
+            return false;
+        }
+        // Hidden, it has a mark on the status row: a click shows it.
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.shell.shell.is_some()
+            && !self.shell.shown
+            && Self::screen_area().is_some_and(|area| {
+                Self::rect_contains(crate::app::layout::shell_mark_rect_in(area), mouse.column, mouse.row)
+            })
+        {
+            self.open_shell();
+            return false;
+        }
         let click = matches!(mouse.kind, MouseEventKind::Down(_));
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
         let right_click = mouse.kind == MouseEventKind::Down(MouseButton::Right);

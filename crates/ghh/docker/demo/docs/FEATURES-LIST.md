@@ -46,6 +46,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Find a lost commit and bring it back](../../../../../docs/FEATURES.md#find-a-lost-commit-and-bring-it-back) | `7`, `O`, `v`, `d`, `n` `t` `c`, `.` | yes |
 | [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `o`, `Space`, `+` `-`, `d`, `/` | yes |
 | [Another repository without leaving ghh](../../../../../docs/FEATURES.md#another-repository-without-leaving-ghh) | `i`, `Enter`, `a`, `Tab` | yes |
+| [Your shell in a window over ghh](../../../../../docs/FEATURES.md#your-shell-in-a-window-over-ghh) | `!`, `Ctrl+\`, `Shift+PgUp` `Shift+PgDn` |  |
 | [A changed image is shown as a picture](../../../../../docs/FEATURES.md#a-changed-image-is-shown-as-a-picture) | `v`, `s` | yes |
 | [Earlier messages and names come back](../../../../../docs/FEATURES.md#earlier-messages-and-names-come-back) | `↑` `↓`, `Tab`, `Alt+p` `Alt+n` | yes |
 | [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?` |  |

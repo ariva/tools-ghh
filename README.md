@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-7) · [Start where you left](#start-where-you-left) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-7) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -1387,6 +1387,62 @@ list. Type where to go, `Enter` goes there, `Esc` closes the bar.
 - Also in the menus: "Go to row, hash, author, file…" on a commit,
   "Go to line…" in a diff.
 
+## Shell (`!`)
+
+`!` in any view opens your shell (`$SHELL`) in a popup over ghh, in the
+folder of the repository. It is a real terminal: the shell's own
+completion, history and prompt, colours, and programs that draw the
+screen or ask questions (`vim`, `git rebase -i`, `git add -p`, `less`).
+
+| Key | What it does |
+|---|---|
+| `!` | opens the popup; starts the shell when none is running |
+| every key in the popup | goes to the shell, also `Esc`, `Tab`, `Ctrl+C` and `q` |
+| `Ctrl+\` | hides the popup. The shell stays alive with everything in it; `!` shows it again as it was |
+| `exit`, `Ctrl+D` in the shell | ends the shell and closes the popup |
+| `Shift+PgUp`, `Shift+PgDn`, the wheel | scroll back what was printed (10000 lines are kept); any typed key returns to the end. In a program that has the whole screen the wheel is the arrow keys |
+| paste | goes to the shell, as one piece when the shell asks for that |
+
+The popup is a window for the mouse; nothing of this takes a key from
+the shell:
+
+| Mouse | What it does |
+|---|---|
+| drag the title | moves the popup |
+| drag the left, right or lower border, or any of the four corners | resizes it; the shell is told its new size. A corner is also the cell beside it |
+| `[-]` in the title, or a click beside the popup | hides it, as `Ctrl+\` |
+| `[+]`, or a double click on the title | the next size: whole screen (the button is then `[=]`), lower half (`[o]`, the view stays readable above), back to where it was |
+| `[x]` | asks "End the shell?", `Yes` selected: `Enter` or `y` ends it, `n` or `Esc` goes back into it. While a program runs in the shell (`vim`, a build) the question says so: what it has not saved is lost |
+| a click on `! shell` at the end of the status row | shows a hidden shell, as `!` |
+
+Place and size are kept while ghh runs, also for the next shell; they
+are not saved for the next start of ghh.
+
+The shell gets what was selected when it was started:
+
+| Variable | Holds |
+|---|---|
+| `$GHH_HASH` | the selected commit |
+| `$GHH_BRANCH` | the checked-out branch |
+| `$GHH_FILE` | the selected file, relative to the repository |
+| `$GHH_PATH` | the same file with its whole path |
+
+`git show $GHH_HASH`, `vim $GHH_PATH`. A variable is missing when there
+was nothing of its kind under the cursor. They are not updated while
+the shell lives: `exit` and `!` gives a shell with the new ones.
+
+When the popup is hidden or the shell ends, ghh reads the repository
+again. The shell ends with ghh, and when another repository is opened.
+
+It is a shell: a command can change or delete anything, ghh asks
+nothing before it and `u` does not undo it. The reflog view (`7`) shows
+where HEAD was.
+
+Limits: no mouse clicks for programs inside the popup and no selection
+by ghh (the terminal's own selection, in most terminals with `Shift`,
+still works); `TERM` is `xterm-256color`; `Ctrl+\` cannot be typed into
+the shell.
+
 ## Search inside a merge view
 
 After `Enter` on a merge (or `\`) the list shows only what that merge
@@ -1643,7 +1699,7 @@ Script syntax:
 |---|---|
 | Navigation | `ARROW_UP` `ARROW_DOWN` `ARROW_LEFT` `ARROW_RIGHT` `HOME` `END` `PAGE_UP` `PAGE_DOWN` |
 | Control | `ENTER` `ESC` `BACKSPACE` `DELETE` `TAB` `SPACE` |
-| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `COLON` (`:` go bar) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
+| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `COLON` (`:` go bar) &nbsp; `BANG` (`!` shell) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
 | Function | `F1` … `F12` |
 | Letters | `UPPER_A` … `UPPER_Z` &nbsp; `LOWER_A` … `LOWER_Z` |
 | Digits | `DIGIT_0` … `DIGIT_9` |

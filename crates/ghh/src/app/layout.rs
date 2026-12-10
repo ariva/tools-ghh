@@ -1511,6 +1511,64 @@ pub fn choice_popup_rect_in(
     )
 }
 
+/// The popup of the shell (`!`). ONE source for the renderer, the mouse
+/// and the size the shell is told. `Normal`: where the mouse has put it
+/// (`placed`, brought back onto the screen when the window shrank), else
+/// nearly the whole screen with the view seen at its edges.
+pub fn shell_popup_rect_in(
+    area: Rect,
+    size: crate::app::features::shell::PopupSize,
+    placed: Option<Rect>,
+) -> Rect {
+    use crate::app::features::shell::PopupSize;
+    match (size, placed) {
+        (PopupSize::Whole, _) => area,
+        (PopupSize::Lower, _) => {
+            let height = (area.height / 2).max(area.height.min(6));
+            Rect::new(area.x, area.bottom() - height, area.width, height)
+        }
+        (PopupSize::Normal, Some(placed)) => {
+            let width = placed.width.max(22).min(area.width);
+            let height = placed.height.max(6).min(area.height);
+            let x = placed.x.max(area.x).min(area.right() - width);
+            let y = placed.y.max(area.y).min(area.bottom() - height);
+            Rect::new(x, y, width, height)
+        }
+        (PopupSize::Normal, None) => {
+            let width = (area.width.saturating_sub(6)).max(area.width.min(20));
+            let height = (area.height.saturating_sub(4)).max(area.height.min(6));
+            Rect::new(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2, width, height)
+        }
+    }
+}
+
+/// The buttons in the title of the shell's popup, `[-] [+] [x]`: hide,
+/// next size, end. None on a popup too narrow for them beside its name.
+pub fn shell_buttons_in(popup: Rect) -> Option<[Rect; 3]> {
+    if popup.width < 34 {
+        return None;
+    }
+    let first = popup.right() - 13;
+    Some([0, 4, 8].map(|step| Rect::new(first + step, popup.y, 3, 1)))
+}
+
+/// The button of the shell's popup at this cell.
+pub fn shell_button_at(popup: Rect, column: u16, row: u16) -> Option<crate::app::features::shell::Button> {
+    use crate::app::features::shell::Button;
+    let buttons = shell_buttons_in(popup)?;
+    let at = buttons.iter().position(|button| rect_contains(*button, column, row))?;
+    Some([Button::Hide, Button::Size, Button::End][at])
+}
+
+/// The mark of a hidden shell, at the right end of the status row.
+pub fn shell_mark_rect_in(area: Rect) -> Rect {
+    let width = SHELL_MARK.len() as u16;
+    Rect::new(area.right().saturating_sub(width), area.bottom().saturating_sub(1), width.min(area.width), 1)
+}
+
+/// What the mark of a hidden shell says.
+pub const SHELL_MARK: &str = " ! shell ";
+
 /// Edit popup rect — ONE source for renderer and hit-testing.
 pub fn edit_popup_rect_in(area: Rect) -> Rect {
     crate::ui::helpers::centered_rect(78, 19, area)

@@ -4,7 +4,7 @@
 
 use crate::app::{App, ConfirmAction, Mode};
 use crate::ui::popups;
-use ratatui::{Frame, layout::Rect, style::Color};
+use ratatui::{Frame, layout::Rect, style::{Color, Style}};
 
 /// Paints the mouse selection over what was just drawn and reads the
 /// selected text back from the screen buffer into `selection.text`.
@@ -268,6 +268,22 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
     }
 
     render_text_selection(frame, app);
+
+    // The shell of `!`: over the view; nothing else has keys meanwhile,
+    // but for the question of its `[x]`, a popup drawn below.
+    if app.shell.shown
+        && let Some(shell) = app.shell.shell.as_ref()
+    {
+        let popup = crate::app::layout::shell_popup_rect_in(area, app.shell.size, app.shell.placed);
+        render_modal_overlay(frame, Some(popup));
+        popups::render_shell_popup(frame, shell, &app.repo_name, app.shell.size, popup);
+    } else if app.shell.shell.is_some() {
+        // Hidden and alive: a mark at the end of the status row, which a
+        // click takes as `!`.
+        let mark = crate::app::layout::shell_mark_rect_in(area);
+        let style = Style::default().fg(Color::Black).bg(Color::Yellow);
+        frame.render_widget(ratatui::widgets::Paragraph::new(crate::app::layout::SHELL_MARK).style(style), mark);
+    }
 
     // ── Popups ──
     // A context menu is small and opens at the pointer: nothing is dimmed

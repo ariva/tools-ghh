@@ -26,7 +26,8 @@ impl App {
         let screen_before = self.current_screen();
         // Don't log key presses while the debugger itself is open — it would
         // flood the log with navigation noise.
-        if !matches!(self.mode(), Mode::Debugger) {
+        // Nor what is typed into the shell: a password may be among it.
+        if !matches!(self.mode(), Mode::Debugger) && !self.shell_shown() {
             self.event_bus.emit(AppEvent::KeyPress {
                 display: format_key_event(key),
                 screen: screen_before.clone(),
@@ -166,6 +167,11 @@ impl App {
     ///
     /// Returns `true` if the app should quit.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        // The shell of `!` is shown: every key is its own, none reaches
+        // the screen behind, and `q` does not quit.
+        if self.shell_has_input() {
+            return self.handle_shell_key(key);
+        }
         // The `.` menu: every key is the menu's, none reaches the screen
         // behind, and `q` does not quit.
         if self.context_menu.is_some() {
@@ -341,6 +347,11 @@ impl App {
             || self.reflog_typing();
         if is_debugger_key(key) && !typing {
             self.toggle_debugger();
+            return false;
+        }
+        // `!` in every view: the shell.
+        if !typing && !self.popup_visible() && key.code == KeyCode::Char('!') {
+            self.open_shell();
             return false;
         }
         // `:` in the commit list and in every diff pane: the go bar.
@@ -842,6 +853,7 @@ impl App {
                 ConfirmAction::DiscardSquashMessageEditor => self.discard_squash_message_editor(),
                 ConfirmAction::Commit { msg } => return self.execute_commit(msg),
                 ConfirmAction::Quit => return true,
+                ConfirmAction::EndShell { .. } => self.end_shell(),
                 ConfirmAction::RestoreOptions { .. } => self.restore_default_options(),
                 ConfirmAction::Squash {
                     base_hash,
@@ -1876,7 +1888,6 @@ mod commit_list_tests {
         for code in [
             KeyCode::Char('x'),
             KeyCode::Char('y'),
-            KeyCode::Char('!'),
             KeyCode::F(9),
             KeyCode::Insert,
             KeyCode::Delete,

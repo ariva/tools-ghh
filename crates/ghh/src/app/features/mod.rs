@@ -27,6 +27,7 @@ pub mod repos;
 pub mod reset;
 pub mod search;
 pub mod session;
+pub mod shell;
 pub mod squash;
 pub mod staging;
 pub mod stash;

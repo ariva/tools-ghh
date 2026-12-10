@@ -3,6 +3,29 @@
 use crate::app::App;
 use crate::app::models::Mode;
 
+/// The shell (`features::shell`), under the help of every view.
+const SHELL_HELP: [&str; 19] = [
+    "── Shell ──",
+    "!          your shell in a popup, in the folder of the repository:",
+    "           its completion and history, vim, git rebase -i. Every key",
+    "           goes to it. It is a shell: a command can change or delete",
+    "           anything, and u does not undo it",
+    "Ctrl+\\      in the popup: hide it; the shell lives on, ! shows it",
+    "           again as it was. The repository is read again",
+    "exit       in the shell (or Ctrl+D): end it. q in ghh ends it too",
+    "Shift+PgUp/PgDn, wheel",
+    "           scroll back what was printed; any key returns to the end",
+    "Mouse      on the popup: drag the title to move it, a border or",
+    "           a corner to resize it; [-] or a click beside it hides",
+    "           it, [+] or a double click on the title: whole screen,",
+    "           lower half, back; [x] ends the shell, after a question",
+    "           (Yes selected). Hidden: a click on \"! shell\" at the end",
+    "           of the status row shows it",
+    "$GHH_HASH $GHH_BRANCH $GHH_FILE $GHH_PATH",
+    "           in the shell: the commit, branch, file and its full path",
+    "           that were selected when the shell was started",
+];
+
 impl App {
     /// May `h` / `?` open the help now? Not where those keys are text: the
     /// search popup (it has a Help button), the edit form, the message
@@ -90,6 +113,29 @@ impl App {
     /// is a section divider. This is the in-app copy of what README.md
     /// says about keys: change both together.
     pub fn help_lines(&self) -> Vec<String> {
+        let mut lines = self.view_help_lines();
+        // The shell is a key of every view; not of the popups and
+        // editors, where `!` is text or nothing.
+        if matches!(
+            self.mode(),
+            Mode::Normal
+                | Mode::Staging
+                | Mode::Stash
+                | Mode::Refs
+                | Mode::UndoList
+                | Mode::Options
+                | Mode::Repos
+                | Mode::Reflog
+                | Mode::Squash
+                | Mode::Move
+        ) {
+            lines.extend(SHELL_HELP.iter().map(|line| line.to_string()));
+        }
+        lines
+    }
+
+    /// The help of the view or popup on screen.
+    fn view_help_lines(&self) -> Vec<String> {
         match self.mode() {
             Mode::Normal => {
                 // Lines starting with `─` are section dividers; the popup

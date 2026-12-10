@@ -9,6 +9,9 @@ use std::collections::HashSet;
 /// what is needed to do it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmAction {
+    /// `[x]` of the shell's popup (`features::shell`). `busy`: a program
+    /// runs in the shell.
+    EndShell { busy: bool },
     /// Rewrite commit history via git::modify_commit.
     SaveEdit,
     /// Rewrite commit history after confirming from the multiline message editor.
@@ -167,6 +170,12 @@ impl ConfirmAction {
                 lines.clone()
             }
             ConfirmAction::Quit => vec!["Quit ghh?".into()],
+            ConfirmAction::EndShell { busy: false } => vec!["End the shell?".into()],
+            ConfirmAction::EndShell { busy: true } => vec![
+                "End the shell?".into(),
+                "A program is running in it:".into(),
+                "what it has not saved is lost.".into(),
+            ],
         }
     }
 }

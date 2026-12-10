@@ -486,6 +486,7 @@
         { label: "FAQ at the command line", link: "../README.md#faq-at-the-command-line-ghh-faq" },
         { label: "Options", link: "../README.md#options-o" },
         { label: "Another repository", link: "../README.md#another-repository-i" },
+        { label: "Shell", link: "../README.md#shell-" },
         { label: "Settings", link: "SETTINGS.md" },
       ],
       features: [
@@ -514,6 +515,17 @@
           ],
           scene: "repositories",
           in_demo: true,
+        },
+        {
+          id: "shell",
+          title: "Your shell in a window over ghh",
+          keys: "`!`, `Ctrl+\\`, `Shift+PgUp` `Shift+PgDn`",
+          text: "`!` opens your own shell in a popup, in the folder of the repository: prompt, history, completion and full-screen programs such as `vim` or `git rebase -i` work as in any terminal. The selected commit, branch and file are there as `$GHH_HASH`, `$GHH_BRANCH`, `$GHH_FILE` and `$GHH_PATH`. `Ctrl+\\` or a click beside the popup hides it and the shell lives on, with what runs in it; a mark on the status row says so and `!` shows it again. The mouse moves the popup by its title, resizes it by its borders and corners, and presses the buttons `[-] [+] [x]`; `[x]` asks before it ends the shell.",
+          stills: [
+            { file: "shell.png", alt: "The shell popup: a git command with the selected commit's hash, run in the repository" },
+            { file: "shell-hidden.png", alt: "The popup hidden: the mark of the living shell at the end of the status row" },
+          ],
+          scene: "shell",
         },
         {
           id: "image-preview",

@@ -402,6 +402,16 @@ Keys: `i`, `Enter`, `a`, `Tab`
 
 <p><img src="assets/features/repositories.png" alt="The list of repositories with the commits of the one under the cursor" width="860"></p>
 
+### Your shell in a window over ghh
+
+Keys: `!`, `Ctrl+\`, `Shift+PgUp` `Shift+PgDn`
+
+`!` opens your own shell in a popup, in the folder of the repository: prompt, history, completion and full-screen programs such as `vim` or `git rebase -i` work as in any terminal. The selected commit, branch and file are there as `$GHH_HASH`, `$GHH_BRANCH`, `$GHH_FILE` and `$GHH_PATH`. `Ctrl+\` or a click beside the popup hides it and the shell lives on, with what runs in it; a mark on the status row says so and `!` shows it again. The mouse moves the popup by its title, resizes it by its borders and corners, and presses the buttons `[-] [+] [x]`; `[x]` asks before it ends the shell.
+
+<p><img src="assets/features/shell.png" alt="The shell popup: a git command with the selected commit's hash, run in the repository" width="860"></p>
+
+<p><img src="assets/features/shell-hidden.png" alt="The popup hidden: the mark of the living shell at the end of the status row" width="860"></p>
+
 ### A changed image is shown as a picture
 
 Keys: `v`, `s`
@@ -444,4 +454,4 @@ Keys: `ghh features`, `ghh faq`
 
 <p><img src="assets/features/cli-faq.png" alt="ghh faq stash" width="860"></p>
 
-→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Another repository](../README.md#another-repository-i) · [Settings](SETTINGS.md)
+→ [Start where you left](../README.md#start-where-you-left) · [FAQ at the command line](../README.md#faq-at-the-command-line-ghh-faq) · [Options](../README.md#options-o) · [Another repository](../README.md#another-repository-i) · [Shell](../README.md#shell-) · [Settings](SETTINGS.md)

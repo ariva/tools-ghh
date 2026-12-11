@@ -621,9 +621,36 @@ impl App {
         }
     }
 
+    /// Why no other repository can be opened now, for the status line;
+    /// `None` when one can. A running job would be cut by the switch. A
+    /// push is not over when its command ended: its question (push, or
+    /// force-push after git refused) is part of it, and a switch would
+    /// drop the question with the `App`. The question can be under the
+    /// menu of the list, whose keys come first (`input::dispatch`).
+    pub(crate) fn switch_blocked(&self) -> Option<String> {
+        let still = |job: &str| format!("Still working: {job}. Try again when it is done.");
+        if let Some(job) = &self.staging_job {
+            return Some(still(&job.doing()));
+        }
+        if let Some(job) = &self.net_job {
+            return Some(match job.push_target() {
+                Some(to) => format!("Push to {to} in progress. Try again when it is done."),
+                None => still(&job.label),
+            });
+        }
+        let asked = self.nav.modes().find_map(|mode| match mode {
+            Mode::Confirm(ConfirmAction::RefOp { op: RefOp::Push(what), .. }, _) => Some(what.target()),
+            Mode::Confirm(ConfirmAction::RefOp { op: RefOp::ForcePush { remote, label, .. }, .. }, _) => {
+                Some(format!("{remote}/{label}"))
+            }
+            _ => None,
+        })?;
+        Some(format!("Push to {asked} waits for your answer. Answer it, then switch."))
+    }
+
     /// Ask the main loop to open the repository `path` is in, in place
     /// of this one. Refused, with the reason on the status line, when it
-    /// is no repository or while a job runs that the switch would cut.
+    /// is no repository or while the switch is blocked (`switch_blocked`).
     /// The repository that is open already: back to its commit list.
     pub(crate) fn request_switch(&mut self, path: &Path) {
         // Checked before anything is closed: a switch that cannot end in
@@ -636,10 +663,8 @@ impl App {
             self.switch_view_to(1);
             return;
         }
-        let running = (self.staging_job.as_ref().map(|job| job.doing()))
-            .or_else(|| self.net_job.as_ref().map(|job| job.label.to_string()));
-        if let Some(job) = running {
-            self.status_message = Some(format!("Still working: {job}. Try again when it is done."));
+        if let Some(why) = self.switch_blocked() {
+            self.status_message = Some(why);
             return;
         }
         // The session is saved as a quit saves it, so the question of a
@@ -1248,6 +1273,57 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.switch_request.as_deref(), Some(two.as_path()));
         assert!(!app.quit_now && app.repos.is_some());
+        cleanup(&[&one, &two]);
+    }
+
+    /// A push holds the switch until it is over: while its command runs,
+    /// and while its question is open, also under the menu of the list
+    /// (the menu was open when the question came). Answered No, the
+    /// switch works again.
+    #[test]
+    fn a_switch_waits_for_a_push_and_its_question() {
+        use crate::app::features::remote_actions::{NetDone, PushWhat};
+        let (mut app, one, two) = app("repos-push");
+        let what = PushWhat::Branch {
+            remote: "origin".into(),
+            local: "work".into(),
+            remote_branch: "main".into(),
+            set_upstream: false,
+        };
+        press(&mut app, KeyCode::Char('i'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.switch_blocked(), None);
+
+        app.start_net_job("Pushing work to origin".into(), NetDone::Pushed(what.clone(), Default::default()), |_| {
+            Ok(String::new())
+        });
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(status(&app), "Push to origin/main in progress. Try again when it is done.");
+        assert!(app.switch_request.is_none());
+        app.net_job = None;
+
+        // The menu is open when the question comes: its keys come first.
+        press(&mut app, KeyCode::Char('.'));
+        app.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: RefOp::Push(what),
+                lines: vec!["Push work to origin/main?".into()],
+                danger: false,
+            },
+            true,
+        ));
+        let menu = app.context_menu.as_mut().expect("the menu of the repository");
+        menu.selected = menu.actions.iter().position(|action| *action == ContextMenuAction::RepoOpen).unwrap();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(status(&app), "Push to origin/main waits for your answer. Answer it, then switch.");
+        assert!(app.switch_request.is_none() && app.context_menu.is_none());
+        assert!(matches!(app.mode(), Mode::Confirm(..)), "the question is still asked");
+
+        // No: nothing is pushed, and the switch is free again.
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Repos));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.switch_request.as_deref(), Some(two.as_path()));
         cleanup(&[&one, &two]);
     }
 

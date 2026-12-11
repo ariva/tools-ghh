@@ -69,6 +69,12 @@ impl Navigator {
         self.stack.push(mode);
     }
 
+    /// Every open mode, bottom first: for what must hold while a popup
+    /// is open anywhere, not only on top.
+    pub fn modes(&self) -> impl Iterator<Item = &Mode> {
+        self.stack.iter()
+    }
+
     /// Current stack depth (1 = only the root screen).
     #[cfg(test)]
     pub fn depth(&self) -> usize {

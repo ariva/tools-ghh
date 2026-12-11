@@ -1265,7 +1265,14 @@ last on top, and opens another one without leaving ghh:
   reads it.
 - While a fetch, a pull, a push or a staging job runs the switch is
   refused (`Still working: Fetching all remotes. Try again when it is
-  done.`): it would cut the job. When another ghh saved a session for
+  done.`): it would cut the job. A push holds it until it is over, its
+  questions included: while it runs (`Push to origin/main in progress.
+  Try again when it is done.`) and while its question is open, the
+  force-push question after a refused push too (`Push to origin/main
+  waits for your answer. Answer it, then switch.`); the question can
+  come while the menu of the list is open. As long as the switch is
+  refused, `Open this repository` in the menu is greyed out; the list
+  itself can be browsed as always. When another ghh saved a session for
   the repository meanwhile, the question of a quit is asked first
   ([Start where you left](#start-where-you-left)).
 - `--fresh` and `--previous-session` hold for the repository ghh was

@@ -75,6 +75,11 @@ impl PushWhat {
         }
     }
 
+    /// "origin/main", "origin/tag v1": where the push goes, for the messages.
+    pub(crate) fn target(&self) -> String {
+        format!("{}/{}", self.remote(), self.label())
+    }
+
     /// What the push puts there: a commit, or the object of a tag.
     fn source(&self, repo: &Path) -> Option<String> {
         match self {
@@ -124,6 +129,17 @@ pub struct NetJob {
     rx: Receiver<git::Result<String>>,
     /// What the app does when the command ended well.
     done: NetDone,
+}
+
+impl NetJob {
+    /// Where the push goes ("origin/main") when this command is one, or
+    /// the look at the remote before the force-push question.
+    pub(crate) fn push_target(&self) -> Option<String> {
+        match &self.done {
+            NetDone::Pushed(what, _) | NetDone::ForceOffer(what) => Some(what.target()),
+            _ => None,
+        }
+    }
 }
 
 /// The first 7 characters of a hash, as shown in messages.

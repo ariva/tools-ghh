@@ -13,8 +13,10 @@ use ratatui::{
 /// Draws the menu into `area` (from `App::context_menu_rect`): one row an
 /// action as `- <shortcut> [<label>]`, and a separator row with the name of
 /// the section under it. The selected row is filled; a destructive action is red; paste
-/// is greyed out when there is no clipboard.
-pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuState) {
+/// is greyed out when there is no clipboard, opening a repository while
+/// `switch_blocked` (`App::switch_blocked`, asked at every draw: the
+/// entry comes back the moment the push is over).
+pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuState, switch_blocked: bool) {
     frame.render_widget(Clear, area);
 
     let block = Block::default()
@@ -28,8 +30,11 @@ pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuStat
 
     let mut lines: Vec<Line> = Vec::with_capacity(menu.content_line_count());
     for (index, action) in menu.actions.iter().enumerate() {
-        let disabled =
-            matches!(action, ContextMenuAction::PasteClipboard) && !menu.clipboard_available;
+        let disabled = match action {
+            ContextMenuAction::PasteClipboard => !menu.clipboard_available,
+            ContextMenuAction::RepoOpen => switch_blocked,
+            _ => false,
+        };
         let mut style = if disabled {
             Style::default().fg(crate::ui::helpers::MUTED)
         } else if action.is_destructive() {
@@ -94,7 +99,7 @@ mod tests {
         let backend = TestBackend::new(40, 8);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_context_menu(frame, Rect::new(0, 0, 36, 7), &menu))
+            .draw(|frame| render_context_menu(frame, Rect::new(0, 0, 36, 7), &menu, false))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let rows: Vec<String> = (0..7)
@@ -133,9 +138,14 @@ mod style_tests {
 
     /// The menu drawn on a 60x12 screen.
     fn draw(menu: &ContextMenuState) -> ratatui::buffer::Buffer {
+        draw_with(menu, false)
+    }
+
+    /// The same, with the switch to another repository blocked or not.
+    fn draw_with(menu: &ContextMenuState, switch_blocked: bool) -> ratatui::buffer::Buffer {
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
         terminal
-            .draw(|frame| render_context_menu(frame, Rect::new(0, 0, 60, 12), menu))
+            .draw(|frame| render_context_menu(frame, Rect::new(0, 0, 60, 12), menu, switch_blocked))
             .unwrap();
         terminal.backend().buffer().clone()
     }
@@ -194,5 +204,29 @@ mod style_tests {
         let buffer = draw(&menu);
         assert!(rows(&buffer)[1].starts_with("│ - 0 [Paste from clipboard] "));
         assert_eq!(buffer[(4, 1)].fg, Color::Yellow);
+    }
+
+    /// While the switch is blocked (a push runs or asks) the entry that
+    /// opens a repository is greyed out; the other entries are not.
+    #[test]
+    fn open_repository_is_muted_while_the_switch_is_blocked() {
+        let menu = ContextMenuState {
+            x: 0,
+            y: 0,
+            actions: vec![ContextMenuAction::RepoCopyName, ContextMenuAction::RepoOpen],
+            selected: 0,
+            clipboard_available: false,
+        };
+        // The colour of each entry (the separator row between is skipped).
+        let entries = |buffer: &ratatui::buffer::Buffer| -> Vec<Color> {
+            (1..12u16)
+                .filter(|y| buffer[(2, *y)].symbol() == "-")
+                .map(|y| buffer[(4, y)].fg)
+                .collect()
+        };
+        let buffer = draw_with(&menu, true);
+        assert!(rows(&buffer).iter().any(|row| row.contains("[Open this repository  Enter]")));
+        assert_eq!(entries(&buffer), [Color::Yellow, MUTED]);
+        assert_eq!(entries(&draw_with(&menu, false)), [Color::Yellow, Color::Yellow]);
     }
 }

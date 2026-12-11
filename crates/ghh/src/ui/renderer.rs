@@ -204,7 +204,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         if let Some(menu_area) = app.context_menu_rect()
             && let Some(menu) = app.context_menu.as_ref()
         {
-            popups::render_context_menu(frame, menu_area, menu);
+            popups::render_context_menu(frame, menu_area, menu, app.switch_blocked().is_some());
         }
         return;
     }
@@ -385,6 +385,6 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
     if let Some(menu_area) = app.context_menu_rect()
         && let Some(menu) = app.context_menu.as_ref()
     {
-        popups::render_context_menu(frame, menu_area, menu);
+        popups::render_context_menu(frame, menu_area, menu, app.switch_blocked().is_some());
     }
 }

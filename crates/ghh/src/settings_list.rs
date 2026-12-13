@@ -91,6 +91,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "Ask 'Quit ghh?' before q quits. Ctrl+C never asks.",
     },
     Setting {
+        key: "advanced_git_user",
+        group: "Session",
+        label: "Advanced git user",
+        kind: Kind::Bool,
+        default: "no",
+        at_once: true,
+        text: "Every Yes / No question has Yes preselected, the DANGER ones too: Enter drops a stash, resets, rewrites pushed commits, discards a message. So be careful!",
+    },
+    Setting {
         key: "pull_mode",
         group: "Remote",
         label: "Pull: both sides have new commits",

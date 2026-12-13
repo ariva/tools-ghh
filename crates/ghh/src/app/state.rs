@@ -700,6 +700,7 @@ impl App {
         self.repo_watch.reload = resolved.watch_reload == Some(true);
         self.undo.set_keep(resolved.undo_keep);
         self.confirm_quit = self.interactive && resolved.confirm_quit == Some(true);
+        self.nav.yes_preselected = resolved.advanced_git_user == Some(true);
         self.apply_image_preview();
         self.apply_untracked_fold();
         // For the next load of the history (`r`, another order).
@@ -1004,9 +1005,11 @@ impl App {
                 ScreenId::Refs
             }
             Mode::UndoList => ScreenId::Undo,
-            Mode::Options | Mode::Confirm(ConfirmAction::RestoreOptions { .. }, _) => {
-                ScreenId::Options
-            }
+            Mode::Options
+            | Mode::Confirm(
+                ConfirmAction::RestoreOptions { .. } | ConfirmAction::AdvancedGitUser,
+                _,
+            ) => ScreenId::Options,
             Mode::Repos => ScreenId::Repos,
             Mode::Reflog => ScreenId::Reflog,
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,

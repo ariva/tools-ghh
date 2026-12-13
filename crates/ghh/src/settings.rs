@@ -379,6 +379,10 @@ pub struct RepoSettings {
     /// Ask before quitting. Default false.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm_quit: Option<bool>,
+    /// Every Yes / No question has Yes preselected, DANGER ones too.
+    /// Default false: each question preselects its own answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advanced_git_user: Option<bool>,
     /// Another ghh saved a session since this one started: "ask"
     /// (default), "keep" (theirs stays) or "overwrite" (last exit wins).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -478,6 +482,7 @@ impl RepoSettings {
         take!(tags_remote_check);
         take!(delete_commit);
         take!(confirm_quit);
+        take!(advanced_git_user);
         take!(session_conflict);
         take!(undo_keep);
         take!(menu);
@@ -898,6 +903,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.confirm_quit, &defaults.confirm_quit, false) {
         entry.confirm_quit = None;
+    }
+    if same(&entry.advanced_git_user, &defaults.advanced_git_user, false) {
+        entry.advanced_git_user = None;
     }
     if same(&entry.session_conflict, &defaults.session_conflict, "ask".into()) {
         entry.session_conflict = None;
@@ -1402,6 +1410,12 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     // Ask "Quit ghh?" before quitting with q. true | false.
     // Default: false. Ctrl+C always quits at once.
     confirm_quit: false,
+
+    // Every Yes / No question has Yes preselected, the DANGER ones
+    // too: Enter drops a stash, resets, rewrites pushed commits. The
+    // questions are still asked; n and Esc answer No. true | false.
+    // Default: false (a question that can lose work preselects No).
+    advanced_git_user: false,
 
     // Several ghh on one repository: another one saved its session
     // since this one started. "ask" (default): asked on quit, keeping

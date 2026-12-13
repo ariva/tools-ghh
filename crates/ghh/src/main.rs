@@ -620,6 +620,7 @@ fn open_app(repo_path: PathBuf, opening: &Opening, restore: bool, previous: bool
     app.apply_image_preview();
     app.load_input_history();
     app.confirm_quit = interactive && app.settings.resolved.confirm_quit == Some(true);
+    app.nav.yes_preselected = app.settings.resolved.advanced_git_user == Some(true);
     // On top of the list of the Repositories view. Not in a replayed
     // run: the scratch repositories of tests do not belong there.
     if interactive

@@ -855,6 +855,7 @@ impl App {
                 ConfirmAction::Quit => return true,
                 ConfirmAction::EndShell { .. } => self.end_shell(),
                 ConfirmAction::RestoreOptions { .. } => self.restore_default_options(),
+                ConfirmAction::AdvancedGitUser => self.set_advanced_git_user(),
                 ConfirmAction::Squash {
                     base_hash,
                     squash_hashes,

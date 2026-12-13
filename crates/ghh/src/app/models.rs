@@ -27,6 +27,8 @@ pub enum ConfirmAction {
     /// Options view: every setting of this repository back to its
     /// default. `lines` is the question with what will change.
     RestoreOptions { lines: Vec<String> },
+    /// Options view: switch `advanced_git_user` on.
+    AdvancedGitUser,
     /// Remove one OR-joined segment (joiner + text) from a search input.
     RemoveOrSegment {
         field_index: usize,
@@ -74,6 +76,7 @@ impl ConfirmAction {
                 | ConfirmAction::Squash { .. }
                 | ConfirmAction::Move { .. }
                 | ConfirmAction::StashDrop { .. }
+                | ConfirmAction::AdvancedGitUser
                 | ConfirmAction::RefOp { danger: true, .. }
         )
     }
@@ -169,6 +172,12 @@ impl ConfirmAction {
             ConfirmAction::RefOp { lines, .. } | ConfirmAction::RestoreOptions { lines } => {
                 lines.clone()
             }
+            ConfirmAction::AdvancedGitUser => vec![
+                "Preselect Yes on every question?".into(),
+                "Enter will answer Yes to every question of ghh,".into(),
+                "DANGER ones too: drop a stash, reset, rewrite".into(),
+                "pushed commits, discard a message.".into(),
+            ],
             ConfirmAction::Quit => vec!["Quit ghh?".into()],
             ConfirmAction::EndShell { busy: false } => vec!["End the shell?".into()],
             ConfirmAction::EndShell { busy: true } => vec![

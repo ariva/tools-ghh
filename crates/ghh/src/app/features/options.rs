@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 /// and ghh itself (version, build, author, source).
 pub const ABOUT_GROUP: &str = "More Information";
 
+/// The setting whose switching on is asked first (`set_option`).
+const ADVANCED_GIT_USER: &str = "advanced_git_user";
+
 /// One line of the list.
 #[derive(Clone)]
 pub enum OptionRow {
@@ -295,6 +298,24 @@ impl App {
             return;
         }
         let value = value.trim();
+        // Yes on every question, DANGER ones too: asked first, while No
+        // is still what its own question preselects.
+        if setting.key == ADVANCED_GIT_USER && value == "yes" && !self.nav.yes_preselected {
+            self.nav.push(Mode::Confirm(ConfirmAction::AdvancedGitUser, false));
+            return;
+        }
+        self.write_option(setting, value);
+    }
+
+    /// Yes to the question of `set_option`: the setting goes on.
+    pub(crate) fn set_advanced_git_user(&mut self) {
+        if let Some(setting) = settings_list::find(ADVANCED_GIT_USER) {
+            self.write_option(setting, "yes");
+        }
+    }
+
+    /// What `set_option` does once nothing stands against the change.
+    fn write_option(&mut self, setting: &'static Setting, value: &str) {
         // A main branch must exist, as a local or a remote branch.
         if setting.key == "main_branch" && !value.is_empty() {
             let found = crate::git::main_branch(&self.repo_path, Some(value));
@@ -730,6 +751,52 @@ mod tests {
         assert_eq!(entry(&dir).watch_secs, None);
         assert_eq!(app.option_value(settings_list::find("watch_secs").unwrap()).source, Source::BuiltIn);
         assert_eq!(app.option_value(settings_list::find("pull_mode").unwrap()).source, Source::Repo);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `advanced_git_user` is asked before it goes on, as a DANGER
+    /// question with No preselected. On: every question opens on Yes.
+    /// Off again asks nothing.
+    #[test]
+    fn advanced_git_user_asks_first_and_then_preselects_yes() {
+        let (mut app, dir) = app_with_settings("advanced", "");
+        press(&mut app, KeyCode::Char('o'));
+        select(&mut app, "advanced_git_user");
+        press(&mut app, KeyCode::Char(' '));
+        let asked = Mode::Confirm(ConfirmAction::AdvancedGitUser, false);
+        assert_eq!(*app.mode(), asked);
+        assert!(ConfirmAction::AdvancedGitUser.is_dangerous());
+        // Enter takes No: nothing changed, nothing written.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(*app.mode(), Mode::Options);
+        assert!(!app.nav.yes_preselected);
+        assert!(!repo_file(&dir).exists());
+
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(*app.mode(), Mode::Options);
+        assert!(app.nav.yes_preselected);
+        assert_eq!(entry(&dir).advanced_git_user, Some(true));
+        // A question whose caller asks for No opens on Yes now.
+        app.nav.push(Mode::Confirm(ConfirmAction::SaveEdit, false));
+        assert_eq!(*app.mode(), Mode::Confirm(ConfirmAction::SaveEdit, true));
+        app.nav.pop();
+
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(*app.mode(), Mode::Options);
+        assert!(!app.nav.yes_preselected);
+        assert_eq!(entry(&dir).advanced_git_user, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Switched on in a settings file: no question, it holds from the
+    /// start.
+    #[test]
+    fn advanced_git_user_from_a_file_asks_nothing() {
+        let (app, dir) =
+            app_with_settings("advanced-file", "{ defaults: { advanced_git_user: true } }");
+        assert!(app.nav.yes_preselected);
+        assert_eq!(*app.mode(), Mode::Normal);
         let _ = std::fs::remove_dir_all(dir);
     }
 

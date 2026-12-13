@@ -18,6 +18,9 @@ use crate::app::models::Mode;
 pub struct Navigator {
     /// Bottom first; the last entry is the active mode.
     stack: Vec<Mode>,
+    /// Setting `advanced_git_user`: every question opens with Yes
+    /// preselected, whatever its caller asks for.
+    pub yes_preselected: bool,
 }
 
 impl Default for Navigator {
@@ -31,6 +34,7 @@ impl Navigator {
     pub fn new() -> Self {
         Self {
             stack: vec![Mode::Normal],
+            yes_preselected: false,
         }
     }
 
@@ -49,6 +53,11 @@ impl Navigator {
 
     /// Open `mode` on top of the current screen/popup.
     pub fn push(&mut self, mode: Mode) {
+        // Here and not at the callers: every question comes through this.
+        let mode = match mode {
+            Mode::Confirm(action, _) if self.yes_preselected => Mode::Confirm(action, true),
+            other => other,
+        };
         self.stack.push(mode);
     }
 
@@ -142,6 +151,24 @@ mod tests {
         nav.reset(Mode::Normal);
         assert_eq!(*nav.mode(), Mode::Normal);
         assert_eq!(nav.depth(), 1);
+    }
+
+    /// `yes_preselected`: a question opens on Yes, a DANGER one too;
+    /// what is no question is pushed as it is.
+    #[test]
+    fn yes_is_preselected_on_every_question_when_set() {
+        let mut nav = Navigator::new();
+        nav.push(Mode::Confirm(ConfirmAction::SaveEdit, false));
+        assert!(matches!(nav.mode(), Mode::Confirm(_, false)));
+
+        nav.yes_preselected = true;
+        assert!(ConfirmAction::SaveEdit.is_dangerous());
+        nav.push(Mode::Confirm(ConfirmAction::SaveEdit, false));
+        assert!(matches!(nav.mode(), Mode::Confirm(_, true)));
+        nav.push(Mode::Confirm(ConfirmAction::DiscardStagingMessageEditor, false));
+        assert!(matches!(nav.mode(), Mode::Confirm(_, true)));
+        nav.push(Mode::Staging);
+        assert_eq!(*nav.mode(), Mode::Staging);
     }
 
     /// A change made through `mode_mut` (here: Yes to No) is seen by `mode`.

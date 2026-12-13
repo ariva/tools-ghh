@@ -1363,6 +1363,12 @@ you back there on the next start:
 - `confirm_quit: true` in the settings asks `Quit ghh?` before `q` quits
   (Yes is preselected, so `q` `q` or `q` `Enter` quits; `Ctrl+C` never
   asks). Off by default.
+- `advanced_git_user: true` in the settings (Options view: "Advanced git
+  user"): every Yes / No question opens with Yes preselected, the DANGER
+  ones too, so `Enter` drops a stash, resets or rewrites pushed commits.
+  Wherever this README says "No preselected", that holds while the
+  setting is off. 
+  It is Off by default and adviced to stay so - danger confirmation questions are asked for a reason!
 
 ## Quick go (`:`)
 

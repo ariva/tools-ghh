@@ -593,6 +593,8 @@ impl App {
         };
         // Another view, another set of hints: back to their first page.
         self.hints_page = 0;
+        // A selection is cells of the screen the view leaves.
+        self.clear_text_selection();
         // Between the three lists of the Refs screen nothing is left.
         if group.is_some() && self.refs.is_some() {
             self.remember_refs();

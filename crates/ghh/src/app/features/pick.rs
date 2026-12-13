@@ -708,12 +708,13 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(app.context_menu.is_none() && app.refs.is_some());
 
-        // From the list of refs: the same menu and the same question,
-        // about the commit selected in the pane.
+        // From the list of refs `.` is the menu of the ref; `c` asks the
+        // same question, about the commit selected in the pane.
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.refs.as_ref().unwrap().side.focus, RefsFocus::List);
         press(&mut app, KeyCode::Char('.'));
-        assert_eq!(app.context_menu.as_ref().expect("the menu from the list").actions[2], PickCommit);
+        let menu = app.context_menu.as_ref().expect("the menu of the ref");
+        assert!(!menu.actions.contains(&PickCommit) && menu.actions[0].label(true) == "Copy name  y");
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('c'));
         let (text, _) = question(&app);
@@ -754,12 +755,10 @@ mod tests {
         // The commits pane is not on screen: no commit is pointed at.
         press(&mut app, KeyCode::Char('B'));
         press(&mut app, KeyCode::Char('v'));
-        for key in ['c', '.'] {
-            app.status_message = None;
-            press(&mut app, KeyCode::Char(key));
-            assert_eq!(status(&app), crate::app::features::refs::COMMITS_HIDDEN, "{key}");
-            assert!(app.context_menu.is_none() && matches!(app.mode(), Mode::Refs));
-        }
+        app.status_message = None;
+        press(&mut app, KeyCode::Char('c'));
+        assert_eq!(status(&app), crate::app::features::refs::COMMITS_HIDDEN);
+        assert!(app.context_menu.is_none() && matches!(app.mode(), Mode::Refs));
         press(&mut app, KeyCode::Char('v'));
 
         on_commit(&mut app, "main", 0);

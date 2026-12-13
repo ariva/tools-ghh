@@ -168,7 +168,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
     // Debugger overlay takes the whole screen.
     if matches!(app.mode(), Mode::Debugger) {
         super::screens::render_debugger(frame, app);
-        // This branch returns early, so it draws its help itself.
+        render_text_selection(frame, app);
+        // This branch returns early, so it draws its help and its menu
+        // itself.
         if app.show_help {
             popups::render_help_popup(
                 frame,
@@ -177,6 +179,11 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
                 app.help_scroll,
                 frame.area(),
             );
+        }
+        if let Some(menu_area) = app.context_menu_rect()
+            && let Some(menu) = app.context_menu.as_ref()
+        {
+            popups::render_context_menu(frame, menu_area, menu, false);
         }
         return;
     }

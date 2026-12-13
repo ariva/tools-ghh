@@ -202,6 +202,14 @@ fn takes(setting: &Setting) -> String {
     }
 }
 
+/// The text of the pane beside the list as it is copied: a paragraph a
+/// line, not wrapped. `None`: the view is not open or lists nothing.
+pub(crate) fn about_text(app: &App) -> Option<String> {
+    let view = app.options.as_ref()?;
+    let lines = about_lines(app, view);
+    (!lines.is_empty()).then(|| lines.iter().map(Line::to_string).collect::<Vec<_>>().join("\n"))
+}
+
 /// The pane beside the list, for the selected row: a setting (what it
 /// means, its value, where the value comes from, the keys that change it),
 /// a group, or a line that is only for reading. With the focus on the

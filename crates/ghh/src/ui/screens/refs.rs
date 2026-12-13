@@ -567,6 +567,20 @@ pub(crate) fn render_changes(
 /// as the cell; for a tag "In main: …", about the tagged commit), and
 /// its last commit.
 fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
+    frame.render_widget(
+        Paragraph::new(details_lines(state)).block(
+            Block::default()
+                .title(" Details ")
+                .borders(Borders::ALL)
+                .border_style(border(false)),
+        ),
+        rect,
+    );
+}
+
+/// The lines of the Details pane; drawn, and copied as text
+/// (`screens::details_text`).
+pub(super) fn details_lines(state: &RefsState) -> Vec<Line<'static>> {
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(entry) = state.selected() {
@@ -788,15 +802,7 @@ fn render_details(frame: &mut Frame, state: &RefsState, rect: Rect) {
             Style::default().fg(crate::ui::helpers::MUTED),
         ));
     }
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(" Details ")
-                .borders(Borders::ALL)
-                .border_style(border(false)),
-        ),
-        rect,
-    );
+    lines
 }
 
 #[cfg(test)]

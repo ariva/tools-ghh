@@ -1714,6 +1714,25 @@ impl App {
         }
     }
 
+    /// The menu of the entry under the cursor, at cell (`x`, `y`): every
+    /// entry is a key of the list.
+    pub(crate) fn open_undo_menu(&mut self, x: u16, y: u16) {
+        use crate::app::models::ContextMenuAction as Entry;
+        if self.undo_view.as_ref().is_none_or(|view| view.selected().is_none()) {
+            self.status_message = Some("No entry selected.".into());
+            return;
+        }
+        let mut actions = vec![Entry::key("Copy the line  y", KeyCode::Char('y'), "copy"), Entry::CopyDetails];
+        actions.extend(self.copy_diff_entry());
+        actions.extend([
+            Entry::key("Undo this change\u{2026}  Enter", KeyCode::Enter, "undo"),
+            Entry::key("Check every entry again  r", KeyCode::Char('r'), "undo"),
+            Entry::key("Forget this entry\u{2026}  x", KeyCode::Char('x'), "forget"),
+            Entry::danger_key("Forget all entries\u{2026}  X", KeyCode::Char('X'), "forget"),
+        ]);
+        self.open_context_menu(x, y, actions);
+    }
+
     /// Keys of the Undo view. `true`: quit ghh.
     pub(crate) fn handle_undo_list(&mut self, key: KeyEvent) -> bool {
         if self.handle_view_key(key) {
@@ -1780,6 +1799,18 @@ impl App {
             KeyCode::Enter => {
                 if let Some(entry) = selected {
                     self.request_undo_of(&entry.id);
+                }
+            }
+            KeyCode::Char('y') => {
+                if let Some(entry) = selected {
+                    self.copy_text(&entry.action.title(), "the line");
+                }
+            }
+            // From the list; the Files column and the patch have their
+            // own (`handle_file_find_key`, `handle_diff_find_key`).
+            KeyCode::Char('.') => {
+                if let Some((list, ..)) = regions {
+                    self.open_undo_menu(list.x.saturating_add(1), list.y.saturating_add(1));
                 }
             }
             // Forget: not DANGER (nothing in the repository changes), but No
@@ -2980,7 +3011,9 @@ mod tests {
         );
         click(&mut app, list.y + 3); // below the last line
         assert_eq!(selected(&app), Some(1));
-        // A second click on the same line right away = Enter.
+        // Two clicks on the same line right away = Enter.
+        click(&mut app, list.y + 2);
+        assert!(matches!(app.mode(), Mode::UndoList));
         click(&mut app, list.y + 2);
         assert!(matches!(
             app.mode(),

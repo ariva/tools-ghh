@@ -319,6 +319,15 @@ fn parse_raw_numstat(out: &str) -> CommitStats {
     stats
 }
 
+/// Every staged change (`git diff --cached`) or every change that is
+/// not staged (`git diff`), as one patch. Untracked files are in neither.
+pub fn changes_patch(repo_path: &Path, staged: bool) -> Result<String> {
+    match staged {
+        true => cli(repo_path, &["diff", "--cached"]),
+        false => cli(repo_path, &["diff"]),
+    }
+}
+
 /// Something is staged right now, asked of the index itself.
 pub fn has_staged_changes(repo_path: &Path) -> bool {
     cli(repo_path, &["diff", "--cached", "--name-only", "--no-renames"])

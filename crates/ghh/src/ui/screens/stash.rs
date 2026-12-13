@@ -86,6 +86,19 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
     );
 
     // ── Details pane ──
+    let lines = details_lines(stash);
+    let details = Paragraph::new(lines).block(
+        Block::default()
+            .title(" Stash Details ")
+            .borders(Borders::ALL)
+            .border_style(border(false)),
+    );
+    frame.render_widget(details, details_rect);
+}
+
+/// The Details pane: the stash under the cursor, its message and what it
+/// changes; drawn, and copied as text (`screens::details_text`).
+pub(super) fn details_lines(stash: &crate::app::features::stash::StashState) -> Vec<Line<'static>> {
     let label = |text: &'static str| Span::styled(text, Style::default().fg(crate::ui::helpers::MUTED));
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(e) = stash.selected() {
@@ -118,13 +131,7 @@ pub fn render_stash(frame: &mut Frame, app: &mut App) {
             Style::default().fg(crate::ui::helpers::MUTED),
         ));
     }
-    let details = Paragraph::new(lines).block(
-        Block::default()
-            .title(" Stash Details ")
-            .borders(Borders::ALL)
-            .border_style(border(false)),
-    );
-    frame.render_widget(details, details_rect);
+    lines
 }
 
 #[cfg(test)]

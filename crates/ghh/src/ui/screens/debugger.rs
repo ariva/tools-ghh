@@ -23,6 +23,16 @@ fn event_visible(ev: &AppEvent, min: crate::events::TraceLevel, show_events: boo
 
 /// The debugger takes the whole screen: title with its keys, the event
 /// log, and a status row saying which events of how many are shown.
+/// The events the list holds (all of them, not only the rows on screen),
+/// oldest first, a line each as the list shows it.
+pub(crate) fn log_text(app: &App) -> String {
+    (app.event_bus.events().iter())
+        .filter(|ev| event_visible(ev, app.trace_min_level, app.debug_show_events))
+        .map(|ev| format!("{} [{}] {}", &ev.at().local[11..], ev.type_tag(), ev.description()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn render_debugger(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
 

@@ -4,7 +4,7 @@
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
-use crate::app::models::{ConfirmAction, Mode};
+use crate::app::models::{ConfirmAction, ContextMenuAction, Mode};
 use crate::settings_list::{self, GROUPS, Kind, SETTINGS, Setting};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::BTreeSet;
@@ -485,6 +485,27 @@ impl App {
         });
     }
 
+    /// The menu of the Options view at cell (`x`, `y`): copy what the
+    /// About pane says of the selected row ("Copy selection" is put first
+    /// by `open_context_menu` while text is selected).
+    pub(crate) fn open_option_menu(&mut self, x: u16, y: u16) {
+        let described = self.options.as_ref().is_some_and(|view| view.selected().is_some());
+        let actions = match described {
+            true => vec![ContextMenuAction::OptionCopyDescription],
+            false => Vec::new(),
+        };
+        self.open_context_menu(x, y, actions);
+    }
+
+    /// `y`, and the entry of the menu: the text of the About pane, a
+    /// paragraph a line, to the clipboard.
+    pub(crate) fn copy_option_description(&mut self) {
+        let Some(text) = crate::ui::screens::options::about_text(self) else {
+            return;
+        };
+        self.copy_text(&text, "the description");
+    }
+
     /// Keys of the Options view. `true`: quit ghh. While the filter or a
     /// value is typed every key but Ctrl+C is text or ends the typing.
     pub(crate) fn handle_options(&mut self, key: KeyEvent) -> bool {
@@ -605,6 +626,12 @@ impl App {
             }
             KeyCode::Char('d') => self.reset_option(),
             KeyCode::Char('R') => self.ask_restore_default_options(),
+            KeyCode::Char('y') => self.copy_option_description(),
+            KeyCode::Char('.') => {
+                if let Some((list, ..)) = self.options_regions() {
+                    self.open_option_menu(list.x.saturating_add(1), list.y.saturating_add(1));
+                }
+            }
             KeyCode::Char(' ') | KeyCode::Enter => match selected {
                 Some(OptionRow::Group { name, .. }) => {
                     if !view.folded.remove(name) {

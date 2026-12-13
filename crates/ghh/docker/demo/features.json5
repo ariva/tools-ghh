@@ -494,7 +494,7 @@
           id: "options",
           title: "Every setting, changed inside ghh",
           keys: "`o`, `Space`, `+` `-`, `d`, `/`",
-          text: "The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.",
+          text: "The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. Text can be selected with the mouse and copied; `y` or the menu (`.`, right click) copies the whole description. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.",
           stills: [
             { file: "options.png", alt: "Options: the settings in groups, and what the selected one means" },
             { file: "options-changed.png", alt: "A changed value stands out; Undo is no longer named in the first line" },
@@ -553,7 +553,7 @@
           id: "help",
           title: "Every screen lists its own keys",
           keys: "`h` or `?`",
-          text: "`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch.",
+          text: "`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch. Text is selected by dragging and copied with `Ctrl+C`; a right click (or `.`) opens the menu of what is under it, with that list's keys as entries and \"Copy details\" on a details pane.",
           stills: [{ file: "help.png", alt: "The help of the commit list" }],
           scene: "help",
         },

@@ -2502,8 +2502,26 @@ mod tests {
         let menu = app.context_menu.as_mut().unwrap();
         assert!(!menu.actions.contains(&ContextMenuAction::ShowOnlyFile));
         assert!(menu.actions.contains(&ContextMenuAction::OpenInEditor), "the file is on disk");
+        // All the changes, staged and not: asked of git; nothing staged yet.
+        assert!(menu.actions.contains(&ContextMenuAction::CopyUnstagedDiff));
+        menu.selected = menu.actions.iter().position(|entry| *entry == ContextMenuAction::CopyStagedDiff).unwrap();
+        app.execute_context_menu_action();
+        assert_eq!(app.status_message.as_deref(), Some("No staged changes to copy."));
+        press(&mut app, KeyCode::Char('.'));
+        let menu = app.context_menu.as_mut().unwrap();
         menu.selected = menu.actions.iter().position(|entry| *entry == ContextMenuAction::StageFile).unwrap();
         app.execute_context_menu_action();
+        assert!(git::changes_patch(&dir, true).unwrap().contains("file10.txt"));
+        // The diff of a row the pane does not show: read from git.
+        app.open_file_menu(1, 1, Some(3));
+        let other = app.menu_file.clone().expect("a file row");
+        assert_ne!(other.path, selected(&app));
+        assert!(other.staging_row.is_some());
+        let menu = app.context_menu.as_mut().unwrap();
+        menu.selected = menu.actions.iter().position(|entry| *entry == ContextMenuAction::CopyFileDiff).unwrap();
+        app.execute_context_menu_action();
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.contains(&format!("the diff of {}", other.path)) || said.contains("unavailable"), "{said}");
         let staging = app.staging.as_ref().unwrap();
         let staged: Vec<&str> = (staging.files.iter())
             .filter(|file| file.stage_state == git::StageState::Staged)

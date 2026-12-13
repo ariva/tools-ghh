@@ -122,6 +122,11 @@ impl App {
             MouseEventKind::ScrollDown => 1,
             _ => 0,
         };
+        // A selection that does not follow what scrolls: the wheel moves
+        // the text under it.
+        if wheel != 0 && self.selection_is_cells_only() {
+            self.text_selection = None;
+        }
         if self.mouse_in_filtered_files(mouse.column, mouse.row, left_click, wheel) {
             return false;
         }
@@ -266,6 +271,14 @@ impl App {
                 }),
                 KeyCode::Enter,
             ),
+            // Enter asks to undo the entry.
+            Mode::UndoList => (
+                self.undo_view.as_ref().zip(self.undo_regions()).is_some_and(|(view, (list, ..))| {
+                    let row = row_in(list, view.list_state.offset());
+                    row.is_some() && row == view.list_state.selected()
+                }),
+                KeyCode::Enter,
+            ),
             _ => return None,
         };
         let now = Instant::now();
@@ -276,11 +289,8 @@ impl App {
                     && column.abs_diff(mouse.column) <= 1
             });
         if !double_click {
-            // The commit list and staging remember the click themselves
-            // (`mouse_text_selection`).
-            if !matches!(self.mode(), Mode::Normal | Mode::Staging) {
-                self.last_left_click = Some((now, mouse.column, mouse.row));
-            }
+            // The click is remembered by `mouse_text_selection`, which
+            // runs after this in every view that has a list here.
             return None;
         }
         // Forget the click, so a third one does not press the key again.
@@ -546,6 +556,19 @@ impl App {
             return Some(false);
         }
 
+        // Options view: the menu of the setting under the click, which
+        // is selected first; in the About pane, of the one it explains.
+        // Not while a value or the filter is typed: paste is offered then.
+        if right_click && matches!(self.mode(), Mode::Options) && !self.options_typing() {
+            self.right_click_in_options(mouse);
+            return Some(false);
+        }
+        // The debugger: its menu, wherever the click is.
+        if right_click && matches!(self.mode(), Mode::Debugger) {
+            self.open_debugger_menu(mouse.column, mouse.row);
+            return Some(false);
+        }
+
         // Reflog view: the menu of the entry under the click, which is
         // selected first.
         if right_click
@@ -582,6 +605,12 @@ impl App {
         {
             let row = usize::from(mouse.row.saturating_sub(pane.y + 1));
             self.open_diff_menu(mouse.column, mouse.row, row);
+            return Some(false);
+        }
+
+        // The list and the Details pane of the Stashes, Undo, Branches
+        // and tags and Reflog views (their other panes are taken above).
+        if right_click && self.right_click_in_list_or_details(mouse) {
             return Some(false);
         }
 
@@ -838,7 +867,7 @@ impl App {
     fn mouse_text_selection(&mut self, mouse: MouseEvent) -> Option<bool> {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left)
-                if matches!(self.mode(), Mode::Normal | Mode::Staging) =>
+                if matches!(self.mode(), Mode::Normal | Mode::Staging) || self.selection_is_cells_only() =>
             {
                 let now = Instant::now();
                 let double_click = self.last_left_click.is_some_and(|(last, column, row)| {
@@ -1109,6 +1138,72 @@ impl App {
         true
     }
 
+    /// A right click on a row of a list selects the row first, as a left
+    /// click does (`click` is the view's own handler), and what was
+    /// selected with the mouse is dropped: the panes show another text.
+    /// Not on the selected text itself: that click is for "Copy selection".
+    fn right_click_selects(&mut self, mouse: MouseEvent, click: fn(&mut Self, MouseEvent)) {
+        if self.selection_contains(mouse.column, mouse.row) {
+            return;
+        }
+        self.clear_text_selection();
+        click(self, MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), ..mouse });
+    }
+
+    /// The right button in the Options view.
+    fn right_click_in_options(&mut self, mouse: MouseEvent) {
+        let Some((list_rect, ..)) = self.options_regions() else {
+            return;
+        };
+        if Self::rect_contains(list_rect, mouse.column, mouse.row) {
+            self.right_click_selects(mouse, Self::mouse_in_options);
+        }
+        self.open_option_menu(mouse.column, mouse.row);
+    }
+
+    /// The right button on the list or the Details pane of the Stashes,
+    /// Undo, Branches and tags and Reflog views: the menu of the row
+    /// under the click, which is selected first, or "Copy details".
+    /// False: another view, or the click is on neither pane.
+    fn right_click_in_list_or_details(&mut self, mouse: MouseEvent) -> bool {
+        let (column, row) = (mouse.column, mouse.row);
+        // The list, the Details pane, and what a click on the list does.
+        let (list, details, click): (Rect, Rect, fn(&mut Self, MouseEvent)) = match self.mode() {
+            Mode::Stash => match self.stash_regions() {
+                Some((list, _, details)) => (list, details, Self::mouse_in_stash),
+                None => return false,
+            },
+            Mode::UndoList => match self.undo_regions() {
+                Some((list, _, details)) => (list, details, Self::mouse_in_undo),
+                None => return false,
+            },
+            Mode::Refs if !self.refs_filter_input() => match self.refs_regions() {
+                Some((list, _, _, details)) => (list, details, Self::mouse_in_refs),
+                None => return false,
+            },
+            // The list has its menu already (`open_reflog_menu`).
+            Mode::Reflog if !self.reflog_typing() => match self.reflog_regions() {
+                Some((_, _, details)) => (Rect::default(), details, Self::mouse_in_reflog),
+                None => return false,
+            },
+            _ => return false,
+        };
+        if Self::rect_contains(details, column, row) {
+            self.open_details_menu(column, row);
+            return true;
+        }
+        if !Self::rect_contains(list, column, row) {
+            return false;
+        }
+        self.right_click_selects(mouse, click);
+        match self.mode() {
+            Mode::Stash => self.open_stash_menu(column, row),
+            Mode::UndoList => self.open_undo_menu(column, row),
+            _ => self.open_ref_menu(column, row),
+        }
+        true
+    }
+
     /// Options view: the wheel moves the selection, a click selects the
     /// line under it. One click never changes a value (a stray click must
     /// not change a setting); a double click is Enter
@@ -1147,7 +1242,8 @@ impl App {
     }
 
     /// Undo view: the wheel moves the selection, a click selects the line
-    /// under it, a double click asks to undo it (like Enter).
+    /// under it; a double click asks to undo it, like Enter
+    /// (`mouse_double_click_on_row`).
     fn mouse_in_undo(&mut self, mouse: MouseEvent) {
         let Some((list_rect, ..)) = self.undo_regions() else {
             return;
@@ -1194,27 +1290,11 @@ impl App {
             MouseEventKind::Down(MouseButton::Left)
                 if Self::rect_contains(list_rect, mouse.column, mouse.row) =>
             {
-                let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
+                if let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
                     .map(|row| view.list_state.offset() + row)
                     .filter(|row| *row < view.rows.len())
-                else {
-                    return;
-                };
-                // A second click on the row that is already selected.
-                let now = Instant::now();
-                let double_click = view.list_state.selected() == Some(row)
-                    && self.last_left_click.is_some_and(|(last, column, at)| {
-                        now.duration_since(last) <= DOUBLE_CLICK_INTERVAL
-                            && column == mouse.column
-                            && at == mouse.row
-                    });
-                view.list_state.select(Some(row));
-                let id = view.rows[row].entry.id.clone();
-                self.last_left_click = Some((now, mouse.column, mouse.row));
-                if double_click {
-                    // Forget the click, so a third one does not ask again.
-                    self.last_left_click = None;
-                    self.request_undo_of(&id);
+                {
+                    view.list_state.select(Some(row));
                 }
             }
             _ => {}
@@ -1910,6 +1990,268 @@ mod tests {
         end_other_view(&dir);
     }
 
+    /// Options: the right button opens the menu of the view ("Copy
+    /// description"), on a line of the list after selecting it; never the
+    /// copy entries of the commit selected in the commit list. Text is
+    /// selected by dragging, and the menu then has "Copy selection" first.
+    #[test]
+    fn options_have_their_own_menu_and_text_selection() {
+        use ContextMenuAction::{CopySelection, OptionCopyDescription};
+        let mut app = list(5, "mouse-options-menu");
+        assert!(app.selected_commit().is_some());
+        press(&mut app, KeyCode::Char('o'));
+        let (list, about, button) = app.options_regions().unwrap();
+        let selected = |app: &App| app.options.as_ref().unwrap().list_state.selected();
+        // Every pane, also where the commit list has its Details pane.
+        let details = app.commit_details_region().unwrap();
+        for (column, row) in [
+            (about.x + 3, about.y + 2),
+            (button.x + 3, button.y + 2),
+            (details.x + 3, details.y + 1),
+            (list.x + 3, list.y + 1),
+        ] {
+            right_click(&mut app, column, row);
+            let menu = app.context_menu.take().expect("a menu");
+            assert_eq!(menu.actions, [OptionCopyDescription], "at {column}, {row}");
+        }
+        assert_eq!(selected(&app), Some(0), "the line under the click is selected");
+        // The text copied is the pane's, a paragraph a line.
+        let text = crate::ui::screens::options::about_text(&app).unwrap();
+        assert!(text.starts_with("Session\n") && text.contains("Enter or Space folds"), "{text}");
+        // `.` opens the same menu, `y` copies without it.
+        press(&mut app, KeyCode::Char('.'));
+        assert_eq!(app.context_menu.take().unwrap().actions, [OptionCopyDescription]);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.status_message.as_deref().is_some_and(|said| said.contains("lipboard") || said.contains("Copied")));
+        // A drag in the About pane selects; one click is no double click.
+        click(&mut app, about.x + 3, about.y + 1);
+        assert!(app.text_selection.is_none(), "a click selects nothing");
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), about.x + 9, about.y + 1);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), about.x + 9, about.y + 1);
+        let selection = app.text_selection.as_mut().expect("a selection");
+        assert_eq!(
+            (selection.panel_start_column, selection.panel_end_column),
+            (about.x + 1, about.right() - 2),
+            "kept inside the About pane"
+        );
+        // The renderer reads the text from the screen.
+        selection.text = "Session".into();
+        right_click(&mut app, about.x + 4, about.y + 1);
+        assert_eq!(app.context_menu.take().unwrap().actions, [CopySelection, OptionCopyDescription]);
+        // Another line: the pane shows another text, the selection goes.
+        right_click(&mut app, list.x + 3, list.y + 1 + 2);
+        assert_eq!(selected(&app), Some(2));
+        assert!(app.text_selection.is_none());
+        app.context_menu = None;
+        app.text_selection = Some(Default::default());
+        press(&mut app, KeyCode::Char('j'));
+        assert!(app.text_selection.is_none(), "a key drops the selection");
+        // Leaving the view drops a selection too (the first Esc drops it
+        // itself, so it is set again).
+        app.text_selection = Some(Default::default());
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Normal) && app.text_selection.is_none());
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+    }
+
+    /// The labels of the menu that is open, which is closed.
+    fn menu_labels(app: &mut App) -> Vec<&'static str> {
+        let menu = app.context_menu.take().expect("a menu");
+        menu.actions.iter().map(|action| action.label(true)).collect()
+    }
+
+    /// Run the entry of the open menu whose label starts with `label`.
+    fn run_entry(app: &mut App, label: &str) {
+        let menu = app.context_menu.as_mut().expect("a menu");
+        menu.selected = (menu.actions.iter())
+            .position(|action| action.label(true).starts_with(label))
+            .unwrap_or_else(|| panic!("no entry {label}"));
+        app.execute_context_menu_action();
+    }
+
+    /// Stashes: the right button on a stash selects it and opens the menu
+    /// of the list, whose entries are its keys (drop asks, No preselected);
+    /// on the Details pane it offers to copy the details. `.` is the same
+    /// menu, `y` copies the name.
+    #[test]
+    fn stashes_have_a_menu_of_the_list_and_of_the_details() {
+        use crate::git::refs::testing::run;
+        let (mut app, dir) = other_view_app("mouse-stash-menu");
+        // Without a stash: a new one only.
+        app.enter_stash();
+        let (list, _, details) = app.stash_regions().unwrap();
+        right_click(&mut app, list.x + 4, list.y + 1);
+        assert_eq!(menu_labels(&mut app), ["Stash the uncommitted changes\u{2026}  W"]);
+        right_click(&mut app, details.x + 4, details.y + 1);
+        assert!(app.context_menu.is_none(), "nothing to copy");
+        press(&mut app, KeyCode::Esc);
+        for n in 1..=3 {
+            std::fs::write(dir.join("a.txt"), format!("stash {n}\n")).unwrap();
+            run(&dir, &["stash", "push", "-q", "-m", &format!("idea {n}")]);
+        }
+        app.enter_stash();
+        let message = |app: &App| app.stash.as_ref().unwrap().selected().unwrap().message.clone();
+        right_click(&mut app, list.x + 4, list.y + 1 + 2);
+        assert!(message(&app).contains("idea 1"), "the stash under the click");
+        let menu = app.context_menu.as_ref().unwrap();
+        assert!(menu.actions.last().unwrap().is_destructive(), "drop is fenced off");
+        assert!(menu.actions.iter().all(|action| !matches!(action, ContextMenuAction::CopyHash)));
+        run_entry(&mut app, "Drop this stash");
+        assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::StashDrop { .. }, false)), "it asks, No first");
+        press(&mut app, KeyCode::Esc);
+        assert!(message(&app).contains("idea 1"), "nothing dropped");
+        // The Details pane: its text, whole.
+        right_click(&mut app, details.x + 4, details.y + 1);
+        assert_eq!(app.context_menu.take().unwrap().actions, [ContextMenuAction::CopyDetails]);
+        let text = crate::ui::screens::details_text(&app).unwrap();
+        assert!(text.starts_with("stash@{2}") && text.contains("Message: ") && text.contains("idea 1"), "{text}");
+        // `.` from the list: the same menu.
+        press(&mut app, KeyCode::Char('.'));
+        let labels = menu_labels(&mut app);
+        assert_eq!(labels.len(), 7);
+        assert_eq!(labels[2], "Copy all diff changes", "the stash has a diff");
+        // The patch pane: the whole diff (one file: no "of this file").
+        let (_, patch) = app.files_patch_regions().unwrap();
+        right_click(&mut app, patch.x + 3, patch.y + 2);
+        let entries = app.context_menu.take().unwrap().actions;
+        assert!(entries.contains(&ContextMenuAction::CopyDiff) && !entries.contains(&ContextMenuAction::CopyFileDiff));
+        end_other_view(&dir);
+    }
+
+    /// Undo: the right button on an entry selects it and opens the menu
+    /// of the list (undo asks); on the Details pane "Copy details". A
+    /// double click on the selected entry asks to undo it, one click not.
+    #[test]
+    fn the_undo_list_has_a_menu_and_its_double_click() {
+        use crate::app::features::undo::UndoAction;
+        let (mut app, dir) = other_view_app("mouse-undo-menu");
+        for (old, new) in [("a", "b"), ("c", "d")] {
+            app.undo.record(&dir, UndoAction::BranchRenamed { old: old.into(), new: new.into() });
+        }
+        press(&mut app, KeyCode::Char('u'));
+        let (list, _, details) = app.undo_regions().unwrap();
+        let selected = |app: &App| app.undo_view.as_ref().unwrap().list_state.selected();
+        right_click(&mut app, list.x + 4, list.y + 1 + 1);
+        assert_eq!(selected(&app), Some(1));
+        let labels = menu_labels(&mut app);
+        assert!(labels[0].starts_with("Copy the line") && labels.contains(&"Copy details"), "{labels:?}");
+        assert!(labels.last().unwrap().starts_with("Forget all"));
+        right_click(&mut app, details.x + 4, details.y + 1);
+        assert_eq!(app.context_menu.take().unwrap().actions, [ContextMenuAction::CopyDetails]);
+        assert!(crate::ui::screens::details_text(&app).unwrap().contains("Undo will:"));
+        // One click on the selected entry asks nothing; the second is
+        // Enter: it asks, or says why the entry cannot be undone.
+        app.status_message = None;
+        click(&mut app, list.x + 4, list.y + 1 + 1);
+        assert!(matches!(app.mode(), Mode::UndoList) && app.status_message.is_none());
+        click(&mut app, list.x + 4, list.y + 1 + 1);
+        assert!(!matches!(app.mode(), Mode::UndoList) || app.status_message.is_some(), "a double click is Enter");
+        end_other_view(&dir);
+    }
+
+    /// Branches and tags: the right button on a ref selects it and opens
+    /// the menu of the ref, without what its kind has no use for; on the
+    /// Details pane "Copy details". `.` opens the menu of the pane that
+    /// has the keys. Reflog: its Details pane has "Copy details" too.
+    #[test]
+    fn refs_and_reflog_have_menus_of_their_own() {
+        use crate::app::features::refs::RefsFocus;
+        let (mut app, dir) = other_view_app("mouse-refs-menu");
+        press(&mut app, KeyCode::Char('B'));
+        let (list, commits, _, details) = app.refs_regions().unwrap();
+        // The rows start under the header of the list.
+        let top = 2;
+        right_click(&mut app, list.x + 4, list.y + top);
+        let entry = app.refs.as_ref().unwrap().selected().unwrap().clone();
+        let labels = menu_labels(&mut app);
+        assert_eq!(labels[..2], ["Copy name  y", "Copy details"]);
+        assert_eq!(labels.iter().any(|label| label.starts_with("Switch")), !entry.is_head, "{labels:?}");
+        assert!(labels.iter().any(|label| label.starts_with("Set or drop the upstream")), "a local branch");
+        assert!(labels.last().unwrap().starts_with("Delete on the remote"));
+        right_click(&mut app, details.x + 4, details.y + 1);
+        assert_eq!(app.context_menu.take().unwrap().actions, [ContextMenuAction::CopyDetails]);
+        assert!(crate::ui::screens::details_text(&app).unwrap().starts_with(&entry.full_name));
+        // `.`: the ref from the list, the commit from the commits pane.
+        press(&mut app, KeyCode::Char('.'));
+        assert_eq!(menu_labels(&mut app)[0], "Copy name  y");
+        if commits.width > 0 && !app.refs.as_ref().unwrap().preview.is_empty() {
+            app.refs.as_mut().unwrap().side.focus = RefsFocus::Commits;
+            press(&mut app, KeyCode::Char('.'));
+            assert_eq!(menu_labels(&mut app)[0], "Copy full hash");
+        }
+        // Remote branches: no rename, no upstream, no push.
+        press(&mut app, KeyCode::Char('3'));
+        if app.refs.as_ref().unwrap().selected().is_some() {
+            press(&mut app, KeyCode::Char('.'));
+            let labels = menu_labels(&mut app);
+            assert!(!labels.iter().any(|label| label.starts_with("Rename") || label.starts_with("Push")), "{labels:?}");
+        }
+        // A question over the view: the right button opens nothing behind it.
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('n'));
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        for (column, row) in [(list.x + 4, list.y + top), (details.x + 4, details.y + 1)] {
+            right_click(&mut app, column, row);
+            let entries = app.context_menu.take().map(|menu| menu.actions).unwrap_or_default();
+            assert!(entries.iter().all(|entry| *entry == ContextMenuAction::PasteClipboard), "{entries:?}");
+        }
+        press(&mut app, KeyCode::Esc);
+        // The reflog.
+        press(&mut app, KeyCode::Char('7'));
+        assert!(matches!(app.mode(), Mode::Reflog));
+        let (_, _, details) = app.reflog_regions().unwrap();
+        right_click(&mut app, details.x + 4, details.y + 1);
+        let entries = app.context_menu.take().map(|menu| menu.actions).unwrap_or_default();
+        match app.reflog.as_ref().unwrap().selected() {
+            Some(_) => assert_eq!(entries, [ContextMenuAction::CopyDetails]),
+            None => assert!(entries.is_empty()),
+        }
+        end_other_view(&dir);
+    }
+
+    /// The debugger has a menu of its keys. In every view but the commit list and staging a key drops what is
+    /// selected with the mouse, and so does the wheel.
+    #[test]
+    fn debugger_menu_details_menu_and_selections_of_cells() {
+        let mut app = list(5, "mouse-debugger-menu");
+        // A key keeps a selection in the commit list.
+        app.text_selection = Some(Default::default());
+        press(&mut app, KeyCode::Char('j'));
+        assert!(app.text_selection.is_some());
+        app.text_selection = None;
+        app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
+        assert!(matches!(app.mode(), Mode::Debugger));
+        right_click(&mut app, 20, 10);
+        assert_eq!(menu_labels(&mut app), ["Copy the events  y", "Clear the events  c"]);
+        press(&mut app, KeyCode::Char('.'));
+        run_entry(&mut app, "Clear the events");
+        assert!(crate::ui::screens::debugger::log_text(&app).lines().count() <= 2, "cleared");
+        app.text_selection = Some(Default::default());
+        wheel_down(&mut app, 20, 10);
+        assert!(app.text_selection.is_none(), "the wheel drops it");
+        app.text_selection = Some(Default::default());
+        press(&mut app, KeyCode::Char('j'));
+        assert!(app.text_selection.is_none(), "a key drops it");
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+    }
+
+    /// The copy entries of a commit are a menu of the commit list: in
+    /// another view the same cells belong to other panes.
+    #[test]
+    fn commit_copy_menu_only_in_the_commit_list() {
+        let mut app = list(5, "mouse-commit-menu-views");
+        let details = app.commit_details_region().unwrap();
+        assert!(app.is_commit_context_position(details.x + 3, details.y + 1));
+        for key in ['u', 'o'] {
+            press(&mut app, KeyCode::Char(key));
+            assert!(!matches!(app.mode(), Mode::Normal), "{key}");
+            assert!(!app.is_commit_context_position(details.x + 3, details.y + 1), "{key}");
+            press(&mut app, KeyCode::Esc);
+        }
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+    }
+
     /// A left button press.
     fn click(app: &mut App, column: u16, row: u16) -> bool {
         mouse(app, MouseEventKind::Down(MouseButton::Left), column, row)
@@ -2473,9 +2815,19 @@ mod tests {
         assert_eq!(app.diff_file_only(), None, "the pick stays");
         assert_eq!(app.menu_file.as_ref().map(|file| file.path.as_str()), Some("two.rs"));
         let actions = app.context_menu.as_ref().unwrap().actions.clone();
-        for entry in [CopyFilePath, CopyFileName, FindFileInHistory, ShowOnlyFile, FindFile] {
+        for entry in [CopyFilePath, CopyFileName, CopyFileDiff, CopyDiff, FindFileInHistory, ShowOnlyFile, FindFile] {
             assert!(actions.contains(&entry), "{entry:?} in {actions:?}");
         }
+        // The file's part of the diff, and the whole of it.
+        let whole = app.diff_whole_lines().unwrap().len();
+        choose(&mut app, CopyFileDiff);
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.contains("the diff of two.rs") || said.contains("unavailable"), "{said}");
+        right_click(&mut app, files.x + 2, files.y + 1 + 2);
+        choose(&mut app, CopyDiff);
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.contains(&format!("{whole} lines")) || said.contains("unavailable"), "{said}");
+        right_click(&mut app, files.x + 2, files.y + 1 + 2);
         // No search is kept, and the file is not in a working tree.
         for entry in [FileFindNext, FileFindDrop, ShowAllFiles, StageFile, OpenInEditor] {
             assert!(!actions.contains(&entry), "{entry:?} in {actions:?}");
@@ -2501,7 +2853,7 @@ mod tests {
 
         right_click(&mut app, files.x + 2, files.y + 1);
         let menu = app.context_menu.as_ref().unwrap();
-        assert_eq!(menu.actions, [FindFile, FileFindNext, FileFindPrevious, FileFindOnly, FileFindDrop]);
+        assert_eq!(menu.actions, [CopyDiff, FindFile, FileFindNext, FileFindPrevious, FileFindOnly, FileFindDrop]);
         assert_eq!(app.menu_file, None);
         choose(&mut app, FileFindDrop);
         assert!(!app.diff_look.file_find.active());
@@ -2527,15 +2879,16 @@ mod tests {
         let file = app.menu_file.clone().unwrap();
         assert_eq!((file.path.as_str(), file.line), ("two.rs", Some(1)));
         let actions = app.context_menu.take().unwrap().actions;
-        assert_eq!(actions[..3], [FindInDiff, GoToLine, CopyFilePathLine], "{actions:?}");
-        assert!(actions.contains(&CopyHash));
+        assert_eq!(actions[..4], [FindInDiff, GoToLine, CopyFilePathLine, CopyFileDiff], "{actions:?}");
+        // The commit list has "Copy diff/patch" for the whole of it.
+        assert!(actions.contains(&CopyHash) && actions.contains(&CopyDiffPatch) && !actions.contains(&CopyDiff));
         // A header is no line of the file; a search that is kept can hop.
         app.diff_look.find.text = "line".into();
         right_click(&mut app, patch.x + 2, patch.y + 1);
         let actions = app.context_menu.take().unwrap().actions;
         assert_eq!(
-            actions[..7],
-            [FindInDiff, GoToLine, DiffFindNext, DiffFindPrevious, DiffFindOnly, DiffFindDrop, CopyHash],
+            actions[..8],
+            [FindInDiff, GoToLine, DiffFindNext, DiffFindPrevious, DiffFindOnly, DiffFindDrop, CopyFileDiff, CopyHash],
             "{actions:?}"
         );
     }

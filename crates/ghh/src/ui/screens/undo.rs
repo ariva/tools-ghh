@@ -130,6 +130,22 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
 
     // ── Details pane ──
     let quiet = Style::default().fg(crate::ui::helpers::MUTED);
+    let lines = details_lines(view);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .title(" Details: what undo will do ")
+                .borders(Borders::ALL)
+                .border_style(quiet),
+        ),
+        details_rect,
+    );
+}
+
+/// The Details pane: what the selected entry is and what undoing it
+/// does; drawn, and copied as text (`screens::details_text`).
+pub(super) fn details_lines(view: &crate::app::features::undo::UndoViewState) -> Vec<Line<'static>> {
+    let quiet = Style::default().fg(crate::ui::helpers::MUTED);
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(row) = view.selected() {
         let action = &row.entry.action;
@@ -181,15 +197,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
             ),
         });
     }
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .title(" Details: what undo will do ")
-                .borders(Borders::ALL)
-                .border_style(quiet),
-        ),
-        details_rect,
-    );
+    lines
 }
 
 #[cfg(test)]

@@ -111,6 +111,30 @@ impl App {
         }
     }
 
+    /// The menu of the stash under the cursor, at cell (`x`, `y`): every
+    /// entry is a key of the list. Without a stash: a new one only.
+    pub(crate) fn open_stash_menu(&mut self, x: u16, y: u16) {
+        use crate::app::models::ContextMenuAction as Entry;
+        let mut actions = Vec::new();
+        let selected = self.stash.as_ref().is_some_and(|stash| stash.selected().is_some());
+        if selected {
+            actions.extend([
+                Entry::key("Copy the stash's name (stash@{n})  y", KeyCode::Char('y'), "copy"),
+                Entry::CopyDetails,
+            ]);
+            actions.extend(self.copy_diff_entry());
+            actions.extend([
+                Entry::key("Apply, keep the stash  a", KeyCode::Char('a'), "apply"),
+                Entry::key("Pop: apply and drop\u{2026}  p", KeyCode::Char('p'), "apply"),
+            ]);
+        }
+        actions.push(Entry::key("Stash the uncommitted changes\u{2026}  W", KeyCode::Char('W'), "create"));
+        if selected {
+            actions.push(Entry::danger_key("Drop this stash\u{2026}  d", KeyCode::Char('d'), "deletes"));
+        }
+        self.open_context_menu(x, y, actions);
+    }
+
     /// Keys of the stash view. `true`: quit ghh.
     pub(crate) fn handle_stash(&mut self, key: KeyEvent) -> bool {
         if self.handle_view_key(key) {
@@ -185,6 +209,18 @@ impl App {
                 if let Some(entry) = stash.selected().cloned() {
                     self.nav
                         .push(Mode::Confirm(ConfirmAction::StashDrop { entry }, false));
+                }
+            }
+            KeyCode::Char('y') => {
+                if let Some(name) = stash.selected().map(|entry| entry.name.clone()) {
+                    self.copy_text(&name, &name);
+                }
+            }
+            // From the list; the Files column and the patch have their
+            // own (`handle_file_find_key`, `handle_diff_find_key`).
+            KeyCode::Char('.') => {
+                if let Some((list, ..)) = regions {
+                    self.open_stash_menu(list.x.saturating_add(1), list.y.saturating_add(1));
                 }
             }
             _ => {}

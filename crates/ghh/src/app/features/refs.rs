@@ -986,17 +986,61 @@ impl App {
             KeyCode::Char('w') => self.ask_push(),
             KeyCode::Char('X') => self.ask_delete_on_remote(),
             KeyCode::Char('c') => self.ask_pick(),
-            // The menu of the commit selected in the commits pane, at the
-            // pane's corner: from the list of refs too, as `c`.
-            KeyCode::Char('.') => match side {
-                Some((_, commits, ..)) => {
+            // The menu of the pane that has the keys: of the commit
+            // selected in the commits pane, else of the ref (the Files
+            // column and the patch have their own, taken before this).
+            KeyCode::Char('.') => match (refs.side.focus, regions) {
+                (RefsFocus::Commits, Some((_, commits, ..))) => {
                     self.open_pane_commit_menu(commits.x.saturating_add(1), commits.y.saturating_add(1))
                 }
-                None => self.status_message = Some(COMMITS_HIDDEN.into()),
+                (_, Some((list, ..))) => self.open_ref_menu(list.x.saturating_add(1), list.y.saturating_add(1)),
+                _ => {}
             },
             _ => {}
         }
         false
+    }
+
+    /// The menu of the ref under the cursor, at cell (`x`, `y`): every
+    /// entry is a key of the list; the ones the kind of ref has no use
+    /// for are left out.
+    pub(crate) fn open_ref_menu(&mut self, x: u16, y: u16) {
+        use crate::app::models::ContextMenuAction as Entry;
+        let Some(entry) = self.refs.as_ref().and_then(|refs| refs.selected()) else {
+            self.status_message = Some("Nothing selected.".into());
+            return;
+        };
+        let (local, remote, tag) = (
+            entry.group == RefGroup::Local,
+            entry.group == RefGroup::Remote,
+            entry.group == RefGroup::Tag,
+        );
+        let mut actions = vec![Entry::key("Copy name  y", KeyCode::Char('y'), "copy"), Entry::CopyDetails];
+        if !(local && entry.is_head) {
+            actions.push(Entry::key(
+                if tag { "Switch to this tag (detached)\u{2026}  Enter" } else { "Switch to this branch  Enter" },
+                KeyCode::Enter,
+                "apply",
+            ));
+        }
+        actions.extend([
+            Entry::key("New branch here\u{2026}  n", KeyCode::Char('n'), "create"),
+            Entry::key("New tag here\u{2026}  t", KeyCode::Char('t'), "create"),
+        ]);
+        if !remote {
+            actions.push(Entry::key("Rename\u{2026}  R", KeyCode::Char('R'), "create"));
+        }
+        if local {
+            actions.push(Entry::key("Set or drop the upstream\u{2026}  ^", KeyCode::Char('^'), "remote"));
+        }
+        if !remote {
+            actions.push(Entry::key("Push\u{2026}  w", KeyCode::Char('w'), "remote"));
+        }
+        actions.extend([
+            Entry::danger_key("Delete\u{2026}  d", KeyCode::Char('d'), "deletes"),
+            Entry::danger_key("Delete on the remote\u{2026}  X", KeyCode::Char('X'), "deletes"),
+        ]);
+        self.open_context_menu(x, y, actions);
     }
 
     /// Read the lists again; group, filter, sort and the cursor's ref stay.

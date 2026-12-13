@@ -186,7 +186,8 @@ The cursor stays on its ref when the order changes.
 | `u` | the undo list |
 | `Enter` | switch to the branch; check out the tag |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick or a revert is unfinished, in every view: continue or cancel it |
-| `.`, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject · `apply`: cherry-pick · `find`: filter the commits |
+| `.` on the list, right click on a ref | the menu of the ref (a right click selects it first): copy the name, copy the details · `apply`: switch · `create`: new branch, new tag, rename · `remote`: upstream, push · `deletes`: delete, delete on the remote. Only what the kind of ref has (a remote branch: no rename, upstream or push). Every entry is the key written beside it and asks as that key does. A right click on the Details pane: "Copy details", the whole text of the pane |
+| `.` on the commits, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject, copy the diff (once it is read) · `apply`: cherry-pick · `find`: filter the commits |
 | `n`, `t`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
 | `f`, `w`, `X` | fetch, push, delete on the remote — see [Remote](#remote) |
 | `2` `3` `4` | local branches / remote branches / tags |
@@ -212,7 +213,7 @@ keys of that pane instead.
 
 Mouse: a click selects a ref or focuses a pane, a double click on a ref
 is `Enter` (switch to it), the wheel moves the selection in the list and
-scrolls the commits.
+scrolls the commits. Text is selected by dragging over it (a double click on text: the word); `Ctrl+C` copies it, a key or the wheel drops it.
 
 The lists are read when the screen opens and after every change made
 here. A branch or tag created, moved or deleted in another terminal shows
@@ -887,7 +888,13 @@ with the git command each one runs, what is not brought back, and whether
 it can be undone now.
 
 Mouse: a click selects a line, a second click on it right away is `Enter`
-(it opens the confirm), the wheel moves the selection.
+(it opens the confirm), the wheel moves the selection. Text is selected by dragging over it (a double click on text: the word); `Ctrl+C` copies it, a key or the wheel drops it.
+
+`y` copies the line of the change. `.` on the list, or a right click on
+a line (which selects it), opens its menu: copy the line, copy the
+details, copy the diff (when the entry has one), undo this change, check every entry again, forget this entry,
+forget all entries. Every entry is the key written beside it and asks as
+that key does. A right click on the Details pane: "Copy details".
 
 A rewrite of history — "Squashed 3 commits on main", "Edited commit
 a1b2c3d on main", "Moved a1b2c3d 2 positions down on main" — is undone

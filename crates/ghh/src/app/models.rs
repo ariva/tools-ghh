@@ -454,6 +454,18 @@ impl CommitListView {
     }
 }
 
+/// A key of the view on screen as an entry of its menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuKey {
+    /// The text of the entry, the key at its end ("Pop\u{2026}  p").
+    pub label: &'static str,
+    pub key: crossterm::event::KeyCode,
+    /// The section of the menu (`ContextMenuAction::section`).
+    pub section: &'static str,
+    /// Loses something: drawn red, under the entries that do not.
+    pub danger: bool,
+}
+
 /// One entry of the right-click menu. Which ones a menu holds depends on
 /// where the click was (`features/context_menu.rs`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -584,6 +596,24 @@ pub enum ContextMenuAction {
     ReflogCopyHash,
     /// `HEAD@{3}`.
     ReflogCopySelector,
+    /// Options view: the whole text of the "About this setting" pane.
+    OptionCopyDescription,
+    /// The whole text of the Details pane of the view on screen
+    /// (`ui::screens::details_text`).
+    CopyDetails,
+    /// The whole diff of what the view on screen has selected
+    /// (`App::diff_whole_lines`).
+    CopyDiff,
+    /// The part of that diff of the file the menu was opened on.
+    CopyFileDiff,
+    /// Staging: `git diff --cached`, every staged change.
+    CopyStagedDiff,
+    /// Staging: `git diff`, every change that is not staged.
+    CopyUnstagedDiff,
+    /// A key of the view on screen: the entry presses it, so it asks
+    /// what the key asks and refuses what the key refuses. The menus of
+    /// the Stashes, Undo and Branches and tags lists and of the debugger.
+    ViewKey(MenuKey),
     /// Move the checked-out branch to the commit of the entry; asks first.
     ReflogPutBack,
 }
@@ -599,14 +629,27 @@ impl ContextMenuAction {
     /// Rewrites history — rendered below a divider so the eye learns the
     /// fence between "look" and "touch".
     pub fn is_destructive(self) -> bool {
-        matches!(
-            self,
-            Self::EditCommit
-                | Self::SquashFromHere
-                | Self::DeleteCommit
-                | Self::ResetSoftHere
-                | Self::ReflogPutBack
-        )
+        match self {
+            Self::ViewKey(key) => key.danger,
+            _ => matches!(
+                self,
+                Self::EditCommit
+                    | Self::SquashFromHere
+                    | Self::DeleteCommit
+                    | Self::ResetSoftHere
+                    | Self::ReflogPutBack
+            ),
+        }
+    }
+
+    /// The entry that presses `key` of the view on screen.
+    pub const fn key(label: &'static str, key: crossterm::event::KeyCode, section: &'static str) -> Self {
+        Self::ViewKey(MenuKey { label, key, section, danger: false })
+    }
+
+    /// The same for a key that loses something (it asks first).
+    pub const fn danger_key(label: &'static str, key: crossterm::event::KeyCode, section: &'static str) -> Self {
+        Self::ViewKey(MenuKey { label, key, section, danger: true })
     }
 
     /// The section of the menu the entry is in. A separator is drawn
@@ -629,7 +672,12 @@ impl ContextMenuAction {
             | Self::RepoCopyOrigin
             | Self::RepoCopyInfo
             | Self::ReflogCopyHash
-            | Self::ReflogCopySelector => "copy",
+            | Self::ReflogCopySelector
+            | Self::OptionCopyDescription
+            | Self::CopyDetails
+            | Self::CopyDiff => "copy",
+            Self::CopyStagedDiff | Self::CopyUnstagedDiff => "copy changes",
+            Self::ViewKey(key) => key.section,
             Self::ReflogNewBranch | Self::ReflogBranchAgain | Self::ReflogNewTag => "create",
             Self::ReflogPick | Self::ReflogSwitch => "apply",
             Self::ReflogShowInList | Self::ReflogEntryDiff => "view",
@@ -668,6 +716,7 @@ impl ContextMenuAction {
             | Self::CopyFileFullPath
             | Self::CopyFileName
             | Self::CopyFilePathLine
+            | Self::CopyFileDiff
             | Self::FindFileInHistory
             | Self::ShowOnlyFile
             | Self::ShowAllFiles
@@ -745,6 +794,13 @@ impl ContextMenuAction {
             Self::ReflogEntryDiff => "Changes of the entry / of its commit  d",
             Self::ReflogCopyHash => "Copy full hash  y",
             Self::ReflogCopySelector => "Copy the entry's name (HEAD@{n})",
+            Self::OptionCopyDescription => "Copy description  y",
+            Self::CopyDetails => "Copy details",
+            Self::CopyDiff => "Copy all diff changes",
+            Self::CopyFileDiff => "Copy diff of this file",
+            Self::CopyStagedDiff => "Copy all staged changes",
+            Self::CopyUnstagedDiff => "Copy all unstaged changes",
+            Self::ViewKey(key) => key.label,
             Self::ReflogPutBack => "Put the current branch back to this entry\u{2026}",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",
@@ -1198,6 +1254,13 @@ mod menu_and_view_tests {
             RepoOpen,
             RepoAdd,
             RepoForget,
+            OptionCopyDescription,
+            CopyDetails,
+            CopyDiff,
+            CopyFileDiff,
+            CopyStagedDiff,
+            CopyUnstagedDiff,
+            ContextMenuAction::key("Apply  a", crossterm::event::KeyCode::Char('a'), "apply"),
         ];
         let mut labels = std::collections::HashSet::new();
         for action in all {

@@ -170,7 +170,7 @@ pub fn render_reflog(frame: &mut Frame, app: &mut App) {
 
 /// The Details pane: the entry as git names it, the commit the ref was
 /// put on and the one it was on before.
-fn details_lines(view: &ReflogState, entry: &ReflogEntry) -> Vec<Line<'static>> {
+pub(super) fn details_lines(view: &ReflogState, entry: &ReflogEntry) -> Vec<Line<'static>> {
     let label = |text: &'static str| Span::styled(text, Style::default().fg(MUTED));
     let said = match entry.kind.is_empty() {
         true => entry.text.clone(),

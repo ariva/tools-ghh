@@ -16,6 +16,16 @@ pub struct MenuFile {
     pub path: String,
     /// The line of the file the menu was opened on, in a diff pane.
     pub line: Option<usize>,
+    /// Staging: the row of the file in the status list. Its diff is read
+    /// from git, also when the pane shows the diff of another row.
+    pub staging_row: Option<usize>,
+}
+
+/// The lines of a diff as text to copy. The rows of a picture (cells of
+/// colour for the pane, `git::binary::PICTURE_ROW`) are no text: left out.
+fn diff_text<S: AsRef<str>>(lines: impl Iterator<Item = S>) -> (String, usize) {
+    let kept: Vec<S> = lines.filter(|line| !line.as_ref().starts_with(git::binary::PICTURE_ROW)).collect();
+    (kept.iter().map(AsRef::as_ref).collect::<Vec<_>>().join("\n"), kept.len())
 }
 
 /// The file in the working tree, when it is there: `root` + `path`.
@@ -45,9 +55,11 @@ fn file_copy_text(
 impl App {
     /// Does a right click at this cell get the commit's copy menu? Yes
     /// inside the diff panes (info, patch) and the Details pane, while a
-    /// commit is selected.
+    /// commit is selected. Only in the commit list: the rects are those of
+    /// its layout, and in another view other panes lie there.
     pub(crate) fn is_commit_context_position(&self, column: u16, row: u16) -> bool {
-        self.selected_commit().is_some()
+        matches!(self.mode(), Mode::Normal)
+            && self.selected_commit().is_some()
             && (self.commit_diff_regions().is_some_and(|(info, diff)| {
                 Self::rect_contains(info, column, row) || Self::rect_contains(diff, column, row)
             }) || self
@@ -80,6 +92,108 @@ impl App {
             selected: 0,
             // Asked once, when the menu opens: the Paste entry depends on it.
             clipboard_available: Self::read_clipboard_text().is_some(),
+        });
+    }
+
+    /// The menu of a Details pane at cell (`x`, `y`): "Copy details"
+    /// when the pane says something ("Copy selection" is put first by
+    /// `open_context_menu` while text is selected).
+    pub(crate) fn open_details_menu(&mut self, x: u16, y: u16) {
+        let actions = match crate::ui::screens::details_text(self) {
+            Some(_) => vec![ContextMenuAction::CopyDetails],
+            None => Vec::new(),
+        };
+        self.open_context_menu(x, y, actions);
+    }
+
+    /// "Copy details": the text of the Details pane of the view on
+    /// screen, whole, also the lines the pane has no room for.
+    fn copy_details(&mut self) {
+        let Some(text) = crate::ui::screens::details_text(self) else {
+            return;
+        };
+        self.copy_text(&text, "the details");
+    }
+
+    /// "Copy all diff changes", when the view on screen has a diff read: for the
+    /// menus of the lists and of the panes of a diff.
+    pub(crate) fn copy_diff_entry(&self) -> Option<ContextMenuAction> {
+        self.diff_whole_lines().map(|_| ContextMenuAction::CopyDiff)
+    }
+
+    /// The lines of `path` in the diff of the view on screen, and how many
+    /// files that diff has. `None`: no diff, or the file is not in it (in
+    /// staging: another file than the one whose diff is shown).
+    fn file_diff_lines(&self, path: &str) -> Option<(&[String], usize)> {
+        let lines = self.diff_whole_lines()?;
+        let files = parse_diff_files(lines);
+        let at = files.iter().position(|file| file.path == path)?;
+        let range = crate::app::features::diff_files::file_range(lines, &files, Some(at));
+        Some((&lines[range], files.len()))
+    }
+
+    /// "Copy all diff changes": the whole diff, not folded to the matches of a search.
+    fn copy_diff(&mut self) {
+        let Some(lines) = self.diff_whole_lines() else {
+            self.status_message = Some("No diff to copy.".into());
+            return;
+        };
+        let files = parse_diff_files(lines).len();
+        let (text, count) = diff_text(lines.iter());
+        let what = match files {
+            1 => format!("the diff: 1 file, {count} lines"),
+            files => format!("the diff: {files} files, {count} lines"),
+        };
+        self.copy_text(&text, &what);
+    }
+
+    /// "Copy diff of this file": the part of the file the menu was opened on.
+    fn copy_file_diff(&mut self) {
+        let Some(MenuFile { path, staging_row, .. }) = self.menu_file.take() else {
+            return;
+        };
+        // Staging: the row's own diff, as its pane would show it.
+        let row = staging_row.and_then(|row| self.staging.as_ref()?.files.get(row));
+        let (text, count) = match row {
+            Some(file) => match git::get_file_diff(&self.repo_path, file) {
+                Ok(diff) => diff_text(diff.lines()),
+                Err(error) => {
+                    self.status_message = Some(format!("Not copied: {error}"));
+                    return;
+                }
+            },
+            None => match self.file_diff_lines(&path) {
+                Some((lines, _)) => diff_text(lines.iter()),
+                None => {
+                    self.status_message = Some(format!("No diff of {path} to copy."));
+                    return;
+                }
+            },
+        };
+        self.copy_text(&text, &format!("the diff of {path}: {count} lines"));
+    }
+
+    /// Staging: every staged change, or every one that is not, as git
+    /// prints them.
+    fn copy_changes(&mut self, staged: bool) {
+        let which = if staged { "staged" } else { "unstaged" };
+        match git::changes_patch(&self.repo_path, staged) {
+            Ok(patch) if patch.trim().is_empty() => {
+                self.status_message = Some(format!("No {which} changes to copy."))
+            }
+            Ok(patch) => {
+                let what = format!("all {which} changes: {} lines", patch.lines().count());
+                self.copy_text(&patch, &what);
+            }
+            Err(error) => self.status_message = Some(format!("Not copied: {error}")),
+        }
+    }
+
+    /// Put `text` on the clipboard and say so: "Copied `what`."
+    pub(crate) fn copy_text(&mut self, text: &str, what: &str) {
+        self.status_message = Some(match self.write_clipboard_text(text) {
+            true => format!("Copied {what}."),
+            false => "Clipboard copy unavailable.".into(),
         });
     }
 
@@ -211,9 +325,30 @@ impl App {
             if file_on_disk(root.as_deref(), &path).is_some() {
                 actions.push(ContextMenuAction::OpenInEditor);
             }
-            self.menu_file = Some(MenuFile { path, line: None });
+            // The file's part of the diff that is read; in staging the
+            // diff of the row, read from git when it is chosen (not of a
+            // folder or a nested repository: they have none).
+            // After the other copies of the file.
+            let staging_file = staging.is_some() && !folder_row && stashable;
+            if staging_file || self.file_diff_lines(&path).is_some() {
+                let copies = [
+                    ContextMenuAction::CopyFilePath,
+                    ContextMenuAction::CopyFileFullPath,
+                    ContextMenuAction::CopyFileName,
+                ];
+                let at = actions.iter().filter(|action| copies.contains(action)).count();
+                actions.insert(at, ContextMenuAction::CopyFileDiff);
+            }
+            self.menu_file = Some(MenuFile { path, line: None, staging_row: staging_file.then_some(file) });
         } else {
             self.menu_file = None;
+        }
+        // The whole diff; in staging the diff is one file's, which the
+        // entry above copies, and all the changes come from git.
+        if staging.is_some() {
+            actions.extend([ContextMenuAction::CopyStagedDiff, ContextMenuAction::CopyUnstagedDiff]);
+        } else {
+            actions.extend(self.copy_diff_entry());
         }
         // The way back up, for the pointer: on every row and under them.
         if inside {
@@ -241,8 +376,16 @@ impl App {
         if self.menu_file.as_ref().is_some_and(|file| file.line.is_some()) {
             actions.push(ContextMenuAction::CopyFilePathLine);
         }
+        // One file of several: its part of the diff.
+        let path = self.menu_file.as_ref().map(|file| file.path.clone());
+        if path.is_some_and(|path| self.file_diff_lines(&path).is_some_and(|(_, files)| files > 1)) {
+            actions.push(ContextMenuAction::CopyFileDiff);
+        }
         if matches!(self.mode(), Mode::Normal) && self.selected_commit().is_some() {
             actions.extend(Self::commit_copy_context_actions());
+        } else {
+            // The commit list has "Copy diff/patch" among those.
+            actions.extend(self.copy_diff_entry());
         }
         self.open_context_menu(x, y, actions);
     }
@@ -267,7 +410,7 @@ impl App {
         };
         let numbers = crate::ui::screens::diff::line_numbers(lines, at, at + 1);
         let line = numbers.first().and_then(|(old, new)| new.or(*old));
-        Some(MenuFile { path, line })
+        Some(MenuFile { path, line, staging_row: None })
     }
 
     /// The full menu of a commit in the list: the copy entries, the jumps,
@@ -303,7 +446,8 @@ impl App {
     /// `.`: open the menu of the focused pane at its top left corner. The
     /// list gets the full menu, the diff info pane the copy entries, the
     /// patch pane its search too, the Files column the menu of the file
-    /// picked; the Details pane has none.
+    /// picked; the Details pane has none (it has the keys only on the row
+    /// of the uncommitted changes, which is no commit).
     pub(crate) fn open_context_menu_for_active_pane(&mut self) {
         if self.show_commit_diff && self.commit_list_focus == CommitListFocus::Files {
             return self.open_file_menu_for_pick();
@@ -350,6 +494,7 @@ impl App {
             ContextMenuAction::PaneCommitCopyHash,
             ContextMenuAction::PaneCommitCopySubject,
         ];
+        actions.extend(self.copy_diff_entry());
         // A commit of another repository (Repositories view) is not
         // picked into this one.
         if !matches!(self.mode(), Mode::Repos) {
@@ -469,6 +614,16 @@ impl App {
             ContextMenuAction::RevertCommit => self.ask_revert(),
             ContextMenuAction::DeleteCommit => self.ask_delete_commit(),
             ContextMenuAction::PaneCommitFilter => self.open_commit_filter(),
+            ContextMenuAction::OptionCopyDescription => self.copy_option_description(),
+            ContextMenuAction::CopyDetails => self.copy_details(),
+            ContextMenuAction::CopyDiff => self.copy_diff(),
+            ContextMenuAction::CopyFileDiff => self.copy_file_diff(),
+            ContextMenuAction::CopyStagedDiff => self.copy_changes(true),
+            ContextMenuAction::CopyUnstagedDiff => self.copy_changes(false),
+            // The key itself: what it asks, the entry asks.
+            ContextMenuAction::ViewKey(entry) => {
+                self.handle_key(KeyEvent::new(entry.key, KeyModifiers::NONE));
+            }
             ContextMenuAction::PaneCommitCopyHash | ContextMenuAction::PaneCommitCopySubject => {
                 self.copy_pane_commit(action == ContextMenuAction::PaneCommitCopyHash)
             }
@@ -508,7 +663,7 @@ impl App {
 
     /// Run an entry about the file the menu was opened on.
     fn run_file_menu_action(&mut self, action: ContextMenuAction) {
-        let Some(MenuFile { path, line }) = self.menu_file.take() else {
+        let Some(MenuFile { path, line, .. }) = self.menu_file.take() else {
             return;
         };
         let root = self.files_root();
@@ -982,5 +1137,20 @@ mod tests {
         let failed = app.load_commit_copy_data("0000000", ContextMenuAction::CopyAllInfo);
         assert!(failed.is_err());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    /// The rows of a picture are cells of colour for the pane: a copied
+    /// diff has the words about the file and none of them.
+    #[test]
+    fn a_copied_diff_has_no_picture_rows() {
+        let picture = format!("{}ff0000ff0000", crate::git::binary::PICTURE_ROW);
+        let lines = ["diff --git a/a.png b/a.png", "size 3 B (new)", picture.as_str(), "+text"];
+        assert_eq!(
+            super::diff_text(lines.iter()),
+            ("diff --git a/a.png b/a.png\nsize 3 B (new)\n+text".to_string(), 3)
+        );
     }
 }

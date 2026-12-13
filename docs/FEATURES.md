@@ -382,7 +382,7 @@ The reflog view lists where HEAD has been: every commit, amend, reset, switch an
 
 Keys: `o`, `Space`, `+` `-`, `d`, `/`
 
-The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.
+The Options view lists every setting with its value; the pane beside it says what the selected one means, what it takes and which file its value comes from. `Space` changes it, `d` puts the default back, `/` finds a setting by a word; the button under the list restores every default, after asking. Text can be selected with the mouse and copied; `y` or the menu (`.`, right click) copies the whole description. A change is used at once and saved at once, for this repository. Another ghh on the same repository takes it over within two seconds. Options and Undo can be taken out of the first line; their keys still open them.
 
 <p><img src="assets/features/options.png" alt="Options: the settings in groups, and what the selected one means" width="860"></p>
 
@@ -436,7 +436,7 @@ What you typed as commit messages, branch names and tag names is remembered per 
 
 Keys: `h` or `?`
 
-`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch.
+`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch. Text is selected by dragging and copied with `Ctrl+C`; a right click (or `.`) opens the menu of what is under it, with that list's keys as entries and "Copy details" on a details pane.
 
 <p><img src="assets/features/help.png" alt="The help of the commit list" width="860"></p>
 

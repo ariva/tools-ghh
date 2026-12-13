@@ -401,8 +401,8 @@ the diff:
 
   | Menu | Entries |
   |---|---|
-  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage, Discard changes, Delete (staging; the second only on a file with changes that are not staged, the third only on an untracked file or folder); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
-  | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the first line shown, and with wrapped lines too); in the commit list the copy entries of the commit |
+  | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Copy diff of this file (its part of the diff that is shown; in staging the diff of that row, also when the pane shows another file) and Copy all diff changes (all files; also on "All files"), each only while there is a diff to copy; in staging instead Copy all staged changes / Copy all unstaged changes (`git diff --cached` / `git diff`: a binary file is one line, "Binary files … differ", and untracked files are not in them). A copied diff has the words ghh shows for a binary file (size, date) and never the picture of an image; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage, Discard changes, Delete (staging; the second only on a file with changes that are not staged, the third only on an untracked file or folder); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
+  | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the first line shown, and with wrapped lines too); Copy diff of this file when the diff has several files; Copy all diff changes, the whole diff of the selected stash, entry or commit (not only the lines a search with `z` leaves, and without the line numbers); in the commit list the copy entries of the commit, "Copy diff/patch" among them |
   | a commit in the list | as before, and the search of the commits |
 
   Each search block has "Find…" and, while a search is kept, next,
@@ -987,7 +987,14 @@ per-file stat).
 (see [Uncommitted changes](#uncommitted-changes-row-0)).
 
 Mouse: click selects / focuses, a double click on a stash asks to pop it
-(as `p`), wheel scrolls the pane under the cursor. Pop and drop
+(as `p`), wheel scrolls the pane under the cursor. Text is selected by dragging over it (a double click on text: the word); `Ctrl+C` copies it, a key or the wheel drops it.
+
+`y` copies the name of the stash (`stash@{n}`). `.` on the list, or a
+right click on a stash (which selects it), opens its menu: copy the name,
+copy the details, copy the diff, apply, pop, stash the uncommitted changes, and under a
+line "Drop this stash". Every entry is the key written beside it, so pop
+and drop ask as the keys do. A right click on the Details pane: "Copy
+details", the whole text of the pane. Pop and drop
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
 
@@ -1065,7 +1072,8 @@ is read again after each action; a change made outside ghh needs `r`.
 
 Mouse: a click selects, a double click on an entry is `Enter`, the wheel
 moves or scrolls the pane under it, a border between two panes can be
-dragged (`splits.reflog`).
+dragged (`splits.reflog`). A right click on the Details pane: "Copy
+details". Text is selected by dragging over it (a double click on text: the word); `Ctrl+C` copies it, a key or the wheel drops it.
 
 ## Options (`o`)
 
@@ -1105,6 +1113,9 @@ its value:
 | `R`; or the button `Restore default settings` in the pane under the list: `Tab` (or `j` past the last line) and `Enter`, or a click | every setting of this repository back to its default. Asks first (No preselected) and lists what will change; settings locked by `overrides` and other repositories are not touched |
 | `/` | filter by words of the name, the key or the text; finds settings in folded groups too. `Esc` clears |
 | `v` | hide / show the pane beside the list |
+| `y` | copy the description: the whole text of the pane beside the list (name, key, what it means, value, default, where the value comes from) |
+| `.`, right click | the menu: "Copy selection" while text is selected, "Copy description". A right click on a line selects it first |
+| drag with the mouse; double click outside the lines of the list | select text (a double click: the word, again: more); `Ctrl+C` copies it, `Esc` drops it |
 | `r` | read the settings files again now |
 | `Esc` | back to the commit list |
 

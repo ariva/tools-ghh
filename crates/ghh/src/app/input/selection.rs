@@ -32,7 +32,47 @@ impl App {
                     regions.extend([files, diff]);
                 }
             }
+            // The other views: no pane text for the "whole pane" steps
+            // (`text_selection_panel_text`), so what is selected there is
+            // what is on screen. "Copy description" and "Copy details" of
+            // the menus have the whole text, not wrapped.
+            Mode::Options => {
+                if let Some((list, about, button)) = self.options_regions() {
+                    regions.extend([list, about, button]);
+                }
+            }
+            Mode::Stash => {
+                if let Some((list, _, details)) = self.stash_regions() {
+                    regions.extend([list, details]);
+                }
+            }
+            Mode::UndoList => {
+                if let Some((list, _, details)) = self.undo_regions() {
+                    regions.extend([list, details]);
+                }
+            }
+            Mode::Reflog => {
+                if let Some((list, _, details)) = self.reflog_regions() {
+                    regions.extend([list, details]);
+                }
+            }
+            Mode::Refs => {
+                if let Some((list, commits, _, details)) = self.refs_regions() {
+                    regions.extend([list, commits, details]);
+                }
+            }
+            Mode::Repos => {
+                if let Some((list, commits, _, details)) = self.repos_regions() {
+                    regions.extend([list, commits, details]);
+                }
+            }
             _ => {}
+        }
+        // The Files column and the patch of those views.
+        if self.selection_is_cells_only()
+            && let Some((files, patch)) = self.files_patch_regions()
+        {
+            regions.extend([files, patch]);
         }
         // Step inside the border on every side; a pane too small for that
         // still gives one cell.
@@ -41,7 +81,7 @@ impl App {
         let diff_pane = match self.mode() {
             Mode::Normal => self.commit_diff_regions().map(|(_, diff)| diff),
             Mode::Staging => self.staging_regions().map(|(_, diff, _)| diff),
-            _ => None,
+            _ => self.files_patch_regions().map(|(_, patch)| patch),
         };
         let region = regions
             .into_iter()
@@ -56,6 +96,18 @@ impl App {
         let right = region.right().saturating_sub(2).max(left);
         let bottom = region.bottom().saturating_sub(2).max(top);
         Some((left, top, right, bottom))
+    }
+
+    /// The view on screen keeps a mouse selection as cells of the screen
+    /// only: nothing moves it along when a pane scrolls or shows another
+    /// text, so every key and every wheel notch drops it (`handle_key`,
+    /// `handle_mouse`). All views but the commit list and staging, which
+    /// follow their panes (`preserve_text_selection_on_scroll`).
+    pub(crate) fn selection_is_cells_only(&self) -> bool {
+        matches!(
+            self.mode(),
+            Mode::Options | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog | Mode::Debugger
+        )
     }
 
     /// Whether the screen cell lies inside the current selection, read as

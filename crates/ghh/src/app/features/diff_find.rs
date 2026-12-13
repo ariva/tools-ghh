@@ -300,6 +300,23 @@ impl App {
 
     /// The lines the diff pane on screen shows (the part of the one file
     /// picked, when one is). `None`: no diff, or it is still read.
+    /// The whole diff of what the view on screen has selected (commit,
+    /// stash, entry; in staging the file), not narrowed to the file
+    /// picked in a Files column: what "Copy all diff changes" copies. `None` while it
+    /// is read, and when there is none.
+    pub(crate) fn diff_whole_lines(&self) -> Option<&[String]> {
+        let lines: &[String] = match self.mode() {
+            Mode::Normal => self.commit_diff_cache.get(self.selected_diff_key()?)?,
+            Mode::Staging => &self.staging.as_ref()?.diff_lines,
+            Mode::Stash => &self.stash.as_ref()?.diff_lines,
+            Mode::Reflog => &self.reflog.as_ref()?.diff_lines,
+            Mode::Refs | Mode::Repos => &self.side_refs().filter(|refs| refs.changes_shown())?.side.changes,
+            Mode::UndoList => &self.undo_view.as_ref().filter(|view| view.changes_shown())?.changes,
+            _ => return None,
+        };
+        (!lines.is_empty()).then_some(lines)
+    }
+
     pub(crate) fn diff_on_screen_lines(&self) -> Option<&[String]> {
         if !self.find_view() {
             return None;

@@ -574,6 +574,7 @@ impl App {
             ContextMenuAction::ReflogCopyHash,
             ContextMenuAction::ReflogCopySelector,
         ]);
+        actions.extend(self.copy_diff_entry());
         // On a branch only: a detached HEAD has no branch to put back.
         if git::current_branch(&self.repo_path).is_some() {
             actions.push(ContextMenuAction::ReflogPutBack);

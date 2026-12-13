@@ -331,6 +331,11 @@ impl App {
             self.copy_selected_text();
             return false;
         }
+        // A selection that does not follow what the key may scroll or
+        // change. The menu keeps it: it has "Copy selection".
+        if self.selection_is_cells_only() && key.code != KeyCode::Char('.') {
+            self.clear_text_selection();
+        }
         // Ctrl+J / Ctrl+Shift+J toggles the debugger overlay, except while a
         // text field is being typed into (e.g. "README.md" in search).
         let typing = matches!(
@@ -911,9 +916,30 @@ impl App {
             KeyCode::Char('g') | KeyCode::Home => self.event_bus.scroll_to_start(),
             KeyCode::Char('G') | KeyCode::End => self.event_bus.jump_to_end(),
             KeyCode::Char('c') => self.event_bus.clear(),
+            KeyCode::Char('y') => {
+                let text = crate::ui::screens::debugger::log_text(self);
+                match text.is_empty() {
+                    true => self.status_message = Some("No events to copy.".into()),
+                    false => self.copy_text(&text, "the events"),
+                }
+            }
+            KeyCode::Char('.') => self.open_debugger_menu(1, 2),
             _ => {}
         }
         false
+    }
+
+    /// The menu of the debugger at cell (`x`, `y`): its keys.
+    pub(crate) fn open_debugger_menu(&mut self, x: u16, y: u16) {
+        use crate::app::models::ContextMenuAction as Entry;
+        self.open_context_menu(
+            x,
+            y,
+            vec![
+                Entry::key("Copy the events  y", KeyCode::Char('y'), "copy"),
+                Entry::danger_key("Clear the events  c", KeyCode::Char('c'), "clears"),
+            ],
+        );
     }
 }
 

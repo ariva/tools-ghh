@@ -7,7 +7,7 @@ Ctrl+\
 Sleep 600ms
 Type "i"
 Sleep 1500ms
-Type "a"
+Type "A"
 Sleep 1000ms
 Type "shop-w"
 Sleep 1000ms

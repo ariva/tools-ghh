@@ -108,7 +108,7 @@ pub fn render_reflog(frame: &mut Frame, app: &mut App) {
     let block = Block::default().title(title).borders(Borders::ALL).border_style(border(view.focus == SideFocus::List));
     if view.rows.is_empty() {
         let text = match (view.all.is_empty(), view.only_lost) {
-            (true, _) => "No entries: this ref has no reflog. b: another ref",
+            (true, _) => "No entries: this ref has no reflog. N: another ref",
             (false, true) => "Every commit of this reflog is on a branch, a tag or a stash. O: all entries",
             (false, false) => "No entry matches. Esc clears the filter.",
         };
@@ -193,7 +193,7 @@ pub(super) fn details_lines(view: &ReflogState, entry: &ReflogEntry) -> Vec<Line
     ];
     match &view.lost {
         Some(_) if view.is_lost(entry) => now.push(Span::styled(
-            "   only this reflog keeps it: n makes a branch here",
+            "   only this reflog keeps it: B makes a branch here",
             Style::default().fg(Color::Yellow),
         )),
         Some(_) => now.push(label("   on a branch, a tag or a stash")),

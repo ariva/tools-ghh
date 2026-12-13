@@ -2,7 +2,7 @@
 # will do, Enter takes it back.
 Type "2"
 Sleep 1500ms
-Type "n"
+Type "B"
 Sleep 700ms
 Type "try/idea"
 Sleep 600ms

@@ -978,8 +978,8 @@ impl App {
             }
             // The actions on the selected ref: `ref_actions.rs`, `remote_actions.rs`.
             KeyCode::Enter => self.switch_to_selected_ref(),
-            KeyCode::Char('n') => self.ask_new_branch(),
-            KeyCode::Char('t') => self.ask_new_tag(),
+            KeyCode::Char('B') => self.ask_new_branch(),
+            KeyCode::Char('T') => self.ask_new_tag(),
             KeyCode::Char('R') => self.ask_rename_branch(),
             KeyCode::Char('d') => self.ask_delete_branch(),
             KeyCode::Char('^') => self.ask_upstream(),
@@ -1024,8 +1024,8 @@ impl App {
             ));
         }
         actions.extend([
-            Entry::key("New branch here\u{2026}  n", KeyCode::Char('n'), "create"),
-            Entry::key("New tag here\u{2026}  t", KeyCode::Char('t'), "create"),
+            Entry::key("New branch here\u{2026}  B", KeyCode::Char('B'), "create"),
+            Entry::key("New tag here\u{2026}  T", KeyCode::Char('T'), "create"),
         ]);
         if !remote {
             actions.push(Entry::key("Rename\u{2026}  R", KeyCode::Char('R'), "create"));
@@ -1305,7 +1305,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
-    /// `B` opens the screen on a real repository; typing into the filter
+    /// `b` opens the screen on a real repository; typing into the filter
     /// types, also the letters that are keys elsewhere.
     #[test]
     fn filter_input_takes_letters_as_text() {
@@ -1431,13 +1431,13 @@ mod tests {
         panic!("{name} is not in the list");
     }
 
-    /// `B` opens the local branches with the cursor on the checked-out
-    /// one, `T` the tags; the status line says where the repository
+    /// `b` opens the local branches with the cursor on the checked-out
+    /// one, `t` the tags; the status line says where the repository
     /// stands; Esc goes back to the commit list.
     #[test]
     fn b_and_t_open_the_screen_and_the_status_says_where_one_is() {
         let (mut app, dir) = app("refs-open");
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         assert!(matches!(app.mode(), Mode::Refs));
         assert_eq!((refs(&app).group, cursor(&app).as_str()), (RefGroup::Local, "main"));
         assert_eq!(status(&app), "On main. Previous: topic.");
@@ -1449,7 +1449,7 @@ mod tests {
         // the line it had before.
         assert_eq!(app.status_message.as_deref(), Some("Loading initial history..."));
 
-        press(&mut app, KeyCode::Char('T'));
+        press(&mut app, KeyCode::Char('t'));
         assert_eq!(refs(&app).group, RefGroup::Tag);
         assert_eq!(names(refs(&app)).len(), 2);
         assert!(["v1", "v2"].contains(&cursor(&app).as_str()), "the first row");
@@ -1460,7 +1460,7 @@ mod tests {
 
         // On no branch: said, and no row is the checked-out one.
         run(&dir, &["checkout", "-q", "--detach"]);
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         assert!(status(&app).starts_with("Detached HEAD."), "{}", status(&app));
         assert!(refs(&app).entries.iter().all(|entry| !entry.is_head));
         assert!(refs(&app).selected().is_some());
@@ -1503,7 +1503,7 @@ mod tests {
     #[test]
     fn o_changes_the_order_and_keeps_the_cursor_on_its_ref() {
         let (mut app, dir) = app("refs-sort");
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         assert_eq!(refs(&app).sort, RefSort::Updated);
         go_to(&mut app, "topic");
 
@@ -1531,7 +1531,7 @@ mod tests {
         for n in 0..30 {
             run(&dir, &["branch", &format!("many/{n:02}"), "main"]);
         }
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         let row = |app: &App| refs(app).list_state.selected().unwrap();
         let last = refs(&app).rows.len() - 1;
         assert_eq!(last, 32);
@@ -1572,7 +1572,7 @@ mod tests {
     fn a_kept_filter_stays_until_esc_clears_it() {
         let (mut app, dir) = app("refs-filter-keys");
         run(&dir, &["branch", "topic-two", "topic"]);
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         assert_eq!(refs(&app).rows.len(), 4);
 
         press(&mut app, KeyCode::Char('/'));
@@ -1621,7 +1621,7 @@ mod tests {
     #[test]
     fn r_reads_the_lists_again_and_keeps_the_cursor_on_its_ref() {
         let (mut app, dir) = app("refs-reload");
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         go_to(&mut app, "topic");
         run(&dir, &["branch", "aaa-outside", "main"]);
         run(&dir, &["tag", "v9"]);
@@ -1644,7 +1644,7 @@ mod tests {
     fn slash_on_the_commits_filters_them() {
         crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
         let (mut app, dir) = app("refs-commit-filter");
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         go_to(&mut app, "topic");
         // The pane shows what was read for the ref and the filter of now.
         let settle = |app: &mut App| {
@@ -1719,7 +1719,7 @@ mod tests {
     fn tab_moves_the_focus_and_the_keys_follow_it() {
         crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
         let (mut app, dir) = app("refs-focus");
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         go_to(&mut app, "topic");
         // The commits of topic are read in the background.
         for _ in 0..500 {

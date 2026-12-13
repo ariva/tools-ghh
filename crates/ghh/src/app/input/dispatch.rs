@@ -579,18 +579,18 @@ impl App {
                 self.mark_perf_action("commit_list.action.jump_merge_point");
             }
             // `M`: back from `m`. (It was `b`, and `M` the merge view: that
-            // is `\` now, so `b` and `t` can make a branch and a tag.)
+            // is `\` now, so `b` and `t` could make a branch and a tag; those are `B` and `T` now.)
             KeyCode::Char('M') if self.commit_list_focus == CommitListFocus::List => {
                 self.jump_back_from_merge_point();
                 self.mark_perf_action("commit_list.action.jump_back_from_merge_point");
             }
             // A branch / a tag at the selected commit, as in the `.` menu.
-            KeyCode::Char(kind @ ('b' | 't'))
+            KeyCode::Char(kind @ ('B' | 'T'))
                 if self.commit_list_focus == CommitListFocus::List
                     && !key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
                 self.mark_perf_action("commit_list.action.new_ref_here");
-                self.ask_new_ref_at_selected_commit(kind == 't');
+                self.ask_new_ref_at_selected_commit(kind == 'T');
             }
             // `}` / `{`: the next / previous commit with a branch or tag.
             KeyCode::Char(c @ ('{' | '}')) if self.commit_list_focus == CommitListFocus::List => {
@@ -1113,7 +1113,7 @@ mod debugger_tests {
     fn shift_d_is_text_in_a_name_popup() {
         let mut app = app_with(linear(3), "dbg-typing-name");
         app.list_state.select(Some(0));
-        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('B'));
         assert!(matches!(app.mode(), Mode::RefChoice));
         press(&mut app, KeyCode::Char('D'));
         assert!(matches!(app.mode(), Mode::RefChoice));
@@ -1575,7 +1575,7 @@ mod help_tests {
         app.list_state.select(Some(0));
         press_all(
             &mut app,
-            &[KeyCode::Char('b'), KeyCode::Char('h'), KeyCode::Char('?')],
+            &[KeyCode::Char('B'), KeyCode::Char('h'), KeyCode::Char('?')],
         );
         assert!(!app.show_help);
         let name = app.ref_choice.as_ref().unwrap().input.as_ref().unwrap();
@@ -1896,7 +1896,7 @@ mod commit_list_tests {
         ] {
             let mut app = merges(3, "keys-focus-gate");
             app.show_commit_diff = true;
-            for code in ['m', 'M', '{', '}', '[', ']', 'E', 'b', 't'] {
+            for code in ['m', 'M', '{', '}', '[', ']', 'E', 'B', 'T'] {
                 app.commit_list_focus = focus;
                 app.status_message = None;
                 press(&mut app, KeyCode::Char(code));
@@ -2557,11 +2557,11 @@ mod commit_list_tests {
 
     // ── New branch / tag ─────────────────────────────────────────────────
 
-    /// b / t open the name popup for a new branch / tag at the selected
+    /// B / T open the name popup for a new branch / tag at the selected
     /// commit; not with Ctrl, and not on the working-tree row.
     #[test]
     fn b_and_t_ask_for_the_name_of_a_branch_or_tag_at_the_commit() {
-        for (code, title) in [('b', "New branch"), ('t', "New tag")] {
+        for (code, title) in [('B', "New branch"), ('T', "New tag")] {
             let mut app = list(4, "keys-new-ref");
             app.list_state.select(Some(2));
             press(&mut app, KeyCode::Char(code));

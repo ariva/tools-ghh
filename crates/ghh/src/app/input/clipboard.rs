@@ -208,7 +208,7 @@ mod tests {
         press(&mut app, KeyCode::Char('/'));
         assert!(app.can_paste_here(), "the search popup");
         press(&mut app, KeyCode::Esc);
-        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('B'));
         assert!(app.can_paste_here(), "the name of a new branch");
     }
 
@@ -235,7 +235,7 @@ mod tests {
     fn paste_into_a_name_popup_goes_into_the_name() {
         let mut app = app_with(linear(3), "paste-name");
         app.list_state.select(Some(0));
-        press_all(&mut app, &[KeyCode::Char('b'), KeyCode::Char('x')]);
+        press_all(&mut app, &[KeyCode::Char('B'), KeyCode::Char('x')]);
         app.handle_paste("feature/".into());
         let choice = app.ref_choice.as_ref().unwrap();
         assert_eq!(choice.input.as_ref().unwrap().1, "xfeature/");

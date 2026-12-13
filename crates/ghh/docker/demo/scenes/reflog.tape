@@ -12,7 +12,7 @@ Screenshot reflog.png
 Type "O"
 Sleep 2000ms
 Screenshot reflog-lost.png
-Type "n"
+Type "B"
 Sleep 700ms
 Type "rescue/is-empty"
 Sleep 600ms

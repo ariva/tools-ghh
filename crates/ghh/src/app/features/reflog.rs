@@ -385,7 +385,7 @@ impl App {
         }
     }
 
-    /// `b`: the reflog of the next ref — HEAD, the checked-out branch,
+    /// `N`: the reflog of the next ref — HEAD, the checked-out branch,
     /// the branch last selected in the Local view, the stash.
     fn next_reflog_ref(&mut self) {
         let repo = self.repo_path.clone();
@@ -520,15 +520,15 @@ impl App {
                 });
             }
             KeyCode::Char('d') => self.run_reflog_menu_action(ContextMenuAction::ReflogEntryDiff),
-            KeyCode::Char('b') => self.next_reflog_ref(),
+            KeyCode::Char('N') => self.next_reflog_ref(),
             KeyCode::Char('r') => {
                 self.reload_reflog(None);
                 if let Some(view) = self.reflog.as_ref() {
                     self.status_message = Some(format!("Read again. {}", reflog_status(view, &self.repo_path)));
                 }
             }
-            KeyCode::Char('n') => self.run_reflog_menu_action(ContextMenuAction::ReflogNewBranch),
-            KeyCode::Char('t') => self.run_reflog_menu_action(ContextMenuAction::ReflogNewTag),
+            KeyCode::Char('B') => self.run_reflog_menu_action(ContextMenuAction::ReflogNewBranch),
+            KeyCode::Char('T') => self.run_reflog_menu_action(ContextMenuAction::ReflogNewTag),
             KeyCode::Char('c') => self.run_reflog_menu_action(ContextMenuAction::ReflogPick),
             KeyCode::Char('y') => self.run_reflog_menu_action(ContextMenuAction::ReflogCopyHash),
             // The menu of the entry, at the corner of the list.
@@ -982,18 +982,18 @@ mod tests {
     #[test]
     fn b_goes_through_head_and_the_checked_out_branch() {
         let (mut app, dir) = app("reflog-refs");
-        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('N'));
         assert_eq!(view(&app).ref_name, "refs/heads/main");
         assert_eq!(view(&app).ref_label(), "main");
         assert!(rows(&app).iter().all(|row| !row.starts_with("checkout")), "{:?}", rows(&app));
         assert!(status(&app).starts_with("Reflog of main:"), "{}", status(&app));
         // No stash here: back to HEAD.
-        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('N'));
         assert_eq!(view(&app).ref_name, "HEAD");
         // The branch last selected in the Local view is one more stop.
         app.refs_memo.local = Some("refs/heads/topic".into());
-        press(&mut app, KeyCode::Char('b'));
-        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('N'));
+        press(&mut app, KeyCode::Char('N'));
         assert_eq!(view(&app).ref_label(), "topic");
         cleanup(&dir);
     }
@@ -1015,9 +1015,9 @@ mod tests {
     fn a_branch_a_tag_and_the_deleted_branch_are_made_at_an_entry() {
         let (mut app, dir) = app("reflog-create");
         let lost = view(&app).all[4].hash.clone();
-        // `n` on "gone work".
+        // `B` on "gone work".
         app.reflog.as_mut().unwrap().select_row(4);
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         assert!(matches!(app.mode(), Mode::RefChoice));
         type_text(&mut app, "saved");
         press(&mut app, KeyCode::Enter);
@@ -1027,7 +1027,7 @@ mod tests {
         assert!(matches!(app.mode(), Mode::Reflog));
         assert!(!view(&app).is_lost(&view(&app).all[4]));
 
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         type_text(&mut app, "kept");
         press(&mut app, KeyCode::Enter);
         assert_eq!(git::ref_hash(&dir, "refs/tags/kept"), Some(lost.clone()));

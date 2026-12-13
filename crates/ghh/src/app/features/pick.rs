@@ -578,7 +578,7 @@ mod tests {
     /// commits pane and the cursor on commit `row` (0: the newest).
     fn on_commit(app: &mut App, branch: &str, row: usize) {
         if app.refs.is_none() {
-            press(app, KeyCode::Char('B'));
+            press(app, KeyCode::Char('b'));
         }
         // From an earlier call the focus is on the commits: back to the list.
         if app.refs.as_ref().unwrap().side.focus != RefsFocus::List {
@@ -753,7 +753,7 @@ mod tests {
         let before = head(&dir);
 
         // The commits pane is not on screen: no commit is pointed at.
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         press(&mut app, KeyCode::Char('v'));
         app.status_message = None;
         press(&mut app, KeyCode::Char('c'));

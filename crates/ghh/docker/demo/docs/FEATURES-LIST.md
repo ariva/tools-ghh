@@ -24,11 +24,11 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `6`, `a` `p` `d` | yes |
 | [Discard changes and delete new files, with an undo](../../../../../docs/FEATURES.md#discard-changes-and-delete-new-files-with-an-undo) | `x` `X`, `d` `D` in staging |  |
-| [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `B`, `T`), `O` | yes |
+| [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` `3` `4` (or `b`, `t`), `O` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |
 | [Read a branch without switching to it](../../../../../docs/FEATURES.md#read-a-branch-without-switching-to-it) | `Tab`, `j` `k`, `v` | yes |
 | [Switch branches without losing work](../../../../../docs/FEATURES.md#switch-branches-without-losing-work) | `Enter`, `-` |  |
-| [Create, rename and delete branches and tags](../../../../../docs/FEATURES.md#create-rename-and-delete-branches-and-tags) | `n`, `t`, `R`, `d` |  |
+| [Create, rename and delete branches and tags](../../../../../docs/FEATURES.md#create-rename-and-delete-branches-and-tags) | `B`, `T`, `R`, `d` |  |
 | [Pull that knows what the situation needs](../../../../../docs/FEATURES.md#pull-that-knows-what-the-situation-needs) | `F` | yes |
 | [Fast-forward without a question](../../../../../docs/FEATURES.md#fast-forward-without-a-question) | `F` |  |
 | [A conflict that can wait, continue or be taken back](../../../../../docs/FEATURES.md#a-conflict-that-can-wait-continue-or-be-taken-back) | `F`, `5`, `Space` |  |
@@ -43,7 +43,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Delete a commit](../../../../../docs/FEATURES.md#delete-a-commit) | `D` | yes |
 | [Reopen your last commits](../../../../../docs/FEATURES.md#reopen-your-last-commits) | `.` → Reset branch to here |  |
 | [Take back what you did, in any order](../../../../../docs/FEATURES.md#take-back-what-you-did-in-any-order) | `U`, `u` | yes |
-| [Find a lost commit and bring it back](../../../../../docs/FEATURES.md#find-a-lost-commit-and-bring-it-back) | `7`, `O`, `v`, `d`, `n` `t` `c`, `.` | yes |
+| [Find a lost commit and bring it back](../../../../../docs/FEATURES.md#find-a-lost-commit-and-bring-it-back) | `7`, `O`, `v`, `d`, `B` `T` `c`, `.` | yes |
 | [Every setting, changed inside ghh](../../../../../docs/FEATURES.md#every-setting-changed-inside-ghh) | `o`, `Space`, `+` `-`, `d`, `/` | yes |
 | [Another repository without leaving ghh](../../../../../docs/FEATURES.md#another-repository-without-leaving-ghh) | `i`, `Enter`, `a`, `Tab` | yes |
 | [Your shell in a window over ghh](../../../../../docs/FEATURES.md#your-shell-in-a-window-over-ghh) | `!`, `Ctrl+\`, `Shift+PgUp` `Shift+PgDn` |  |

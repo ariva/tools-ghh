@@ -2,13 +2,13 @@
 # its name is among the suggestions; Up puts it into the input.
 Type "2"
 Sleep 1500ms
-Type "n"
+Type "B"
 Sleep 700ms
 Type "feature/gift-cards"
 Sleep 600ms
 Enter
 Sleep 1200ms
-Type "n"
+Type "B"
 Sleep 700ms
 Type "gift"
 Sleep 1200ms

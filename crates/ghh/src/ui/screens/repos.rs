@@ -110,7 +110,7 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
         .border_style(Style::default().fg(if list_focused { Color::Yellow } else { MUTED }));
     if view.rows.is_empty() {
         let text = match view.all.is_empty() {
-            true => "No repositories yet. a adds one by its path.",
+            true => "No repositories yet. A adds one by its path.",
             false => "No repository matches. Esc clears the filter.",
         };
         frame.render_widget(

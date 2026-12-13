@@ -1360,7 +1360,7 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     // background. Default: 50.
     preload_diffs: 50,
 
-    // Branch the branches screen (B) measures "merged" against, e.g.
+    // Branch the branches screen (b) measures "merged" against, e.g.
     // "main" or "origin/develop". Default: the remote's main branch,
     // else "main", else "master".
     // main_branch: "main",

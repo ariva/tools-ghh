@@ -495,7 +495,7 @@ mod tests {
     fn branch_names_are_walked_and_completed() {
         let (mut app, dir) = app("inputs-branch");
         for name in ["feature/coupons", "fix/rounding"] {
-            press(&mut app, KeyCode::Char('n'));
+            press(&mut app, KeyCode::Char('B'));
             type_text(&mut app, name);
             // "Create only": the second option, reached with Ctrl+Down
             // now that the arrows walk the history.
@@ -503,7 +503,7 @@ mod tests {
             press(&mut app, KeyCode::Enter);
             assert!(matches!(app.mode(), Mode::Refs), "{:?}", app.ref_choice.as_ref().map(|c| c.error.clone()));
         }
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         type_text(&mut app, "never-made");
         press(&mut app, KeyCode::Esc);
         assert_eq!(
@@ -512,7 +512,7 @@ mod tests {
             "newest first, the cancelled one is not there"
         );
 
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         assert_eq!(app.choice_offer().candidates, ["fix/rounding", "feature/coupons"]);
         press(&mut app, KeyCode::Up);
         assert_eq!(input(&app), "fix/rounding");
@@ -567,7 +567,7 @@ mod tests {
         assert!(branches.contains(&"main".to_string()) && branches.contains(&"topic".to_string()), "{branches:?}");
         assert_eq!(branches.iter().filter(|name| *name == "topic").count(), 1, "local and remote: once");
         assert_eq!(app.existing_inputs(InputKind::Tag), ["v1", "v2"]);
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         press(&mut app, KeyCode::Up);
         assert_eq!(input(&app), "v1");
         // An existing name is refused as it is: it is something to build on.

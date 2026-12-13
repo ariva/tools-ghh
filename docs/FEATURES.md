@@ -180,7 +180,7 @@ In staging `x` discards the changes of the file under the cursor that are not st
 
 ### Local branches, remote branches and tags as lists
 
-Keys: `2` `3` `4` (or `B`, `T`), `O`
+Keys: `2` `3` `4` (or `b`, `t`), `O`
 
 Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.
 
@@ -216,9 +216,9 @@ Keys: `Enter`, `-`
 
 ### Create, rename and delete branches and tags
 
-Keys: `n`, `t`, `R`, `d`
+Keys: `B`, `T`, `R`, `d`
 
-`n` makes a branch and `t` a tag at the selected one (or at any commit, from the commit list's menu); `R` renames; `d` deletes. Deleting a branch whose commits exist nowhere else is a DANGER question with No as the default, and says how many commits would be lost.
+`B` makes a branch and `T` a tag at the selected one (or at any commit, from the commit list's menu); `R` renames; `d` deletes. Deleting a branch whose commits exist nowhere else is a DANGER question with No as the default, and says how many commits would be lost.
 
 <p><img src="assets/features/new-branch.png" alt="New branch: the name and what to do with it" width="860"></p>
 
@@ -366,9 +366,9 @@ Keys: `U`, `u`
 
 ### Find a lost commit and bring it back
 
-Keys: `7`, `O`, `v`, `d`, `n` `t` `c`, `.`
+Keys: `7`, `O`, `v`, `d`, `B` `T` `c`, `.`
 
-The reflog view lists where HEAD has been: every commit, amend, reset, switch and rebase, newest first, with what the selected entry's commit changed beside it. A commit that no branch or tag reaches any more — amended away, reset away, on a deleted branch — is marked; `O` shows only those. `n` puts a branch on the entry's commit, `t` a tag, `c` cherry-picks it. `b` reads the reflog of a branch or of the stash, and the `.` menu can put a branch back to an entry, after a question that names the commits leaving it.
+The reflog view lists where HEAD has been: every commit, amend, reset, switch and rebase, newest first, with what the selected entry's commit changed beside it. A commit that no branch or tag reaches any more — amended away, reset away, on a deleted branch — is marked; `O` shows only those. `B` puts a branch on the entry's commit, `T` a tag, `c` cherry-picks it. `N` reads the reflog of a branch or of the stash, and the `.` menu can put a branch back to an entry, after a question that names the commits leaving it.
 
 <p><img src="assets/features/reflog.png" alt="Reflog: where HEAD has been, lost commits marked, the changes of the selected entry" width="860"></p>
 
@@ -394,7 +394,7 @@ The Options view lists every setting with its value; the pane beside it says wha
 
 Keys: `i`, `Enter`, `a`, `Tab`
 
-`i` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `a` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. A shell of `!` stays with its repository: `!` before the name marks the ones that have one, the details count them. The name of the open repository is always the first item of the status line.
+`i` lists the repositories ghh was used in, the one opened last on top, with the branch each is on; beside the list are the last commits of the one under the cursor and their changes. `Enter` closes the open repository as a quit does and opens the other one where it was left, with its own settings. `A` adds a repository by its path: the folders the path could go on with stand under the input and `Tab` completes it as a shell does. A shell of `!` stays with its repository: `!` before the name marks the ones that have one, the details count them. The name of the open repository is always the first item of the status line.
 
 <p><img src="assets/features/repos-add.png" alt="Add a repository: the path completed with Tab, and what is found there" width="860"></p>
 

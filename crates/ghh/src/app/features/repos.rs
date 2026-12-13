@@ -1,6 +1,6 @@
 //! Repositories view (`Mode::Repos`, key `i`): the repositories ghh was
 //! used in, most recent first (`recent.rs`). Enter opens the one under
-//! the cursor in this ghh, `a` adds one by its path, `x` takes one off
+//! the cursor in this ghh, `A` adds one by its path, `x` takes one off
 //! the list. Beside the list: the last commits of the repository under
 //! the cursor and the changes of one of them, read and drawn by the
 //! `RefsState` of the branches screen pointed at that repository's `HEAD`.
@@ -346,7 +346,7 @@ impl App {
                 "The list cannot be read ({}): {error}",
                 state.file.display()
             )),
-            None if state.all.is_empty() => Some("No repositories yet. a adds one by its path.".into()),
+            None if state.all.is_empty() => Some("No repositories yet. A adds one by its path.".into()),
             None => None,
         };
         state.side.show_side(self.side_panes.repos);
@@ -520,7 +520,7 @@ impl App {
             }
             KeyCode::Char('y') => self.run_repo_menu_action(ContextMenuAction::RepoCopyName),
             KeyCode::Enter => self.run_repo_menu_action(ContextMenuAction::RepoOpen),
-            KeyCode::Char('a') => self.ask_add_repo(),
+            KeyCode::Char('A') => self.ask_add_repo(),
             KeyCode::Char('x') => self.run_repo_menu_action(ContextMenuAction::RepoForget),
             // The menu of the pane that has the keys, at its corner: of
             // the repository, or of the commit of the commits pane.
@@ -683,7 +683,7 @@ impl App {
         self.switch_request = Some(root);
     }
 
-    /// `a`: the popup that takes the path of a repository to add. The
+    /// `A`: the popup that takes the path of a repository to add. The
     /// input starts with the folder the open repository is in: its
     /// neighbours are suggested at once.
     fn ask_add_repo(&mut self) {
@@ -1180,7 +1180,7 @@ mod tests {
         cleanup(&[&one, &two]);
     }
 
-    /// `a`: a path that is no folder or no repository is refused in the
+    /// `A`: a path that is no folder or no repository is refused in the
     /// popup; a subfolder adds the root of its repository, under the
     /// open one and with the cursor; one that is listed only gets the cursor; "Add
     /// and open" asks for the switch.
@@ -1191,7 +1191,7 @@ mod tests {
         std::fs::create_dir_all(three.join("src/deep")).unwrap();
         let error = |app: &App| app.ref_choice.as_ref().unwrap().error.clone().unwrap_or_default();
         let add = |app: &mut App, path: &str, answer: usize| {
-            press(app, KeyCode::Char('a'));
+            press(app, KeyCode::Char('A'));
             // Over the folder the input starts with.
             app.process_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
             type_text(app, path);
@@ -1397,7 +1397,7 @@ mod tests {
         let input = |app: &App| app.ref_choice.as_ref().unwrap().input.as_ref().unwrap().1.clone();
         let chosen = |app: &App| app.ref_choice.as_ref().unwrap().selected;
         press(&mut app, KeyCode::Char('i'));
-        press(&mut app, KeyCode::Char('a'));
+        press(&mut app, KeyCode::Char('A'));
         let parent = crate::ui::helpers::short_path(one.parent().unwrap().to_str().unwrap());
         assert_eq!(input(&app), format!("{parent}/"));
         let dir = tree("path-tab");

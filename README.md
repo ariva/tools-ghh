@@ -138,9 +138,9 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
 | Key | View | Also |
 |---|---|---|
 | `1` | commit list | `Esc` from the others |
-| `2` | local branches | `B` |
+| `2` | local branches | `b` |
 | `3` | remote branches | |
-| `4` | tags | `T` |
+| `4` | tags | `t` |
 | `5` | staging | `s`; `Enter` on row 0 of the commit list |
 | `6` | stashes | `S` |
 | `7` | reflog: where HEAD or a branch has been, and the ways back | |
@@ -162,7 +162,7 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
   where the source and the settings file are. Any key or click closes it.
 - The view on screen is highlighted in that line.
 - The letters work from every view too, not only from the commit list:
-  `B`, `T`, `s`, `S`, `o` for the options, `i` for the repositories and `u` for the undo list. `U` undoes the newest
+  `b`, `t`, `s`, `S`, `o` for the options, `i` for the repositories and `u` for the undo list. `U` undoes the newest
   change, `-` switches to the previous branch and `f` fetches, from every
   view. In staging "unstage all" is `A` (it was `u`).
 - After the views come the keys of the pane that has the focus, most used first.
@@ -687,7 +687,7 @@ numbered 0, above the newest commit:
   delete is not kept (`git clean -fd`): the space is free at once and
   the question says that it cannot be undone. In the menu of an
   untracked row (`.` or a right click): "Delete".
-- It is not a commit: edit, squash, move, `m`, `b` and `t` do nothing on it, and
+- It is not a commit: edit, squash, move, `m`, `B` and `T` do nothing on it, and
   search does not match it. `\` there does not open a merge: it folds the
   untracked folders of the row, or lists every file again (see above).
 - Shown in the top-level list only, not inside a drill view or a filtered list.
@@ -752,9 +752,9 @@ for it.
   check that takes long makes ghh wait longer before the next one (ten times
   the time the check took), see [docs/SETTINGS.md](docs/SETTINGS.md).
 
-## Branches and tags (`B`, `T`)
+## Branches and tags (`b`, `t`)
 
-`B` in the commit list opens the branches, `T` the tags: one screen with
+`b` in the commit list opens the branches, `t` the tags: one screen with
 three lists — local branches, remote branches, tags (`2` `3` `4`, see
 [Views](#views-1--7)).
 
@@ -797,8 +797,8 @@ Changing branches:
 |---|---|
 | `Enter` | switch to the branch. A remote branch (`origin/x`) proposes a local branch for it, name filled in; a tag is checked out detached |
 | `-` | switch to the branch checked out before (also in the commit list) |
-| `n` | new branch at the selected ref |
-| `t` | new tag at the selected ref, lightweight or annotated |
+| `B` | new branch at the selected ref |
+| `T` | new tag at the selected ref, lightweight or annotated |
 | `R` | rename the local branch or the tag |
 | `d` | delete the local branch or the local tag |
 | `^` | set what the local branch tracks |
@@ -874,9 +874,9 @@ Changing branches:
   anything: resolve in your editor, mark resolved in staging (`Space`),
   then `c` continues, or cancels back to exactly before, as for a
   cherry-pick. `U` undoes a revert.
-- A branch or a tag at any commit: in the commit list `b` (branch) or
-  `t` (tag) on the commit asks for the name — the same popups as `n` and
-  `t` in the branches and tags views and as "New branch here…" / "New
+- A branch or a tag at any commit: in the commit list `B` (branch) or
+  `T` (tag) on the commit asks for the name — the same popups as `B` and
+  `T` in the branches and tags views and as "New branch here…" / "New
   tag here…" in the `.` menu. `U` undoes it.
 - Push only part of your work: in the commit list `w` on a commit pushes
   the current branch up to that commit; the newer ones stay local
@@ -1040,9 +1040,9 @@ the bottom who did it, the commit now and the commit before.
 | `O` | only the entries whose commit is on no branch, tag or stash / all |
 | `d` | changes pane: what the *entry* changed (the commit before against its own — an amend, a whole rebase, a pull, a reset as one diff) / the changes of its commit |
 | `v` | hide / show the files and changes beside the list (`side_panes.reflog`); remembered, also after a restart. Hidden, they are not read; `d` shows them again |
-| `b` | the reflog of the next ref: HEAD, the checked-out branch, the branch last selected in view `2`, the stash |
+| `N` | the reflog of the next ref: HEAD, the checked-out branch, the branch last selected in view `2`, the stash |
 | `/` | filter the entries: words of the kind, the text, the subject, the date or the hash. In the files and the changes it is their own search, as everywhere |
-| `n` / `t` | new branch / new tag at the commit of the entry |
+| `B` / `T` | new branch / new tag at the commit of the entry |
 | `c` | cherry-pick that commit into the checked-out branch (asks first) |
 | `y` | copy the full hash |
 | `.`, right click | the menu: the above, and the entries below |
@@ -1181,7 +1181,7 @@ last on top, and opens another one without leaving ghh:
 | `j` / `k`, `g` / `G`, `PgUp` / `PgDn` | move; the wheel too, a click selects |
 | `/` | filter by words of the name or the path; `Esc` clears it |
 | `Enter`, double click | open the repository under the cursor |
-| `a` | add a repository by its path, `Tab` completes it: "Add and open" or "Add only" |
+| `A` | add a repository by its path, `Tab` completes it: "Add and open" or "Add only" |
 | `x` | take the row off the list (asks first) |
 | `r` | read the list again |
 | `Tab` / `Shift+Tab` | the keys go to the next / previous pane: list, commits, files, changes |
@@ -1261,7 +1261,7 @@ last on top, and opens another one without leaving ghh:
 - The list is filled by itself: every repository ghh is opened in goes
   on top, at a start and at a switch. The most recent 100 are kept. A
   run that replays keys (`--auto`) adds nothing. The repository that is
-  open is always the first row, also after `a` added one or another ghh
+  open is always the first row, also after `A` added one or another ghh
   opened one.
 - `a` takes any folder inside a repository and lists its root; `~` is
   the home folder, a path that is not absolute starts at the repository

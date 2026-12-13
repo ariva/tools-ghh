@@ -783,11 +783,11 @@ impl ContextMenuAction {
             Self::RepoCopyOrigin => "Copy origin URL",
             Self::RepoCopyInfo => "Copy all of the details",
             Self::RepoOpen => "Open this repository  Enter",
-            Self::RepoAdd => "Add a repository\u{2026}  a",
+            Self::RepoAdd => "Add a repository\u{2026}  A",
             Self::RepoForget => "Take off the list\u{2026}  x",
-            Self::ReflogNewBranch => "New branch here\u{2026}  n",
+            Self::ReflogNewBranch => "New branch here\u{2026}  B",
             Self::ReflogBranchAgain => "Make the branch left here again\u{2026}",
-            Self::ReflogNewTag => "New tag here\u{2026}  t",
+            Self::ReflogNewTag => "New tag here\u{2026}  T",
             Self::ReflogPick => "Cherry-pick into the current branch\u{2026}  c",
             Self::ReflogSwitch => "Switch to this commit (detached)\u{2026}",
             Self::ReflogShowInList => "Show in the commit list",
@@ -813,8 +813,8 @@ impl ContextMenuAction {
             Self::GotoMergeCommit => "Go to merge commit  m",
             Self::DrillIntoMerge => "Drill into merge  \\",
             Self::ShowRefsHere => "Branches / tags at this commit",
-            Self::NewBranchHere => "New branch here\u{2026} (b)",
-            Self::NewTagHere => "New tag here\u{2026} (t)",
+            Self::NewBranchHere => "New branch here\u{2026} (B)",
+            Self::NewTagHere => "New tag here\u{2026} (T)",
             Self::PushUpToHere => "Push the branch up to here\u{2026} (w)",
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",
@@ -1281,8 +1281,8 @@ mod menu_and_view_tests {
         // The labels name the key that does the same from the list.
         assert!(GotoMergeCommit.label(true).ends_with(" m"));
         assert!(DrillIntoMerge.label(true).ends_with("\\"));
-        assert!(NewBranchHere.label(true).ends_with("(b)"));
-        assert!(NewTagHere.label(true).ends_with("(t)"));
+        assert!(NewBranchHere.label(true).ends_with("(B)"));
+        assert!(NewTagHere.label(true).ends_with("(T)"));
         assert!(PushUpToHere.label(true).ends_with("(w)"));
         assert!(Pull.label(true).ends_with(" F"));
         assert!(PickCommit.label(true).ends_with(" c"));

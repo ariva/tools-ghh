@@ -12,7 +12,7 @@ Sleep 1200ms
 Screenshot switch-uncommitted.png
 Escape
 Sleep 500ms
-Type "n"
+Type "B"
 Sleep 700ms
 Type "feature/gift-cards"
 Sleep 600ms

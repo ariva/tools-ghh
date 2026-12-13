@@ -690,7 +690,7 @@ impl App {
 
     // ── Create, rename, upstream ─────────────────────────────────────────
 
-    /// `n` in the Refs screen: new branch at the selected ref.
+    /// `B` in the Refs screen: new branch at the selected ref.
     pub(crate) fn ask_new_branch(&mut self) {
         if let Some(entry) = self.refs.as_ref().and_then(|refs| refs.selected()).cloned() {
             self.ask_new_branch_at(
@@ -700,7 +700,7 @@ impl App {
         }
     }
 
-    /// `b` / `t` in the commit list, and its context menu: a new branch or
+    /// `B` / `T` in the commit list, and its context menu: a new branch or
     /// a new tag at the selected commit.
     pub(crate) fn ask_new_ref_at_selected_commit(&mut self, tag: bool) {
         let Some(commit) = self.selected_commit() else {
@@ -747,7 +747,7 @@ impl App {
         });
     }
 
-    /// `t` in the Refs screen: new tag at the selected ref.
+    /// `T` in the Refs screen: new tag at the selected ref.
     pub(crate) fn ask_new_tag(&mut self) {
         if let Some(entry) = self.refs.as_ref().and_then(|refs| refs.selected()).cloned() {
             self.ask_new_tag_at(
@@ -1420,8 +1420,8 @@ mod tests {
         (app, dir)
     }
 
-    /// In the commit list `b` asks for the name of a branch at the
-    /// selected commit and `t` for a tag's — the popups of the `.` menu —
+    /// In the commit list `B` asks for the name of a branch at the
+    /// selected commit and `T` for a tag's — the popups of the `.` menu —
     /// and the branch is made there. Nothing on the row of uncommitted
     /// changes.
     #[test]
@@ -1436,13 +1436,13 @@ mod tests {
         let root = app.commits[at].hash.clone();
         let title = |app: &App| app.ref_choice.as_ref().map(|choice| choice.title.clone());
 
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         assert!(matches!(app.mode(), Mode::RefChoice));
         assert_eq!(title(&app).as_deref(), Some("New tag"));
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode(), Mode::Normal));
 
-        press(&mut app, KeyCode::Char('b'));
+        press(&mut app, KeyCode::Char('B'));
         assert_eq!(title(&app).as_deref(), Some("New branch"));
         type_text(&mut app, "from-the-list");
         press(&mut app, KeyCode::Enter);
@@ -1743,7 +1743,7 @@ mod tests {
 
         // Lightweight tag on a branch tip.
         select(&mut app, RefGroup::Local, "topic");
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         type_text(&mut app, "v1"); // taken
         press(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode(), Mode::RefChoice));
@@ -1752,7 +1752,7 @@ mod tests {
         assert_eq!(tag("v1.5"), git::ref_hash(&dir, "refs/heads/topic"));
 
         // Annotated: name, then the message.
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         type_text(&mut app, "v3");
         // The options: Tab (the arrows walk the history of the input).
         press(&mut app, KeyCode::Tab);
@@ -1903,7 +1903,7 @@ mod tests {
         let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
 
         select(&mut app, RefGroup::Local, "topic");
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         press(&mut app, KeyCode::Enter);
         assert!(
             matches!(app.mode(), Mode::RefChoice),
@@ -2243,7 +2243,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
 
         // With a name typed: new branch, new tag, rename, upstream.
-        for (key, name) in [('n', "never"), ('t', "v-never"), ('R', "-never"), ('^', "x")] {
+        for (key, name) in [('B', "never"), ('T', "v-never"), ('R', "-never"), ('^', "x")] {
             press(&mut app, KeyCode::Char(key));
             assert!(matches!(app.mode(), Mode::RefChoice), "{key} opens a popup");
             type_text(&mut app, name);
@@ -2543,18 +2543,18 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// `n`: a branch at the selected ref — a tag, a remote branch — made
+    /// `B`: a branch at the selected ref — a tag, a remote branch — made
     /// without leaving the branch one is on; `U` deletes it again. With
     /// "Create and switch" and uncommitted changes the branch is made
     /// and the switch asks about the changes.
     #[test]
-    fn n_makes_a_branch_at_any_ref_and_u_deletes_it() {
+    fn shift_b_makes_a_branch_at_any_ref_and_u_deletes_it() {
         let (mut app, dir) = app("act-create");
         let branch = |name: &str| git::ref_hash(&dir, &format!("refs/heads/{name}"));
         let v1 = git::ref_hash(&dir, "refs/tags/v1").unwrap();
 
         select(&mut app, RefGroup::Tag, "v1");
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         assert_eq!(popup(&app).title, "New branch");
         assert_eq!(popup(&app).lines, [format!("At v1 ({}).", &v1[..7])]);
         assert_eq!(popup(&app).input, Some(("Name".into(), String::new())));
@@ -2572,7 +2572,7 @@ mod tests {
         assert_eq!(status(&app), "Undone: Deleted from-tag again.");
 
         select(&mut app, RefGroup::Remote, "origin/topic");
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         type_text(&mut app, "from-remote");
         press(&mut app, KeyCode::Enter);
         assert_eq!(branch("from-remote"), git::ref_hash(&dir, "refs/remotes/origin/topic"));
@@ -2581,7 +2581,7 @@ mod tests {
         // Create and switch, with a change in the way of nothing.
         std::fs::write(dir.join("a.txt"), "edited\n").unwrap();
         select(&mut app, RefGroup::Local, "topic");
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         type_text(&mut app, "feature/dirty");
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Enter);
@@ -2592,7 +2592,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// `t` works on every list; a tag made here is deleted again by `U`,
+    /// `T` works on every list; a tag made here is deleted again by `U`,
     /// unless it was moved since. An annotated tag that gets no message
     /// is not made. A rename to the same or a taken name changes nothing.
     #[test]
@@ -2603,7 +2603,7 @@ mod tests {
 
         // On a tag: the new one points at the same commit.
         select(&mut app, RefGroup::Tag, "v1");
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         assert_eq!(popup(&app).title, "New tag");
         assert_eq!(popup(&app).lines, [format!("At v1 ({}).", &v1[..7])]);
         type_text(&mut app, "-x");
@@ -2621,7 +2621,7 @@ mod tests {
 
         // On a remote branch; moved outside afterwards: not deleted.
         select(&mut app, RefGroup::Remote, "origin/topic");
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         type_text(&mut app, "v0.9");
         press(&mut app, KeyCode::Enter);
         assert_eq!(tag("v0.9"), git::ref_hash(&dir, "refs/remotes/origin/topic"));
@@ -2632,7 +2632,7 @@ mod tests {
         assert!(tag("v0.9").is_some());
 
         // Annotated, given up at the message.
-        press(&mut app, KeyCode::Char('t'));
+        press(&mut app, KeyCode::Char('T'));
         type_text(&mut app, "v5");
         press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Enter);

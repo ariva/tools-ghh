@@ -2158,7 +2158,7 @@ mod tests {
     fn refs_and_reflog_have_menus_of_their_own() {
         use crate::app::features::refs::RefsFocus;
         let (mut app, dir) = other_view_app("mouse-refs-menu");
-        press(&mut app, KeyCode::Char('B'));
+        press(&mut app, KeyCode::Char('b'));
         let (list, commits, _, details) = app.refs_regions().unwrap();
         // The rows start under the header of the list.
         let top = 2;
@@ -2189,7 +2189,7 @@ mod tests {
         }
         // A question over the view: the right button opens nothing behind it.
         press(&mut app, KeyCode::Char('2'));
-        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('B'));
         assert!(matches!(app.mode(), Mode::RefChoice));
         for (column, row) in [(list.x + 4, list.y + top), (details.x + 4, details.y + 1)] {
             right_click(&mut app, column, row);

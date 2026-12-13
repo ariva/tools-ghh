@@ -1957,7 +1957,7 @@ mod tests {
         // the second and third lines of a key (what it does in a merge view).
         let header = at("── Merges and branches");
         assert_eq!(at("m  "), header + 1);
-        let order = [at("m  "), at("M  "), at("\\, S-Enter"), at("b / t")];
+        let order = [at("m  "), at("M  "), at("\\, S-Enter"), at("B / T      new")];
         assert!(order.is_sorted(), "{order:?}");
         for between in &lines[order[0] + 1..order[3]] {
             let key_line = ["M  ", "\\, S-Enter"].iter().any(|key| between.starts_with(key));

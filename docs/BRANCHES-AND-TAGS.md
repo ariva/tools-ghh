@@ -30,7 +30,7 @@ section mixes both, the planned bits say so.
 
 ### Open the screen
 
-In the commit list press `B` for branches or `T` for tags. It is one
+In the commit list press `b` for branches or `t` for tags. It is one
 screen with three lists: local branches, remote branches, tags. They are
 views `2`, `3` and `4` of the numbered views in the first line of the
 screen, so `2`, `3` or `4` opens them from the commit list, from staging
@@ -181,14 +181,14 @@ The cursor stays on its ref when the order changes.
 
 | Key | Action |
 |---|---|
-| `B` / `T` (commit list) | open on local branches / on tags |
+| `b` / `t` (commit list) | open on local branches / on tags |
 | `-`, `U` (in every view) | switch to the previous branch; undo the last branch change |
 | `u` | the undo list |
 | `Enter` | switch to the branch; check out the tag |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick or a revert is unfinished, in every view: continue or cancel it |
 | `.` on the list, right click on a ref | the menu of the ref (a right click selects it first): copy the name, copy the details · `apply`: switch · `create`: new branch, new tag, rename · `remote`: upstream, push · `deletes`: delete, delete on the remote. Only what the kind of ref has (a remote branch: no rename, upstream or push). Every entry is the key written beside it and asks as that key does. A right click on the Details pane: "Copy details", the whole text of the pane |
 | `.` on the commits, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject, copy the diff (once it is read) · `apply`: cherry-pick · `find`: filter the commits |
-| `n`, `t`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
+| `B`, `T`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
 | `f`, `w`, `X` | fetch, push, delete on the remote — see [Remote](#remote) |
 | `2` `3` `4` | local branches / remote branches / tags |
 | `←` `→` | previous / next view, around both ends; a click on a name in the first line goes there |
@@ -317,13 +317,13 @@ A switch with uncommitted changes asks what to do with them first.
 
 | Key | Action |
 |---|---|
-| `n` | new branch at the selected ref (a branch, a remote branch or a tag): type the name, then "Create" or "Create and switch to it" |
+| `B` | new branch at the selected ref (a branch, a remote branch or a tag): type the name, then "Create" or "Create and switch to it" |
 | `R` | rename a local branch, also the checked-out one |
 | `d` | delete a local branch |
 | `^` | set or change what a local branch tracks; an empty name removes it |
 | `X` | delete the branch on the remote — see [Remote](#remote) |
 
-`n`, `R` and `^` open the same popup as above: one line to type and the
+`B`, `R` and `^` open the same popup as above: one line to type and the
 answers under it. A name that is taken or that git does not accept is
 refused with the reason; nothing is changed until a name is accepted.
 A branch at any commit: in the commit list, `.` (or right click) on the
@@ -363,10 +363,10 @@ flowchart TD
 | Key | Action |
 |---|---|
 | `Enter` on a tag | check it out: detached HEAD, said in the confirm |
-| `t` | new tag at the selected ref — a branch, a remote branch or another tag. Type the name, then "Create lightweight tag" or "Create annotated tag", which asks for its one-line message next |
+| `T` | new tag at the selected ref — a branch, a remote branch or another tag. Type the name, then "Create lightweight tag" or "Create annotated tag", which asks for its one-line message next |
 | `R` on a tag | rename it: the new name holds the same tag, an annotated one keeps its message |
 | `d` on a tag | delete it, after a confirm with No as the default |
-| `n` on a tag | a branch at the tagged commit |
+| `B` on a tag | a branch at the tagged commit |
 | `X` on a tag | delete it on the remote — see [Remote](#remote) |
 | `w` on a tag | push it |
 

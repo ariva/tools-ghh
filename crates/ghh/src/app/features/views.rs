@@ -93,8 +93,8 @@ impl App {
             "W: stash".into(),
             "R: revert".into(),
             "D: delete commit".into(),
-            "b: new branch".into(),
-            "t: new tag".into(),
+            "B: new branch".into(),
+            "T: new tag".into(),
             "-: previous branch".into(),
             "U: undo".into(),
             format!("l: view {}", self.commit_list_view.label()),
@@ -243,8 +243,8 @@ impl App {
                     ("-: previous", true),
                     ("/: filter", true),
                     ("c: cherry-pick", true),
-                    ("n: branch", true),
-                    ("t: tag", true),
+                    ("B: new branch", true),
+                    ("T: new tag", true),
                     ("R: rename", local || tags),
                     ("d: delete", local || tags),
                     ("U: undo", true),
@@ -324,7 +324,7 @@ impl App {
             9 => [
                 "h/?: help",
                 "Enter: open",
-                "a: add",
+                "A: add",
                 "x: take off the list",
                 "/: filter",
                 ".: menu",
@@ -339,14 +339,14 @@ impl App {
             10 => [
                 "h/?: help",
                 "Enter: files",
-                "n: branch",
-                "t: tag",
+                "B: new branch",
+                "T: new tag",
                 "c: cherry-pick",
                 ".: menu",
                 "O: only lost",
                 "d: entry / commit changes",
                 "v: changes",
-                "b: next ref",
+                "N: next ref",
                 "/: filter",
                 "y: copy hash",
                 "Tab: list / files / changes",
@@ -511,7 +511,7 @@ impl App {
         }
         match key.code {
             // Before the keys of the strip: `i`, `u` and `o` are among those too.
-            KeyCode::Char(letter @ ('B' | 'T' | 's' | 'S' | 'u' | 'o' | 'i')) => {
+            KeyCode::Char(letter @ ('b' | 't' | 's' | 'S' | 'u' | 'o' | 'i')) => {
                 self.switch_view_by_letter(letter)
             }
             KeyCode::Char(digit) if view_of_key(digit).is_some() => self.switch_view(digit),
@@ -532,12 +532,12 @@ impl App {
     }
 
     /// The letter shortcuts of the views, the same from every one of them:
-    /// `B` local branches, `T` tags, `s` staging, `S` stashes, `u` undo,
+    /// `b` local branches, `t` tags, `s` staging, `S` stashes, `u` undo,
     /// `o` options, `i` repositories.
     pub(crate) fn switch_view_by_letter(&mut self, letter: char) {
         let (target, name) = match letter {
-            'B' => (2, "commit_list.action.enter_refs"),
-            'T' => (4, "commit_list.action.enter_refs"),
+            'b' => (2, "commit_list.action.enter_refs"),
+            't' => (4, "commit_list.action.enter_refs"),
             's' => (5, "commit_list.action.enter_staging"),
             'S' => (6, "commit_list.action.enter_stash"),
             'u' => (7, "commit_list.action.enter_undo"),
@@ -824,7 +824,7 @@ mod tests {
         assert_eq!(app.current_view(), Some(4));
 
         // Under a popup the arrows belong to the popup.
-        arrow(&mut app, KeyCode::Char('t'));
+        arrow(&mut app, KeyCode::Char('T'));
         assert!(matches!(app.mode(), Mode::RefChoice));
         arrow(&mut app, KeyCode::Right);
         assert!(matches!(app.mode(), Mode::RefChoice));
@@ -1245,7 +1245,7 @@ mod tests {
         assert_eq!(app.base_view(), 5, "one row lower is not the title");
         click(&mut app, full.strip[3].1, 0);
         assert_eq!(app.base_view(), 4);
-        arrow(&mut app, KeyCode::Char('t'));
+        arrow(&mut app, KeyCode::Char('T'));
         assert!(matches!(app.mode(), Mode::RefChoice));
         click(&mut app, full.strip[0].1, 0);
         assert!(
@@ -1289,12 +1289,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
-    /// `B`, `T`, `s`, `S` go to their view from every view.
+    /// `b`, `t`, `s`, `S` go to their view from every view.
     #[test]
     fn letter_shortcuts_work_from_every_view() {
         let (mut app, dir) = app("views-letters");
         for from in VIEW_KEYS {
-            for (letter, view) in [('B', 2), ('T', 4), ('s', 5), ('S', 6), ('u', 7), ('i', 9)] {
+            for (letter, view) in [('b', 2), ('t', 4), ('s', 5), ('S', 6), ('u', 7), ('i', 9)] {
                 press(&mut app, '1');
                 press(&mut app, from);
                 assert_eq!(app.current_view(), view_of_key(from));
@@ -1306,11 +1306,11 @@ mod tests {
         // In the branches filter they are letters.
         press(&mut app, '2');
         press(&mut app, '/');
-        for letter in ['s', 'S', 'B', 'T'] {
+        for letter in ['s', 'S', 'b', 't'] {
             press(&mut app, letter);
         }
         assert_eq!(app.current_view(), Some(2));
-        assert_eq!(app.refs.as_ref().unwrap().filter, "sSBT");
+        assert_eq!(app.refs.as_ref().unwrap().filter, "sSbt");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -1495,10 +1495,10 @@ mod tests {
             assert!(refs_side(&app), "remote after view {away}");
         }
         press(&mut app, '1');
-        press(&mut app, 'B');
+        press(&mut app, 'b');
         assert!(!refs_side(&app), "B opens local as it was left");
         press(&mut app, '1');
-        press(&mut app, 'T');
+        press(&mut app, 't');
         assert!(!refs_side(&app), "T opens tags as they were left");
         app.process_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
         assert!(refs_side(&app), "remote, by the arrow");
@@ -1770,7 +1770,7 @@ mod tests {
         app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
         // The name of a new branch may hold digits.
-        press(&mut app, 'n');
+        press(&mut app, 'B');
         press(&mut app, '6');
         assert!(matches!(app.mode(), Mode::RefChoice));
         assert_eq!(

@@ -1614,15 +1614,15 @@ mod tests {
         refs.filter = "o".into();
         refs.rebuild_rows();
         refs.select_named(Some("refs/heads/topic"));
-        press(&mut app, '4');
+        press(&mut app, '3');
         app.refs.as_mut().unwrap().select_named(Some("refs/tags/v2"));
         // A commit message typed and left.
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, '5');
+        press(&mut app, '4');
         app.staging.as_mut().unwrap().commit_msg = "half a message".into();
         // Quit in the stashes view, on the second stash.
-        press(&mut app, '6');
+        press(&mut app, '5');
         press(&mut app, 'j');
         let stash = app.stash.as_ref().unwrap().selected().unwrap().hash.clone();
 
@@ -1669,15 +1669,15 @@ mod tests {
         let refs = next.refs.as_ref().unwrap();
         assert_eq!((refs.sort, refs.filter.as_str()), (RefSort::Name, "o"));
         assert_eq!(refs.selected().unwrap().full_name, "refs/heads/topic");
-        press(&mut next, '4');
+        press(&mut next, '3');
         assert_eq!(next.refs.as_ref().unwrap().selected().unwrap().full_name, "refs/tags/v2");
         // The message is there when staging opens.
         next.initial_history_loader_rx = None;
         next.history_loading = false;
-        press(&mut next, '5');
+        press(&mut next, '4');
         assert_eq!(next.staging.as_ref().unwrap().commit_msg, "half a message");
         // Saved again right away, it is the same session.
-        press(&mut next, '6');
+        press(&mut next, '5');
         press(&mut next, 'j');
         assert_eq!(next.capture_session(), saved);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -1789,7 +1789,7 @@ mod tests {
     fn the_file_picked_in_stashes_and_the_undo_list_comes_back() {
         let dir = picks_fixture("session-pick-stash");
         let mut app = started(&dir);
-        press(&mut app, '6');
+        press(&mut app, '5');
         press(&mut app, 'j');
         let stash = app.stash.as_mut().unwrap();
         stash.files.pick_path("y.txt", &mut stash.diff_scroll);
@@ -2058,7 +2058,7 @@ mod tests {
         );
         assert!(one.session_conflict().is_none());
         // The first to exit: nobody saved in between, no question.
-        press(&mut one, '6');
+        press(&mut one, '5');
         assert!(one.process_key(key(KeyCode::Char('q'))), "quits at once");
         assert_eq!(one.save_session_guarded(), SessionSave::Written);
         let first = stamp(&dir).unwrap();
@@ -2113,7 +2113,7 @@ mod tests {
         press(&mut five, '2');
         assert_eq!(five.save_session_guarded(), SessionSave::Written);
         let fifth = stamp(&dir).unwrap();
-        press(&mut six, '4');
+        press(&mut six, '3');
         assert!(!six.process_key(key(KeyCode::Char('q'))));
         assert_eq!(six.ref_choice.as_ref().unwrap().title, "Quit", "one question, not two");
         six.ref_choice.as_mut().unwrap().selected = 1;
@@ -2229,7 +2229,7 @@ mod tests {
         // From another view the same question.
         let mut app = started(&dir);
         app.confirm_quit = true;
-        press(&mut app, '6');
+        press(&mut app, '5');
         assert!(!app.process_key(key(KeyCode::Char('q'))));
         assert!(matches!(app.mode(), Mode::Confirm(ConfirmAction::Quit, _)));
         // q on the question is a yes.

@@ -880,7 +880,7 @@ mod tests {
         // (The history is read again after the pick; staging waits for it.)
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('4'));
         app.finish_staging_reading();
         let first = app.staging.as_ref().unwrap().selected_file().unwrap();
         assert_eq!((first.path.as_str(), first.status_char), ("t.txt", 'U'));

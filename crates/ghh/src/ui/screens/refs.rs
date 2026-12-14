@@ -164,15 +164,6 @@ fn border(focused: bool) -> Style {
     })
 }
 
-/// Name of the group in the title of the list.
-fn group_label(group: RefGroup) -> &'static str {
-    match group {
-        RefGroup::Local => "Local branches",
-        RefGroup::Remote => "Remote branches",
-        RefGroup::Tag => "Tags",
-    }
-}
-
 /// A count that always fits the column: whole up to 99 999, then in
 /// thousands ("123k") or millions ("12M").
 fn compact_count(count: usize) -> String {
@@ -247,30 +238,30 @@ fn pad(text: &str, width: usize) -> String {
 /// why it is empty.
 fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     let columns = Columns::for_pane(state, rect.width);
-    let (shown, total) = (state.rows.len(), state.group_total());
-    let count = if state.filter.is_empty() {
-        format!("{total}")
-    } else {
-        format!("{shown} of {total}")
-    };
-    let mut title = format!(" {} ({count})", group_label(state.group));
-    if !state.filter.is_empty() {
-        title.push_str(&format!(" \u{b7} filter: {}", state.filter));
+    let title = state.list_title(rect.width);
+    let mut spans = Vec::new();
+    if let Some(names) = title.names {
+        // Local and Remote: the one on screen bold, the other in the
+        // colour of what can be clicked, as the views of the strip.
+        let gaps = [" ", crate::app::features::refs::ListTitle::GAP];
+        for ((name, group), gap) in names.into_iter().zip([RefGroup::Local, RefGroup::Remote]).zip(gaps) {
+            let style = if group == state.group {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Cyan)
+            };
+            spans.push(Span::raw(gap));
+            spans.push(Span::styled(name, style));
+        }
     }
-    title.push_str(&format!(" \u{b7} sort: {} ", state.sort.label()));
-    if state.group == RefGroup::Remote {
-        // The list is only as fresh as the last fetch: say when that was.
-        let fetched = match state.last_fetch.and_then(|at| at.elapsed().ok()) {
-            Some(ago) => format!(
-                "fetched {}",
-                crate::app::features::undo::age_text(ago.as_secs())
-            ),
-            None => "never fetched here".to_string(),
-        };
-        title.push_str(&format!("\u{b7} {fetched} (f) "));
+    if !title.label.is_empty() {
+        // In words too, bold as the name in brackets: which list this is.
+        spans.push(Span::raw(crate::app::features::refs::ListTitle::BEFORE_LABEL));
+        spans.push(Span::styled(title.label, Style::default().add_modifier(Modifier::BOLD)));
     }
+    spans.push(Span::raw(title.rest));
     let block = Block::default()
-        .title(title)
+        .title(Line::from(spans))
         .borders(Borders::ALL)
         .border_style(border(state.side.focus == RefsFocus::List));
     let inner = block.inner(rect);
@@ -918,7 +909,7 @@ mod tests {
         app.refs.as_mut().unwrap().select_by(1);
         let screen = draw(&mut app, 160);
         for part in [
-            "Local branches (3)",
+            "[Local 3]  Remote 1 \u{b7} Local branches \u{b7} sort: updated",
             "sort: updated",
             "* main",
             "- release/0.4",
@@ -1207,7 +1198,7 @@ mod tests {
         assert!(!text.contains("On remote:"), "{text}");
         app.refs.as_mut().unwrap().set_group(RefGroup::Remote);
         let remote = draw(&mut app, 160);
-        assert!(remote.contains("Remote branches (1)"), "{remote}");
+        assert!(remote.contains("Local 3  [Remote 1] \u{b7} Remote branches \u{b7} sort"), "{remote}");
         assert!(
             remote.contains("local branch: feature/search"),
             "the local branch tracking it\n{remote}"
@@ -1219,7 +1210,7 @@ mod tests {
         refs.filter_input = true;
         refs.rebuild_rows();
         let filtered = draw(&mut app, 160);
-        assert!(filtered.contains("Local branches (1 of 3)"), "{filtered}");
+        assert!(filtered.contains("[Local 1 of 3]  Remote 1 \u{b7} Local branches \u{b7} filter: rel"), "{filtered}");
         assert!(filtered.contains("filter: rel") && filtered.contains("Filter: rel"));
         assert!(
             !filtered.contains("feature/search   "),

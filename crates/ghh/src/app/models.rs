@@ -232,7 +232,7 @@ pub enum Mode {
     Options,
     /// Key `i`: the repositories ghh was used in (`App::repos`).
     Repos,
-    /// Key `7`: the reflog of HEAD or of a branch (`App::reflog`).
+    /// Key `6`: the reflog of HEAD or of a branch (`App::reflog`).
     Reflog,
     /// Popup with several answers and, for some, a name to type
     /// (`App::ref_choice`): switch with changes, new branch, rename.

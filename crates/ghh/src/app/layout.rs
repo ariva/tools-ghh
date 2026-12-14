@@ -200,7 +200,7 @@ pub(crate) fn title_layout(
     let name = (2, 2 + len(APP_NAME));
     let mut column = name.1 + 3;
     for &view in views {
-        let label = crate::app::features::views::VIEWS[view - 1];
+        let label = crate::app::features::views::strip_label(view);
         let key = crate::app::features::views::VIEW_KEYS[view - 1];
         let text = if compact && view != current {
             format!("{key}")

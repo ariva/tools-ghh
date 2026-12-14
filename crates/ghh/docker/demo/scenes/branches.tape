@@ -17,10 +17,10 @@ Sleep 2000ms
 Screenshot branches-commits-changes.png
 Escape
 Sleep 400ms
-Type "3"
+Type "2"
 Sleep 2000ms
 Screenshot branches-remote.png
-Type "4"
+Type "3"
 Sleep 2000ms
 Screenshot tags.png
 Type "1"

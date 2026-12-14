@@ -10,6 +10,6 @@ Sleep 3500ms
 Screenshot pull-conflict.png
 Enter
 Sleep 800ms
-Type "5"
+Type "4"
 Sleep 2000ms
 Screenshot pull-conflict-staging.png

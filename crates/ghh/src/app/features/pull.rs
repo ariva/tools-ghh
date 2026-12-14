@@ -1053,7 +1053,7 @@ mod tests {
         // (The history is read again after the fetch; staging waits for it.)
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('4'));
         app.finish_staging_reading();
         let staging = app.staging.as_ref().unwrap();
         let first = staging.selected_file().unwrap();

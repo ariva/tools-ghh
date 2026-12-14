@@ -31,14 +31,18 @@ section mixes both, the planned bits say so.
 ### Open the screen
 
 In the commit list press `b` for branches or `t` for tags. It is one
-screen with three lists: local branches, remote branches, tags. They are
-views `2`, `3` and `4` of the numbered views in the first line of the
-screen, so `2`, `3` or `4` opens them from the commit list, from staging
-and from the stashes as well.
+screen with three lists: local branches, remote branches, tags. In the
+first line of the screen the branches are view `2` and the tags view `3`,
+so `2` or `3` opens them from the commit list, from staging and from the
+stashes as well. Local and remote branches share `2`: the title of the
+list names both, the one on screen in brackets and then in words
+(`[Local 4]  Remote 12 · Local branches`),
+and `2` or `b` pressed again, or a click on the other name, shows the
+other one. From another view `2` / `b` always open the local ones.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
-┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
+│ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
+┌ [Local 4]  Remote 2 · Local branches · sort: updated ─────────────────────┐┌ feature/search · last 3 commits ───────────┐
 │    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
 │  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
 │>   feature/search   2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2       │└─────────────────────────────────────────────┘
@@ -96,7 +100,7 @@ On main. Previous: release/0.4.
 commit subject; case does not matter. The list narrows with each letter.
 
 ```text
-┌ Local branches (2 of 14) · filter: search ned · sort: updated ────────────┐
+┌ [Local]  Remote · Local branches · filter: search ned · sort: updated ────┐
 │>   feature/search     2026-11-25 23:29  Ned Flanders   ↑1 ↓0     no +2    │
 │    feature/search-ui  2026-11-12 16:02  Ned Flanders   =         yes      │
 └───────────────────────────────────────────────────────────────────────────┘
@@ -190,9 +194,10 @@ The cursor stays on its ref when the order changes.
 | `.` on the commits, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject, copy the diff (once it is read) · `apply`: cherry-pick · `find`: filter the commits |
 | `B`, `T`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
 | `f`, `w`, `X` | fetch, push, delete on the remote — see [Remote](#remote) |
-| `2` `3` `4` | local branches / remote branches / tags |
+| `2`, `b` | branches; pressed here: the other of local / remote (also a click on its name in the title of the list) |
+| `3`, `t` | tags |
 | `←` `→` | previous / next view, around both ends; a click on a name in the first line goes there |
-| `1`, `5`, `6` | commit list / staging / stashes: the numbered views work from every one of them |
+| `1`, `4`, `5` | commit list / staging / stashes: the numbered views work from every one of them |
 | `j`/`k`, `↑`/`↓`, `PgDn`/`PgUp`, `p`/`P`, `g`/`G` | the pane that has the focus: move in the list, select a commit, scroll the changes |
 | mouse drag on a border | resize: list / right panes, commits / changes, details; saved on quit (`splits.refs`) |
 | `Tab` | focus: list / commits / files / changes of the selected commit |
@@ -572,7 +577,7 @@ need one fails with git's message instead.
 `f` asks nothing: it only updates what this repository knows about the
 remotes. The status line then says `Fetched: 2 updated, 1 new, 0 pruned.`
 The title of the remote list says how fresh it is —
-`Remote branches (19) · sort: updated · fetched 3 h ago (f)` — because
+`Local 14  [Remote 19] · Remote branches · sort: updated · fetched 3 h ago (f)` — because
 that list is only as true as the last fetch.
 
 ### Pull
@@ -731,7 +736,7 @@ flowchart TD
     P -- does not apply --> R2[Pull done; your changes stay in the stash list, S shows them]
 ```
 
-- Resolving is done in your editor. Staging (`5`) lists the files in
+- Resolving is done in your editor. Staging (`4`) lists the files in
   conflict first, marked `[U] … conflict`; `Space` on one marks it
   resolved (`git add`).
 - While a pull is unfinished every view says so on its status line:
@@ -826,7 +831,7 @@ The undo list (key `u`, from every view) shows everything that is recorded, newe
 can be undone on its own, in any order:
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  Enter: undo the selected change  U: undo the newest  x: forget  X: forget all
+│ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  Enter: undo the selected change  U: undo the newest  x: forget  X: forget all
 ┌ Undo (4 of at most 20 kept) ───────────────────────────────────────────────────────────────────────┐
 │> 2 min ago   Deleted branch feature/search    can undo: Recreates feature/search at 7c1d2aa.      │
 │  10 min ago  Renamed done to finished         can undo: Renames it back to done.                  │

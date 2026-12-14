@@ -25,7 +25,7 @@
     {
       title: "The commit list",
       more: [
-        { label: "Views", link: "../README.md#views-1--7" },
+        { label: "Views", link: "../README.md#views-1--6" },
         { label: "Changed files beside the diff", link: "../README.md#changed-files-beside-the-diff" },
         { label: "ghh on the Linux kernel", link: "../README.md#ghh-on-the-linux-kernel-some-stats" },
         { label: "Stats for nerds", link: "STATS-FOR-NERDS.md" },
@@ -171,7 +171,7 @@
         {
           id: "staging",
           title: "Stage files and commit",
-          keys: "`s` or `5`, `Space`, `a` `A`, `Enter`, `W`",
+          keys: "`s` or `4`, `Space`, `a` `A`, `Enter`, `W`",
           text: "The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits; `W` stashes the changes instead.",
           stills: [
             { file: "staging.png", alt: "Staging: files in groups, the diff of one, counters" },
@@ -218,7 +218,7 @@
         {
           id: "stashes",
           title: "Look into stashes, apply or drop them",
-          keys: "`S` or `6`, `a` `p` `d`",
+          keys: "`S` or `5`, `a` `p` `d`",
           text: "The stashes view lists every stash with what it holds. `a` applies one and keeps it, `p` applies and removes it, `d` deletes it — that one asks first, with No as the default.",
           stills: [{ file: "stashes.png", alt: "Stashes: the list and the changes of the selected stash" }],
           scene: "stashes",
@@ -247,7 +247,7 @@
         {
           id: "branches",
           title: "Local branches, remote branches and tags as lists",
-          keys: "`2` `3` `4` (or `b`, `t`), `O`",
+          keys: "`2` (again: local / remote) `3` (or `b`, `t`), `O`",
           text: "Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.",
           stills: [
             { file: "branches-local.png", alt: "Local branches with upstream state and the Merged column" },
@@ -327,7 +327,7 @@
         {
           id: "pull-conflict",
           title: "A conflict that can wait, continue or be taken back",
-          keys: "`F`, `5`, `Space`",
+          keys: "`F`, `4`, `Space`",
           text: "A pull that stops on a conflict names the files. Resolve them in your editor, mark each resolved in staging with `Space`, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.",
           stills: [
             { file: "pull-conflict.png", alt: "Pull stopped on a conflict: continue, abort or decide later" },
@@ -450,7 +450,7 @@
       title: "Undo",
       more: [
         { label: "Undo", link: "BRANCHES-AND-TAGS.md#undo" },
-        { label: "Reflog", link: "../README.md#reflog-7" },
+        { label: "Reflog", link: "../README.md#reflog-6" },
       ],
       features: [
         {
@@ -468,7 +468,7 @@
         {
           id: "reflog",
           title: "Find a lost commit and bring it back",
-          keys: "`7`, `O`, `v`, `d`, `B` `T` `c`, `.`",
+          keys: "`6`, `O`, `v`, `d`, `B` `T` `c`, `.`",
           text: "The reflog view lists where HEAD has been: every commit, amend, reset, switch and rebase, newest first, with what the selected entry's commit changed beside it. A commit that no branch or tag reaches any more — amended away, reset away, on a deleted branch — is marked; `O` shows only those. `B` puts a branch on the entry's commit, `T` a tag, `c` cherry-picks it. `N` reads the reflog of a branch or of the stash, and the `.` menu can put a branch back to an entry, after a question that names the commits leaving it.",
           stills: [
             { file: "reflog.png", alt: "Reflog: where HEAD has been, lost commits marked, the changes of the selected entry" },

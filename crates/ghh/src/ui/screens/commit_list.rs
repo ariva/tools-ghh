@@ -1945,7 +1945,7 @@ mod screen_tests {
     fn first_line_names_the_views_and_the_keys() {
         let mut app = labeled("draw-title");
         let rows = screen(&mut app, 200, 22);
-        for part in ["ghh", "1 List", "2 Local", "h/?: help", "/: search", "v: diff", "e: edit", "C: squash", "E: move"] {
+        for part in ["ghh", "1 List", "2 Branches", "h/?: help", "/: search", "v: diff", "e: edit", "C: squash", "E: move"] {
             assert!(rows[0].contains(part), "{part:?} not in {:?}", rows[0]);
         }
         let narrow = screen(&mut app, 80, 22);

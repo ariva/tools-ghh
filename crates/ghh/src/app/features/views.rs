@@ -1,8 +1,8 @@
-//! The numbered views: `1` commit list, `2` local branches, `3` remote
-//! branches, `4` tags, `5` staging, `6` stashes, `7` reflog; `i` the list
-//! of repositories, `u` undo list and `o` options have a letter only. A
-//! key pressed in any of them goes straight to another, leaving the
-//! current one the way its `Esc` does.
+//! The numbered views: `1` commit list, `2` branches (local and remote,
+//! two views behind one item of the strip), `3` tags, `4` staging,
+//! `5` stashes, `6` reflog; `i` the list of repositories, `u` undo list
+//! and `o` options have a letter only. A key pressed in any of them goes
+//! straight to another, leaving the current one the way its `Esc` does.
 
 use crate::app::App;
 use crate::app::features::diff_files::SideFocus;
@@ -20,17 +20,31 @@ pub const VIEWS: [&str; 10] = [
     "List", "Local", "Remote", "Tags", "Staging", "Stashes", "Undo", "Options", "Repos", "Reflog",
 ];
 
-/// Key of each view, by its number, as the strip shows it. Undo,
-/// Options and Repositories have a letter and no digit.
-pub const VIEW_KEYS: [char; 10] = ['1', '2', '3', '4', '5', '6', 'u', 'o', 'i', '7'];
+/// Key of each view, by its number, as the strip shows it. Local and
+/// Remote share `2`, the key of Branches. Undo, Options and Repositories
+/// have a letter and no digit.
+pub const VIEW_KEYS: [char; 10] = ['1', '2', '2', '3', '4', '5', 'u', 'o', 'i', '6'];
 
 /// The views in the order of the strip: the digits, then Repositories,
-/// Undo, Options last.
-pub const STRIP_ORDER: [usize; 10] = [1, 2, 3, 4, 5, 6, 10, 9, 7, 8];
+/// Undo, Options last. Remote (3) has no item of its own: it is the
+/// other half of Branches, the item of view 2.
+pub const STRIP_ORDER: [usize; 9] = [1, 2, 4, 5, 6, 10, 9, 7, 8];
 
-/// The view (1-10) the key the strip shows goes to.
+/// The view (1-10) the key the strip shows goes to. `2` is Local here;
+/// pressed in Local it is Remote (`App::branches_view`).
 pub fn view_of_key(key: char) -> Option<usize> {
     VIEW_KEYS.iter().position(|k| *k == key).map(|i| i + 1)
+}
+
+/// The view whose strip item stands for `view`: Remote is drawn and
+/// clicked as Branches, the item of Local.
+pub(crate) fn strip_item(view: usize) -> usize {
+    if view == 3 { 2 } else { view }
+}
+
+/// What the strip calls the item of `view`.
+pub(crate) fn strip_label(view: usize) -> &'static str {
+    if view == 2 { "Branches" } else { VIEWS[view - 1] }
 }
 
 /// What a click on the first screen row hits.
@@ -241,6 +255,8 @@ impl App {
                     ("h/?: help", true),
                     ("Enter: switch", true),
                     ("-: previous", true),
+                    ("b: remote", view == 2),
+                    ("b: local", view == 3),
                     ("/: filter", true),
                     ("c: cherry-pick", true),
                     ("B: new branch", true),
@@ -396,7 +412,7 @@ impl App {
         // and a focus that moved without a key.)
         let same_pane = self.hints_pane == (view, self.hint_pane(view));
         let page = if same_pane { self.hints_page } else { 0 };
-        crate::app::layout::title_layout(view, &self.strip_views(), &self.view_hints(view), width, page)
+        crate::app::layout::title_layout(strip_item(view), &self.strip_views(), &self.view_hints(view), width, page)
     }
 
     /// The views the strip names, in its order. Options, Undo and Reflog can be
@@ -470,6 +486,8 @@ impl App {
             return false;
         };
         match hit {
+            // "2 Branches" is clicked as its key is pressed.
+            TitleHit::View(2) => self.switch_view_to(self.branches_view()),
             TitleHit::View(view) => self.switch_view_to(view),
             TitleHit::PreviousHints => self.page_hints_in(width, false),
             TitleHit::NextHints => self.page_hints_in(width, true),
@@ -532,11 +550,11 @@ impl App {
     }
 
     /// The letter shortcuts of the views, the same from every one of them:
-    /// `b` local branches, `t` tags, `s` staging, `S` stashes, `u` undo,
+    /// `b` branches, `t` tags, `s` staging, `S` stashes, `u` undo,
     /// `o` options, `i` repositories.
     pub(crate) fn switch_view_by_letter(&mut self, letter: char) {
         let (target, name) = match letter {
-            'b' => (2, "commit_list.action.enter_refs"),
+            'b' => (self.branches_view(), "commit_list.action.enter_refs"),
             't' => (4, "commit_list.action.enter_refs"),
             's' => (5, "commit_list.action.enter_staging"),
             'S' => (6, "commit_list.action.enter_stash"),
@@ -558,7 +576,10 @@ impl App {
             return;
         };
         // The strip as it is drawn: a view left out of it is stepped over.
-        let strip = self.strip_views();
+        // Branches is two steps, Local then Remote.
+        let strip: Vec<usize> = (self.strip_views().into_iter())
+            .flat_map(|view| if view == 2 { vec![2, 3] } else { vec![view] })
+            .collect();
         let Some(at) = strip.iter().position(|view| *view == current) else {
             return;
         };
@@ -569,9 +590,17 @@ impl App {
     /// A digit key in one of the views. Callers hand it over only where a
     /// digit is a key, not text.
     pub(crate) fn switch_view(&mut self, digit: char) {
-        if let Some(target) = view_of_key(digit) {
-            self.switch_view_to(target);
+        match view_of_key(digit) {
+            Some(2) => self.switch_view_to(self.branches_view()),
+            Some(target) => self.switch_view_to(target),
+            None => {}
         }
+    }
+
+    /// The view (2 Local or 3 Remote) the key of Branches goes to: Local,
+    /// and from Local the other one.
+    pub(crate) fn branches_view(&self) -> usize {
+        if self.current_view() == Some(2) { 3 } else { 2 }
     }
 
     /// Go to view `target` (1-10): by digit, letter, arrow or a click on the
@@ -675,28 +704,28 @@ mod tests {
     }
 
     /// Undo and Options have a letter and no digit: `u` and `o`, the last
-    /// two of the strip. `9` and `0` are keys of no view.
+    /// two of the strip. `7` … `0` are keys of no view.
     #[test]
     fn undo_and_options_are_on_letters_and_last_in_the_strip() {
         let (mut app, dir) = app("views-zero");
-        for from in ['1', '2', '5', '6'] {
+        for from in ['1', '2', '4', '5'] {
             press(&mut app, from);
             press(&mut app, 'o');
             assert_eq!(app.current_view(), Some(8), "o in view {from}");
             press(&mut app, 'u');
             assert_eq!(app.current_view(), Some(7), "u in view {from}");
         }
-        for (key, view) in [('7', 10), ('i', 9)] {
+        for (key, view) in [('6', 10), ('i', 9)] {
             press(&mut app, key);
             assert_eq!(app.current_view(), Some(view), "{key}");
         }
         press(&mut app, '1');
-        for key in ['8', '9', '0'] {
+        for key in ['7', '8', '9', '0'] {
             press(&mut app, key);
             assert_eq!(app.current_view(), Some(1), "{key} is the key of no view");
         }
         let labels: Vec<String> = app.title_layout(200).strip.into_iter().map(|(label, ..)| label).collect();
-        assert_eq!(labels[6..], ["7 Reflog", "i Repos", "u Undo", "o Options"]);
+        assert_eq!(labels[5..], ["6 Reflog", "i Repos", "u Undo", "o Options"]);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -717,7 +746,7 @@ mod tests {
         };
         assert_eq!(
             labels(&app),
-            ["1 List", "2 Local", "3 Remote", "4 Tags", "5 Staging", "6 Stashes", "i Repos"]
+            ["1 List", "2 Branches", "3 Tags", "4 Staging", "5 Stashes", "i Repos"]
         );
         press(&mut app, 'i');
         app.process_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
@@ -743,7 +772,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
-    /// Every view from every other one, by its number.
+    /// Every view from every other one, by its key. `2` in Branches is
+    /// the other half of it.
     #[test]
     fn digits_switch_between_all_views() {
         let dir = repo("views");
@@ -753,14 +783,13 @@ mod tests {
         assert_eq!(app.current_view(), Some(1));
         for from in VIEW_KEYS {
             for to in VIEW_KEYS {
+                // From the list: `2` pressed in Branches is not Local.
+                press(&mut app, '1');
                 press(&mut app, from);
                 assert_eq!(app.current_view(), view_of_key(from));
                 press(&mut app, to);
-                assert_eq!(
-                    app.current_view(),
-                    view_of_key(to),
-                    "{from} -> {to}"
-                );
+                let there = if (from, to) == ('2', '2') { Some(3) } else { view_of_key(to) };
+                assert_eq!(app.current_view(), there, "{from} -> {to}");
                 // One screen on top of the list at most; nothing piles up.
                 assert!(app.nav.depth() <= 2, "{from} -> {to}");
                 let open = [
@@ -852,13 +881,13 @@ mod tests {
         app.status_message = Some("Full history loaded in 0.10s: 3 commits.".into());
 
         // Stashes says its own on the way in; the list's line waits.
-        press(&mut app, '6');
+        press(&mut app, '5');
         assert_eq!(said(&app), "No stashes.");
         // Back by Esc, by the digit, by an arrow: the list's line is back.
         app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(app.current_view(), Some(1));
         assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
-        press(&mut app, '6');
+        press(&mut app, '5');
         press(&mut app, '1');
         assert_eq!(said(&app), "Full history loaded in 0.10s: 3 commits.");
 
@@ -909,7 +938,7 @@ mod tests {
     #[test]
     fn what_the_load_says_waits_for_the_commit_list() {
         let (mut app, dir) = app("views-status-load");
-        press(&mut app, '6');
+        press(&mut app, '5');
         assert_eq!(app.status_message.as_deref(), Some("No stashes."));
         // The background step of a turn of the loop, as the load ends.
         let before = app.status_message.clone();
@@ -1003,7 +1032,7 @@ mod tests {
         let wide = app.title_layout(400);
         assert_eq!((wide.pages, wide.prev, wide.next), (1, None, None));
         assert_eq!(wide.hints.len(), all.len());
-        assert_eq!(wide.strip[1].0, "2 Local");
+        assert_eq!(wide.strip[1].0, "2 Branches");
 
         for width in [160u16, 120, 99, 80, 60] {
             app.hints_page = 0;
@@ -1046,14 +1075,14 @@ mod tests {
             assert_eq!(app.hints_page, 0);
         }
 
-        // Narrow: all ten views stay, only the current one is named.
+        // Narrow: every item of the strip stays, only the current one is named.
         let narrow = app.title_layout(80);
         let labels: Vec<&str> = narrow
             .strip
             .iter()
             .map(|(label, ..)| label.as_str())
             .collect();
-        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "7", "i", "u", "o"]);
+        assert_eq!(labels, ["1 List", "2", "3", "4", "5", "6", "i", "u", "o"]);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -1132,14 +1161,14 @@ mod tests {
         assert!(has(&app, "Enter: switch"), "hidden panes: the list's keys");
 
         // Staging: the diff.
-        press(&mut app, '5');
+        press(&mut app, '4');
         assert!(has(&app, "Space: toggle") && has(&app, "/: find a file"));
         app.staging.as_mut().unwrap().focus = StagingFocus::Diff;
         framed(&app);
         assert!(!has(&app, "Space: toggle") && has(&app, "Esc: back to the file list"));
 
         // Stashes and Undo: files and changes.
-        press(&mut app, '6');
+        press(&mut app, '5');
         assert!(has(&app, "d: drop"));
         app.stash.as_mut().unwrap().focus = SideFocus::Changes;
         framed(&app);
@@ -1196,7 +1225,7 @@ mod tests {
     fn clicking_the_title_switches_views_and_pages_hints() {
         let (mut app, dir) = app("views-click");
         for width in [240u16, 80] {
-            for view in [3, 6, 2, 7, 8, 5, 4, 1] {
+            for view in [6, 2, 7, 8, 5, 4, 1] {
                 let item = STRIP_ORDER.iter().position(|v| *v == view).unwrap();
                 let start = app.title_layout(width).strip[item].1;
                 assert!(app.click_title(start, width));
@@ -1204,7 +1233,13 @@ mod tests {
                 // Now it is the current view: its item may be wider.
                 let end = app.title_layout(width).strip[item].2;
                 assert!(app.click_title(end - 1, width));
-                assert_eq!(app.base_view(), view, "last column, width {width}");
+                // Branches clicked while open: its other half, as its key.
+                let again = if view == 2 { 3 } else { view };
+                assert_eq!(app.base_view(), again, "last column, width {width}");
+                if view == 2 {
+                    assert!(app.click_title(start, width));
+                    assert_eq!(app.base_view(), 2, "and back");
+                }
             }
         }
         // The divider and a hint are not buttons.
@@ -1224,7 +1259,7 @@ mod tests {
         // Another view starts on its first page.
         app.page_hints_in(120, true);
         assert_eq!(app.hints_page, 1);
-        press(&mut app, '5');
+        press(&mut app, '4');
         assert_eq!(app.hints_page, 0);
 
         // Through the mouse router: row 0 only, never under a popup.
@@ -1241,9 +1276,9 @@ mod tests {
         // may report one even in a test run); use the same width here.
         let width = App::screen_area().map_or(u16::MAX, |area| area.width);
         let full = app.title_layout(width);
-        click(&mut app, full.strip[3].1, 1);
+        click(&mut app, full.strip[2].1, 1);
         assert_eq!(app.base_view(), 5, "one row lower is not the title");
-        click(&mut app, full.strip[3].1, 0);
+        click(&mut app, full.strip[2].1, 0);
         assert_eq!(app.base_view(), 4);
         arrow(&mut app, KeyCode::Char('T'));
         assert!(matches!(app.mode(), Mode::RefChoice));
@@ -1299,7 +1334,9 @@ mod tests {
                 press(&mut app, from);
                 assert_eq!(app.current_view(), view_of_key(from));
                 press(&mut app, letter);
-                assert_eq!(app.current_view(), Some(view), "{letter} from view {from}");
+                // `b` in Branches: its other half.
+                let there = if (from, letter) == ('2', 'b') { 3 } else { view };
+                assert_eq!(app.current_view(), Some(there), "{letter} from view {from}");
                 assert!(app.nav.depth() <= 2);
             }
         }
@@ -1344,7 +1381,7 @@ mod tests {
         // Staging: a stages all, A unstages all, u leaves for the Undo view.
         std::fs::write(dir.join("b.txt"), "edited\n").unwrap();
         std::fs::write(dir.join("new.txt"), "x\n").unwrap();
-        press(&mut app, '5');
+        press(&mut app, '4');
         let staged = |app: &App| {
             let staging = app.staging.as_ref().unwrap();
             staging
@@ -1368,7 +1405,7 @@ mod tests {
             Some(7),
             "u is the Undo view, not unstage"
         );
-        press(&mut app, '5');
+        press(&mut app, '4');
         app.finish_staging_reading();
         assert_eq!(staged(&app), 2, "nothing was unstaged by u");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -1402,7 +1439,7 @@ mod tests {
         assert_eq!(app.splits, Splits::DEFAULT);
 
         // Stashes: list | changes, and the details under them.
-        press(&mut app, '6');
+        press(&mut app, '5');
         let (list, diff, details) = app.stash_regions().unwrap();
         drag(&mut app, (diff.x, list.y + 2), (100, list.y + 2));
         drag(&mut app, (5, details.y), (5, details.y - 3));
@@ -1431,11 +1468,11 @@ mod tests {
         drag(&mut app, (5, details.y), (5, details.y - 2));
         assert_eq!(app.splits.refs.details_height, 10);
         // The same sizes in the three lists of that screen.
-        press(&mut app, '4');
+        press(&mut app, '3');
         assert_eq!(app.refs_regions().unwrap().0.width, 80);
 
         // Staging: list | diff.
-        press(&mut app, '5');
+        press(&mut app, '4');
         let (list, diff, _) = app.staging_regions().unwrap();
         drag(&mut app, (diff.x, list.y + 1), (48, list.y + 1));
         assert_eq!(app.splits.staging.list_pct, 30);
@@ -1448,7 +1485,7 @@ mod tests {
         );
         assert_eq!(app.splits.stashes.list_pct, 62);
         // A drag past the end stops at the limits.
-        press(&mut app, '6');
+        press(&mut app, '5');
         let (list, diff, _) = app.stash_regions().unwrap();
         drag(&mut app, (diff.x, list.y + 2), (159, list.y + 2));
         assert_eq!(app.splits.stashes.list_pct, 85);
@@ -1478,20 +1515,19 @@ mod tests {
         press(&mut app, 'v');
         assert!(!refs_side(&app));
         // Remote and tags are not touched by it.
-        press(&mut app, '3');
+        press(&mut app, '2');
         assert!(refs_side(&app), "remote has its own");
-        press(&mut app, '4');
+        press(&mut app, '3');
         assert!(refs_side(&app), "tags too");
         press(&mut app, 'v');
         press(&mut app, '2');
         assert!(!refs_side(&app), "local is still hidden");
-        // Through every other view and back, by every way in.
-        for away in ['1', '5', '6', 'u'] {
+        // Through every other view and back.
+        for away in ['1', '4', '5', 'u'] {
             press(&mut app, away);
             press(&mut app, '2');
             assert!(!refs_side(&app), "local after view {away}");
-            press(&mut app, away);
-            press(&mut app, '3');
+            press(&mut app, '2');
             assert!(refs_side(&app), "remote after view {away}");
         }
         press(&mut app, '1');
@@ -1510,8 +1546,9 @@ mod tests {
         press(&mut app, '1');
         press(&mut app, 'u');
         assert!(!undo_side(&app));
-        press(&mut app, '3');
-        assert!(refs_side(&app));
+        press(&mut app, 'b');
+        press(&mut app, 'b');
+        assert!(refs_side(&app), "remote");
 
         // A narrow terminal shows no side panes and changes no answer.
         crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 90, 40))));
@@ -1557,7 +1594,7 @@ mod tests {
         // A search with matches, and history still being read.
         app.search.matches = vec![0, 1, 2];
         app.history_loading = true;
-        for view in ['2', '3', '4', '6', 'u'] {
+        for view in ['2', '3', '5', 'u'] {
             app.history_loading = false; // views open only on a loaded list
             press(&mut app, '1');
             press(&mut app, view);
@@ -1613,7 +1650,7 @@ mod tests {
 
         // The views are still where a click finds them.
         let layout = app.title_layout(160);
-        let (_, start, _) = layout.strip[5].clone();
+        let (_, start, _) = layout.strip[4].clone();
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), start + 1, 0);
         assert_eq!(app.current_view(), Some(6));
         assert!(!app.show_about);
@@ -1728,7 +1765,7 @@ mod tests {
             std::fs::write(dir.join("b.txt"), format!("stashed {n}\n")).unwrap();
             run(&dir, &["stash", "-q"]);
         }
-        press(&mut app, '6');
+        press(&mut app, '5');
         key(&mut app, KeyCode::PageDown);
         let stash = app.stash.as_mut().unwrap();
         assert_eq!((stash.list_state.selected(), stash.diff_scroll), (Some(2), 0));
@@ -1782,7 +1819,7 @@ mod tests {
         // Staging opens while the history still loads, and the arrows go
         // on from it: no view is out of reach during a long load.
         app.history_loading = true;
-        press(&mut app, '5');
+        press(&mut app, '4');
         assert_eq!(app.current_view(), Some(5), "staging does not wait for the history");
         app.process_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         assert_eq!(app.current_view(), Some(6), "on to the stashes");

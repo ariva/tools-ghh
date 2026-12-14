@@ -101,7 +101,7 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
     put(&mut spans, layout.name.1 + 1, "\u{2502}".into(), quiet);
     // ── Strip of views: the one on screen black on cyan ──
     for (index, (text, start, _)) in layout.strip.iter().enumerate() {
-        let style = if layout.views.get(index) == Some(&current) {
+        let style = if layout.views.get(index) == Some(&crate::app::features::views::strip_item(current)) {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)

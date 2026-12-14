@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--7) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-7) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -117,14 +117,14 @@ ghh ~/dev/some-repo
 `--path <dir>` (and its alias `--repo`) remain supported for existing scripts;
 passing both the positional path and `--path` is an error.
 
-## Views (`1` … `7`)
+## Views (`1` … `6`)
 
 The first line of the screen lists the views, each with its key; the key goes
 straight to the view, from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  …keys of the pane that has the focus…
+│ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  …keys of the pane that has the focus…
 ```
 
 The keys named after the views are those of the pane that has the focus.
@@ -138,17 +138,24 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
 | Key | View | Also |
 |---|---|---|
 | `1` | commit list | `Esc` from the others |
-| `2` | local branches | `b` |
-| `3` | remote branches | |
-| `4` | tags | `t` |
-| `5` | staging | `s`; `Enter` on row 0 of the commit list |
-| `6` | stashes | `S` |
-| `7` | reflog: where HEAD or a branch has been, and the ways back | |
+| `2` | branches: local and remote, two lists behind one name | `b` |
+| `3` | tags | `t` |
+| `4` | staging | `s`; `Enter` on row 0 of the commit list |
+| `5` | stashes | `S` |
+| `6` | reflog: where HEAD or a branch has been, and the ways back | |
 | `i` | repositories: open another one in this ghh | |
 | `u` | undo list: every recorded change | |
 | `o` | options: every setting, changed there | |
 
-`8`, `9` and `0` are keys of no view.
+`7`, `8`, `9` and `0` are keys of no view.
+
+Branches is two lists, local and remote. The title of the list names both,
+the one on screen in brackets, each with its count:
+`┌ [Local 4]  Remote 12 · Local branches · sort: updated ─`, the list on
+screen named in words after the two names. `2` or `b` pressed inside
+Branches shows the other one, and so does a click on its name in that
+title. From another view `2` / `b` always open the local ones. `→` and `←` go through both: List, Local, Remote, Tags.
+A pane too narrow for all of it drops the counts first, then the words; the two names stay.
 
 - Every view has its own status line (the last row of the screen): what
   the commit list said — `Full history loaded in 5.89s: …`, the result of
@@ -170,11 +177,11 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
   them the line ends in `…›`. `>` or a click on it shows the next ones,
   `<` or a click on `‹…` the ones before. `h` lists every key in any case.
 - Below 110 columns the views are their keys with only the current one named
-  (`1 List 2 3 4 5 6 7 i u o`), which leaves the room to the keys. All ten stay
+  (`1 List 2 3 4 5 6 i u o`), which leaves the room to the keys. All of them stay
   clickable.
 - Options, Undo and Reflog can be left out of that line (`menu.options`,
   `menu.undo`, `menu.reflog` in the settings, or the three lines under Looks in the
-  Options view). Their keys still open them — `o`, `u`, `7` —
+  Options view). Their keys still open them — `o`, `u`, `6` —
   the arrows step over them, and a view left out is named in the line for
   as long as it is open.
 - Leaving a view by its key is the same as leaving it with `Esc`.
@@ -184,7 +191,7 @@ selected commit, `f`, the digits) are not repeated; `h` lists them all.
   clicks on the first line do nothing there either.
 - In the commit list `←` / `→` used to collapse and expand a merge; that is
   `Space` now, the arrows change the view.
-- `5` waits for the history like `s` does: while it is still loading the
+- `4` waits for the history like `s` does: while it is still loading the
   status line says so and the view stays.
 
 ## Find the PR merge of any commit (`m`)
@@ -755,11 +762,12 @@ for it.
 ## Branches and tags (`b`, `t`)
 
 `b` in the commit list opens the branches, `t` the tags: one screen with
-three lists — local branches, remote branches, tags (`2` `3` `4`, see
-[Views](#views-1--7)).
+three lists — local branches, remote branches (`2`, and `2` again for
+the other one), tags (`3`, see
+[Views](#views-1--6)).
 
 ```text
-┌ Local branches (4) · sort: updated ───────────────────────────────────────┐┌ feature/search · last 3 commits ───────────┐
+┌ [Local 4]  Remote 2 · Local branches · sort: updated ─────────────────────┐┌ feature/search · last 3 commits ───────────┐
 │    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
 │  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
 │>   feature/search   2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2       ││  1471cb0 2026-11-20 09:10 Arunas root commit│
@@ -998,7 +1006,7 @@ details", the whole text of the pane. Pop and drop
 verify the `stash@{n}` still points at the listed stash before acting, so a stash
 added from another terminal can't make them hit the wrong one.
 
-## Reflog (`7`)
+## Reflog (`6`)
 
 Git notes every move of HEAD and of each branch: a commit, an amend, a
 checkout, a reset, every step of a rebase, a pull. That is the reflog, and
@@ -1040,7 +1048,7 @@ the bottom who did it, the commit now and the commit before.
 | `O` | only the entries whose commit is on no branch, tag or stash / all |
 | `d` | changes pane: what the *entry* changed (the commit before against its own — an amend, a whole rebase, a pull, a reset as one diff) / the changes of its commit |
 | `v` | hide / show the files and changes beside the list (`side_panes.reflog`); remembered, also after a restart. Hidden, they are not read; `d` shows them again |
-| `N` | the reflog of the next ref: HEAD, the checked-out branch, the branch last selected in view `2`, the stash |
+| `N` | the reflog of the next ref: HEAD, the checked-out branch, the branch last selected in the local branches, the stash |
 | `/` | filter the entries: words of the kind, the text, the subject, the date or the hash. In the files and the changes it is their own search, as everywhere |
 | `B` / `T` | new branch / new tag at the commit of the entry |
 | `c` | cherry-pick that commit into the checked-out branch (asks first) |
@@ -1158,7 +1166,7 @@ Every key of the settings files: [docs/SETTINGS.md](docs/SETTINGS.md).
 last on top, and opens another one without leaving ghh:
 
 ```text
-│ ghh │ 1 List  2 Local  3 Remote  4 Tags  5 Staging  6 Stashes  7 Reflog  i Repos  u Undo  o Options  │  h/?: help  Enter: open  a: add  …›
+│ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  h/?: help  Enter: open  a: add  …›
 ┌ Repositories (3) ──────────────────────────────────────────────┐┌ develop · last 30 commits ───────────────┐
 │ !* tools-ghh   main      just now   ~/dev/ariva/repos/tools-ghh ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
 │> !  ariva-tools develop   3 h ago    ~/dev/ariva-tools           ││  9f8e7d6 2026-12-04 11:02 You  add the… │
@@ -1474,7 +1482,7 @@ the list of repositories `!` before the name says which ones have a
 living shell.
 
 It is a shell: a command can change or delete anything, ghh asks
-nothing before it and `u` does not undo it. The reflog view (`7`) shows
+nothing before it and `u` does not undo it. The reflog view (`6`) shows
 where HEAD was.
 
 Limits: no mouse clicks for programs inside the popup and no selection

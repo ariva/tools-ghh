@@ -1465,7 +1465,7 @@ mod switch_tests {
             assert!(app.shell_shown());
             app.process_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
         }
-        press(&mut app, '6');
+        press(&mut app, '5');
         app.switch_request = Some(two.clone());
         assert!(switch_repository(&mut app, &opening));
         assert_eq!(app.repo_path, two);

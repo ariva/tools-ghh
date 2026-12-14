@@ -349,7 +349,7 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Bool,
         default: "yes",
         at_once: true,
-        text: "Name the Reflog view in the strip of the first line. Hidden, 7 still opens it, and it is named while it is open.",
+        text: "Name the Reflog view in the strip of the first line. Hidden, 6 still opens it, and it is named while it is open.",
     },
     Setting {
         key: "splits.list_pct",

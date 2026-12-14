@@ -94,7 +94,7 @@ impl StashState {
 }
 
 impl App {
-    /// Open the stash view (`6` or `S`). An empty list opens too and says so.
+    /// Open the stash view (`5` or `S`). An empty list opens too and says so.
     pub(crate) fn enter_stash(&mut self) {
         match StashState::new(&self.repo_path) {
             Ok(state) => {
@@ -333,7 +333,7 @@ mod tests {
         let mut app = App::new(dir.clone(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('6'));
+        press(&mut app, KeyCode::Char('5'));
         (app, dir)
     }
 
@@ -380,7 +380,7 @@ mod tests {
         let mut app = App::new(bare, true);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('6'));
+        press(&mut app, KeyCode::Char('5'));
         assert!(matches!(app.mode(), Mode::Stash), "{:?}", app.status_message);
         assert_eq!(
             status(&app),
@@ -529,7 +529,7 @@ mod tests {
         let mut app = App::new(dir.clone(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('6'));
+        press(&mut app, KeyCode::Char('5'));
         fn stash(app: &App) -> &StashState {
             app.stash.as_ref().unwrap()
         }
@@ -646,7 +646,7 @@ mod tests {
         let mut app = App::new(dir.clone(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('6'));
+        press(&mut app, KeyCode::Char('5'));
         press(&mut app, KeyCode::Char('a'));
         assert!(dir.join("added.txt").exists() && dir.join("loose.txt").exists(), "{}", status(&app));
 

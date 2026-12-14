@@ -615,7 +615,7 @@ fn default_stash_name(repo_path: &std::path::Path) -> String {
 // ── App impl: staging mode ────────────────────────────────────────────────────
 
 impl App {
-    /// Open the staging view (`5`, `s`). Opens at once with the last known
+    /// Open the staging view (`4`, `s`). Opens at once with the last known
     /// list of files; a fresh reading follows in the background.
     pub(crate) fn enter_staging(&mut self) {
         // The last reading of the repository watch is shown at once; a
@@ -1071,7 +1071,7 @@ impl App {
         let stop = match (job.job.can_stop(), self.mode()) {
             (false, _) => "",
             (true, Mode::Staging) => "  Esc: stop",
-            (true, _) => "  (5: staging, Esc there stops it)",
+            (true, _) => "  (4: staging, Esc there stops it)",
         };
         Some(format!("{}\u{2026}{files} {} s{stop}", job.work.doing(), ran.as_secs()))
     }
@@ -2383,7 +2383,7 @@ mod tests {
         assert!(app.staging_job.is_some());
         assert_eq!(
             app.staging_job_note().as_deref(),
-            Some("Staging na.txt\u{2026} 3 s  (5: staging, Esc there stops it)")
+            Some("Staging na.txt\u{2026} 3 s  (4: staging, Esc there stops it)")
         );
         app.nav.push(Mode::Confirm(ConfirmAction::Quit, true));
         assert!(!press(&mut app, KeyCode::Enter));
@@ -2994,7 +2994,7 @@ mod tests {
         let mut app = App::new(dir.to_path_buf(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        key(&mut app, KeyCode::Char('5'));
+        key(&mut app, KeyCode::Char('4'));
         assert!(matches!(app.mode(), Mode::Staging), "{:?}", app.status_message);
         app.finish_staging_reading();
         app
@@ -3210,7 +3210,7 @@ mod tests {
         assert_eq!(files, ["a.txt"], "only what was staged");
         assert_eq!(app.commits.first().map(|c| c.message.as_str()), Some("change a"), "the list has it");
         // The rest is still uncommitted, and no message is left over.
-        key(&mut app, KeyCode::Char('5'));
+        key(&mut app, KeyCode::Char('4'));
         app.finish_staging_reading();
         assert_eq!(states(&app).len(), 2);
         assert_eq!(app.staging.as_ref().unwrap().commit_msg, "");
@@ -3263,7 +3263,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "during the merge\n").unwrap();
         run(&dir, &["add", "a.txt"]);
         let during = head(&dir);
-        key(&mut app, KeyCode::Char('5'));
+        key(&mut app, KeyCode::Char('4'));
         app.finish_staging_reading();
         assert!(!app.request_commit("message".into(), true));
         assert_eq!(said(&app), "A merge is in progress: no commit from here. Finish or abort it first.");

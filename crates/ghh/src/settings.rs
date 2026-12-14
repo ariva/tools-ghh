@@ -186,7 +186,7 @@ impl Default for ForcePush {
 }
 
 /// Which views the strip of the first line names. A view left out of it
-/// keeps its key (`o`, `u`, `7`) and is named while it is open.
+/// keeps its key (`o`, `u`, `6`) and is named while it is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Menu {

@@ -201,6 +201,49 @@ pub enum OnRemote {
     NoRemote,
 }
 
+/// Title of the list pane, in the pieces it is drawn and clicked by.
+pub(crate) struct ListTitle {
+    /// Local and Remote, the two halves of the Branches view, each a
+    /// thing to click. `None` in the tags.
+    pub names: Option<[String; 2]>,
+    /// The list on screen in words, "Local branches" or "Remote
+    /// branches", after the names. Empty in the tags and in a pane too
+    /// narrow for it.
+    pub label: &'static str,
+    /// What follows: filter, sort, age of the last fetch. In the tags
+    /// the whole title.
+    pub rest: String,
+}
+
+impl ListTitle {
+    /// Gap between the two names.
+    pub(crate) const GAP: &'static str = "  ";
+    /// What stands between the names and the label.
+    pub(crate) const BEFORE_LABEL: &'static str = " \u{b7} ";
+
+    fn width(&self) -> usize {
+        let names = self.names.as_ref().map_or(0, |[local, remote]| {
+            1 + local.chars().count() + Self::GAP.len() + remote.chars().count()
+        });
+        let label = match self.label {
+            "" => 0,
+            label => Self::BEFORE_LABEL.chars().count() + label.len(),
+        };
+        names + label + self.rest.chars().count()
+    }
+
+    /// Columns `[start, end)` of Local and of Remote, counted from the
+    /// left border of the pane.
+    pub(crate) fn zones(&self) -> Option<[(u16, u16); 2]> {
+        let [local, remote] = self.names.as_ref()?;
+        let len = |text: &str| text.chars().count() as u16;
+        // The corner of the border, then one space.
+        let local_end = 2 + len(local);
+        let remote_start = local_end + len(Self::GAP);
+        Some([(2, local_end), (remote_start, remote_start + len(remote))])
+    }
+}
+
 impl RefsState {
     /// The list is read here (one `for-each-ref`, 24 ms for a thousand
     /// refs on a 568k-commit repository); the expensive columns are not.
@@ -369,12 +412,58 @@ impl RefsState {
         self.entries.get(*self.rows.get(row)?)
     }
 
-    /// Refs of the group before the filter.
-    pub fn group_total(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|entry| entry.group == self.group)
-            .count()
+    /// Refs of `group` before the filter.
+    fn total_of(&self, group: RefGroup) -> usize {
+        self.entries.iter().filter(|entry| entry.group == group).count()
+    }
+
+    /// Title of the list pane for a pane `width` columns wide. Drawing
+    /// and the click on a name both read it.
+    pub(crate) fn list_title(&self, width: u16) -> ListTitle {
+        let count = |group: RefGroup| {
+            let total = self.total_of(group);
+            if group == self.group && !self.filter.is_empty() {
+                format!("{} of {total}", self.rows.len())
+            } else {
+                total.to_string()
+            }
+        };
+        let mut rest = String::new();
+        if !self.filter.is_empty() {
+            rest.push_str(&format!(" \u{b7} filter: {}", self.filter));
+        }
+        rest.push_str(&format!(" \u{b7} sort: {} ", self.sort.label()));
+        if self.group == RefGroup::Remote {
+            // The list is only as fresh as the last fetch: say when that was.
+            let fetched = match self.last_fetch.and_then(|at| at.elapsed().ok()) {
+                Some(ago) => format!("fetched {}", crate::app::features::undo::age_text(ago.as_secs())),
+                None => "never fetched here".to_string(),
+            };
+            rest.push_str(&format!("\u{b7} {fetched} (f) "));
+        }
+        if self.group == RefGroup::Tag {
+            return ListTitle { names: None, label: "", rest: format!(" Tags ({}){rest}", count(RefGroup::Tag)) };
+        }
+        // The one shown stands in brackets.
+        let names = |counted: bool| {
+            [(RefGroup::Local, "Local"), (RefGroup::Remote, "Remote")].map(|(group, name)| {
+                let text = if counted { format!("{name} {}", count(group)) } else { name.to_string() };
+                if group == self.group { format!("[{text}]") } else { text }
+            })
+        };
+        let label = if self.group == RefGroup::Local { "Local branches" } else { "Remote branches" };
+        let room = usize::from(width.saturating_sub(2));
+        // A pane too narrow for all of it: the counts go first, then the
+        // label; the names stay. What is still too long is cut at the
+        // right border.
+        let mut title = ListTitle { names: Some(names(true)), label, rest };
+        if title.width() > room {
+            title.names = Some(names(false));
+        }
+        if title.width() > room {
+            title.label = "";
+        }
+        title
     }
 
     /// Short name of the branch `git switch -` would go to.
@@ -1190,7 +1279,7 @@ mod tests {
 
         state.set_group(RefGroup::Tag);
         assert_eq!(names(&state), ["v1"]);
-        assert_eq!(state.group_total(), 1);
+        assert_eq!(state.total_of(state.group), 1);
     }
 
     #[test]
@@ -1468,7 +1557,8 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// `2`, `3`, `4` change the list inside the one screen. A list seen
+    /// `2` (local, again: remote) and `3` (tags) change the list inside
+    /// the one screen. A list seen
     /// for the first time starts on the checked-out branch where it has
     /// it, else on the first row; one seen before has the cursor where it
     /// was left.
@@ -1478,23 +1568,103 @@ mod tests {
         press(&mut app, KeyCode::Char('2'));
         assert_eq!(cursor(&app), "main", "the checked-out branch");
         go_to(&mut app, "topic");
-        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('2'));
         assert!(matches!(app.mode(), Mode::Refs));
         assert_eq!(refs(&app).group, RefGroup::Remote);
         let mut remote = names(refs(&app));
         remote.sort_unstable();
         assert_eq!(remote, ["origin/main", "origin/topic"]);
         assert_eq!(refs(&app).list_state.selected(), Some(0), "starts at the top");
-        assert_eq!(refs(&app).group_total(), 2);
+        assert_eq!(refs(&app).total_of(refs(&app).group), 2);
         press(&mut app, KeyCode::Char('j'));
         let remote_cursor = cursor(&app);
-        press(&mut app, KeyCode::Char('4'));
+        press(&mut app, KeyCode::Char('3'));
         assert_eq!(refs(&app).group, RefGroup::Tag);
         assert_eq!(refs(&app).list_state.selected(), Some(0));
         press(&mut app, KeyCode::Char('2'));
         assert_eq!((refs(&app).group, cursor(&app).as_str()), (RefGroup::Local, "topic"));
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!((refs(&app).group, cursor(&app)), (RefGroup::Remote, remote_cursor), "as it was left");
+        cleanup(&dir);
+    }
+
+    /// `2` and `b` pressed in Branches go to its other half; from another
+    /// view, the tags too, they open Local whichever half was shown last.
+    /// The arrows walk through both halves.
+    #[test]
+    fn the_key_of_branches_goes_to_its_other_half() {
+        let (mut app, dir) = app("refs-halves");
+        let group = |app: &App| app.refs.as_ref().map(|refs| refs.group);
+        for (key, half) in [('2', RefGroup::Local), ('2', RefGroup::Remote), ('b', RefGroup::Local), ('b', RefGroup::Remote)] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(group(&app), Some(half), "{key}");
+        }
+        assert_eq!(app.capture_session().view, 3, "a session names the half");
+        for key in ['2', 'b'] {
+            press(&mut app, KeyCode::Char('1'));
+            assert_eq!(group(&app), None);
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(group(&app), Some(RefGroup::Local), "{key} from the list");
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(group(&app), Some(RefGroup::Remote), "{key} again");
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(group(&app), Some(RefGroup::Local), "{key} after Esc in remote");
+            press(&mut app, KeyCode::Char(key));
+        }
         press(&mut app, KeyCode::Char('3'));
-        assert_eq!(cursor(&app), remote_cursor, "as it was left");
+        assert_eq!(group(&app), Some(RefGroup::Tag));
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(group(&app), Some(RefGroup::Local), "from the tags");
+
+        press(&mut app, KeyCode::Char('1'));
+        for (arrow, half) in [
+            (KeyCode::Right, Some(RefGroup::Local)),
+            (KeyCode::Right, Some(RefGroup::Remote)),
+            (KeyCode::Right, Some(RefGroup::Tag)),
+            (KeyCode::Left, Some(RefGroup::Remote)),
+            (KeyCode::Left, Some(RefGroup::Local)),
+            (KeyCode::Left, None),
+        ] {
+            press(&mut app, arrow);
+            assert_eq!(group(&app), half, "{arrow:?}");
+        }
+        cleanup(&dir);
+    }
+
+    /// The title of the list names both halves, the one shown in brackets,
+    /// with their counts. A pane too narrow for it keeps the names.
+    #[test]
+    fn the_title_names_both_halves_and_drops_the_counts_when_narrow() {
+        let (mut app, dir) = app("refs-title");
+        press(&mut app, KeyCode::Char('2'));
+        let title = refs(&app).list_title(100);
+        assert_eq!(title.names.as_ref().unwrap(), &["[Local 3]".to_string(), "Remote 2".to_string()]);
+        assert_eq!(title.zones(), Some([(2, 11), (13, 21)]));
+        assert_eq!((title.label, title.rest.as_str()), ("Local branches", " \u{b7} sort: updated "));
+        // Narrower: first without the counts, then without the label too.
+        let narrow = refs(&app).list_title(54);
+        assert_eq!(narrow.names.as_ref().unwrap(), &["[Local]".to_string(), "Remote".to_string()]);
+        assert_eq!(narrow.label, "Local branches");
+        assert_eq!(narrow.zones(), Some([(2, 9), (11, 17)]));
+        let narrower = refs(&app).list_title(40);
+        assert_eq!(narrower.names.as_ref().unwrap(), &["[Local]".to_string(), "Remote".to_string()]);
+        assert_eq!(narrower.label, "");
+
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "topic");
+        // The longest title there is: names, label, filter, sort, fetch.
+        let title = refs(&app).list_title(120);
+        assert_eq!(title.names.as_ref().unwrap(), &["Local 3".to_string(), "[Remote 1 of 2]".to_string()]);
+        assert_eq!(title.label, "Remote branches");
+        assert!(title.rest.starts_with(" \u{b7} filter: topic \u{b7} sort: "), "{}", title.rest);
+        press(&mut app, KeyCode::Esc);
+
+        press(&mut app, KeyCode::Char('3'));
+        let tags = refs(&app).list_title(100);
+        assert!(tags.names.is_none() && tags.zones().is_none() && tags.label.is_empty());
+        assert!(tags.rest.starts_with(" Tags (2) \u{b7} sort: "), "{}", tags.rest);
         cleanup(&dir);
     }
 
@@ -1578,7 +1748,7 @@ mod tests {
         press(&mut app, KeyCode::Char('/'));
         type_text(&mut app, "TOP");
         assert_eq!(refs(&app).rows.len(), 2, "case does not matter");
-        assert_eq!(refs(&app).group_total(), 4, "of 4");
+        assert_eq!(refs(&app).total_of(refs(&app).group), 4, "of 4");
         press(&mut app, KeyCode::Up);
         let first = cursor(&app);
         assert_eq!(refs(&app).list_state.selected(), Some(0));

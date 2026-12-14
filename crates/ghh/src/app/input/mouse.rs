@@ -1316,6 +1316,16 @@ impl App {
         };
         // Empty while the side panes are hidden.
         let (files_rect, patch_rect) = self.files_patch_regions().unwrap_or_default();
+        // A click on Local or Remote in the title of the list: that half
+        // of Branches. The one on screen stays.
+        if delta == 0 && mouse.row == list_rect.y {
+            let zones = self.refs.as_ref().and_then(|refs| refs.list_title(list_rect.width).zones());
+            let column = mouse.column.saturating_sub(list_rect.x);
+            if let Some(at) = zones.and_then(|zones| zones.iter().position(|(a, b)| (*a..*b).contains(&column))) {
+                self.switch_view_to(2 + at);
+                return;
+            }
+        }
         let Some(refs) = self.refs.as_mut() else {
             return;
         };
@@ -1823,6 +1833,33 @@ mod tests {
         end_other_view(&dir);
     }
 
+    /// Branches: a click on Local or Remote in the title of the list
+    /// shows that half; on the one shown, or beside the names, nothing.
+    #[test]
+    fn a_click_on_a_name_in_the_title_shows_that_half_of_branches() {
+        use crate::git::RefGroup;
+        let (mut app, dir) = other_view_app("mouse-refs-title");
+        app.enter_refs(RefGroup::Local);
+        let (list, ..) = app.refs_regions().unwrap();
+        let group = |app: &App| app.refs.as_ref().unwrap().group;
+        let zones = |app: &App| app.refs.as_ref().unwrap().list_title(list.width).zones().unwrap();
+
+        let [_, remote] = zones(&app);
+        click(&mut app, list.x + remote.0, list.y);
+        assert_eq!(group(&app), RefGroup::Remote);
+        // The names moved: the brackets are on the other one now.
+        let [local, remote] = zones(&app);
+        click(&mut app, list.x + remote.1 - 1, list.y);
+        assert_eq!(group(&app), RefGroup::Remote, "the one shown stays");
+        click(&mut app, list.x + local.1, list.y);
+        assert_eq!(group(&app), RefGroup::Remote, "the gap between the names");
+        click(&mut app, list.x + local.0, list.y + 1);
+        assert_eq!(group(&app), RefGroup::Remote, "one row lower is not the title");
+        click(&mut app, list.x + local.0, list.y);
+        assert_eq!(group(&app), RefGroup::Local);
+        end_other_view(&dir);
+    }
+
     /// Branches: a click on a row of the list selects that ref (the rows
     /// start under the column header); a click on the commits pane gives
     /// it the focus; the header and the border select nothing.
@@ -2181,7 +2218,7 @@ mod tests {
             assert_eq!(menu_labels(&mut app)[0], "Copy full hash");
         }
         // Remote branches: no rename, no upstream, no push.
-        press(&mut app, KeyCode::Char('3'));
+        app.switch_view_to(3);
         if app.refs.as_ref().unwrap().selected().is_some() {
             press(&mut app, KeyCode::Char('.'));
             let labels = menu_labels(&mut app);
@@ -2198,7 +2235,7 @@ mod tests {
         }
         press(&mut app, KeyCode::Esc);
         // The reflog.
-        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::Char('6'));
         assert!(matches!(app.mode(), Mode::Reflog));
         let (_, _, details) = app.reflog_regions().unwrap();
         right_click(&mut app, details.x + 4, details.y + 1);

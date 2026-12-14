@@ -205,7 +205,7 @@ mod tests {
         };
         let text = screen(&mut app);
         for needle in [
-            "6 Stashes",
+            "5 Stashes",
             "Stashes (2)",
             "stash@{1}",
             "WIP on main: older",
@@ -248,7 +248,7 @@ mod tests {
         let popup = screen(&mut app);
         assert!(popup.contains("DANGER") && popup.contains("Drop stash@{0}?"));
         assert!(
-            popup.contains("6 Stashes"),
+            popup.contains("5 Stashes"),
             "stash screen stays under the popup"
         );
         app.handle_key(key(KeyCode::Enter)); // default No
@@ -285,7 +285,7 @@ mod tests {
         let buffer = terminal.backend().buffer().clone();
         let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
         for needle in [
-            "6 Stashes",
+            "5 Stashes",
             "Stashes (0)",
             "Files [0]",
             "Changes [",

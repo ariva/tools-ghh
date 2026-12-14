@@ -330,7 +330,7 @@ fn commits(count: usize) -> String {
 }
 
 impl App {
-    /// Open the Reflog view (`7`) on HEAD.
+    /// Open the Reflog view (`6`) on HEAD.
     pub(crate) fn enter_reflog(&mut self) {
         match ReflogState::new(&self.repo_path, HEAD) {
             Ok(mut state) => {
@@ -811,7 +811,7 @@ mod tests {
         let mut app = App::new(dir.clone(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
-        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::Char('6'));
         settle(&mut app);
         (app, dir)
     }
@@ -856,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn seven_opens_the_reflog_of_head_with_the_lost_commits_marked() {
+    fn six_opens_the_reflog_of_head_with_the_lost_commits_marked() {
         let (mut app, dir) = app("reflog-open");
         assert!(matches!(app.mode(), Mode::Reflog));
         assert_eq!(app.current_view(), Some(10));
@@ -913,7 +913,7 @@ mod tests {
 
         // Left and opened again: still hidden.
         press(&mut app, KeyCode::Char('1'));
-        press(&mut app, KeyCode::Char('7'));
+        press(&mut app, KeyCode::Char('6'));
         assert!(view(&app).hide_changes);
 
         // `d` shows them, on what the entry changed.

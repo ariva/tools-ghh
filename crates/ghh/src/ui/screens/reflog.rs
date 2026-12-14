@@ -253,7 +253,7 @@ mod tests {
         let buffer = terminal.backend().buffer().clone();
         let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
         for needle in [
-            "7 Reflog",
+            "6 Reflog",
             " Reflog: HEAD (4)  1 only here ",
             "reset            moving to 0000000  fourth",
             "  0 2026-12-07 21:54 reset            moving to HEAD~1  second",

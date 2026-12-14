@@ -36,7 +36,7 @@ Every line of a patch has its number in the file before the change and after it;
 
 The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.
 
-→ [Views](../README.md#views-1--7) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel-some-stats) · [Stats for nerds](STATS-FOR-NERDS.md)
+→ [Views](../README.md#views-1--6) · [Changed files beside the diff](../README.md#changed-files-beside-the-diff) · [ghh on the Linux kernel](../README.md#ghh-on-the-linux-kernel-some-stats) · [Stats for nerds](STATS-FOR-NERDS.md)
 
 ## Finding your way
 
@@ -118,7 +118,7 @@ When files are changed, the first row of the commit list is "Uncommitted changes
 
 ### Stage files and commit
 
-Keys: `s` or `5`, `Space`, `a` `A`, `Enter`, `W`
+Keys: `s` or `4`, `Space`, `a` `A`, `Enter`, `W`
 
 The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits; `W` stashes the changes instead.
 
@@ -158,7 +158,7 @@ Keys: `W` in staging
 
 ### Look into stashes, apply or drop them
 
-Keys: `S` or `6`, `a` `p` `d`
+Keys: `S` or `5`, `a` `p` `d`
 
 The stashes view lists every stash with what it holds. `a` applies one and keeps it, `p` applies and removes it, `d` deletes it — that one asks first, with No as the default.
 
@@ -180,7 +180,7 @@ In staging `x` discards the changes of the file under the cursor that are not st
 
 ### Local branches, remote branches and tags as lists
 
-Keys: `2` `3` `4` (or `b`, `t`), `O`
+Keys: `2` (again: local / remote) `3` (or `b`, `t`), `O`
 
 Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.
 
@@ -248,7 +248,7 @@ When only the remote has new commits there is nothing to decide: the branch move
 
 ### A conflict that can wait, continue or be taken back
 
-Keys: `F`, `5`, `Space`
+Keys: `F`, `4`, `Space`
 
 A pull that stops on a conflict names the files. Resolve them in your editor, mark each resolved in staging with `Space`, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.
 
@@ -366,7 +366,7 @@ Keys: `U`, `u`
 
 ### Find a lost commit and bring it back
 
-Keys: `7`, `O`, `v`, `d`, `B` `T` `c`, `.`
+Keys: `6`, `O`, `v`, `d`, `B` `T` `c`, `.`
 
 The reflog view lists where HEAD has been: every commit, amend, reset, switch and rebase, newest first, with what the selected entry's commit changed beside it. A commit that no branch or tag reaches any more — amended away, reset away, on a deleted branch — is marked; `O` shows only those. `B` puts a branch on the entry's commit, `T` a tag, `c` cherry-picks it. `N` reads the reflog of a branch or of the stash, and the `.` menu can put a branch back to an entry, after a question that names the commits leaving it.
 
@@ -374,7 +374,7 @@ The reflog view lists where HEAD has been: every commit, amend, reset, switch an
 
 <p><img src="assets/features/reflog-lost.png" alt="After O: only the commits no branch reaches" width="860"></p>
 
-→ [Undo](BRANCHES-AND-TAGS.md#undo) · [Reflog](../README.md#reflog-7)
+→ [Undo](BRANCHES-AND-TAGS.md#undo) · [Reflog](../README.md#reflog-6)
 
 ## Comfort
 

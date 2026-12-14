@@ -458,7 +458,7 @@ mod tests {
             })
             .collect();
         for needle in [
-            "5 Staging",
+            "4 Staging",
             "src/lib.rs",
             "notes.txt",
             // A repository inside the working tree: a row with its tag.

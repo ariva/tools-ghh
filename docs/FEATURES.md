@@ -12,7 +12,7 @@ All features in one table, with their keys: [the features list](../crates/ghh/do
 
 Keys: `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `O`
 
-ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, local branches, remote branches, tags, staging, stashes, reflog, repositories, undo, options — and the keys of the view you are in; its key, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `O` the order.
+ghh opens on the history of the repository: hash, date, author and message of every commit, with merged branches drawn beside the main line. The first line of the screen lists the views — commit list, branches (local and remote), tags, staging, stashes, reflog, repositories, undo, options — and the keys of the view you are in; its key, an arrow or a click goes to another view. The pane at the bottom shows the selected commit in full. `l` changes how much of the graph is drawn, `O` the order.
 
 <p><img src="assets/features/commit-list.png" alt="The commit list: graph, views in the first line, details of the selected commit" width="860"></p>
 
@@ -182,7 +182,7 @@ In staging `x` discards the changes of the file under the cursor that are not st
 
 Keys: `2` (again: local / remote) `3` (or `b`, `t`), `O`
 
-Three lists, one key each. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.
+Three lists behind two names of the first line. Branches is the local and the remote ones: the title of the list names both, the one on screen in brackets and then in words (`[Local 4]  Remote 12 · Local branches`), each with its count; `2` or `b` opens the local ones, pressed again the remote ones, and a click on the other name does the same. `3` or `t` is the tags. Every line says when the branch was last updated and by whom, how far it is from the branch it tracks (`↑2 ↓1`), and whether it is merged into the main branch: `yes`, or `no +7` when seven of its commits are not there. The pane at the bottom says the same in a sentence, on its Is Merged line. The tags also say whether the remote has them (`yes`, `no`, `differs`): the remote is asked once, in the background.
 
 <p><img src="assets/features/branches-local.png" alt="Local branches with upstream state and the Merged column" width="860"></p>
 

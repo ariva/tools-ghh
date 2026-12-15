@@ -113,7 +113,7 @@ pub(crate) fn conflict_lines(files: &[String]) -> Vec<String> {
     vec![
         format!("In conflict: {}{more}", shown.join(", ")),
         "Resolve them in your editor, then mark each".into(),
-        "resolved in staging (5, Space).".into(),
+        "resolved in staging (4, Space).".into(),
     ]
 }
 
@@ -988,7 +988,8 @@ mod tests {
         assert_eq!(title, "Pull main: conflict");
         assert!(text.contains("The rebase with origin/main stopped on a conflict."), "{text}");
         assert!(text.contains("In conflict: c.txt"), "{text}");
-        assert!(text.contains("resolved in staging (5, Space)"), "{text}");
+        assert!(text.contains("resolved in staging (4, Space)"), "{text}");
+        assert_eq!(crate::app::features::views::view_of_key('4'), Some(5), "4 opens staging, view 5");
         assert!(labels[0].starts_with("Continue") && labels[1].starts_with("Abort the pull"));
         assert_eq!(selected, 2, "the answer that waits is preselected");
         let state = app.pull_state.clone().expect("held until it ends");

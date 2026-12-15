@@ -28,7 +28,7 @@ pub fn render_undo(frame: &mut Frame, app: &mut App) {
         crate::app::layout::undo_regions_in(area, app.splits, show_changes);
     let title = Paragraph::new(crate::ui::helpers::view_title(
         &app.title_layout(chunks[0].width),
-        // View 7 in the strip; its key is 0.
+        // View 7 in the strip; its key is `u`.
         7,
     ));
     frame.render_widget(title, chunks[0]);

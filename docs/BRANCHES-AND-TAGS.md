@@ -488,7 +488,7 @@ editor, mark resolved in staging, continue.
 │  stopped on a conflict.                                    │
 │  In conflict: src/search.rs, src/ui/list.rs                │
 │  Resolve them in your editor, then mark each               │
-│  resolved in staging (5, Space).                           │
+│  resolved in staging (4, Space).                           │
 │                                                            │
 │    Continue          (needs every conflict resolved)       │
 │    Cancel the pick   (everything as it was before)         │
@@ -713,7 +713,7 @@ A rebase or merge that cannot go on stops, and ghh says where:
 │  The rebase with origin/main stopped on a conflict.        │
 │  In conflict: src/search.rs, src/ui/list.rs                │
 │  Resolve them in your editor, then mark each               │
-│  resolved in staging (5, Space).                           │
+│  resolved in staging (4, Space).                           │
 │                                                            │
 │    Continue          (needs every conflict resolved)       │
 │    Abort the pull    (everything as it was before)         │

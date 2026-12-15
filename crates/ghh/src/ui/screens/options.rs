@@ -28,7 +28,7 @@ pub fn render_options(frame: &mut Frame, app: &mut App) {
         crate::app::layout::options_regions_in(area, app.splits, show_about);
     let title = Paragraph::new(crate::ui::helpers::view_title(
         &app.title_layout(chunks[0].width),
-        // View 8 in the strip; its key is 7.
+        // View 8 in the strip; its key is `o`.
         8,
     ));
     frame.render_widget(title, chunks[0]);

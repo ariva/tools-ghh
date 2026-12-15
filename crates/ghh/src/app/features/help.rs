@@ -811,7 +811,7 @@ impl App {
                 "           first; uncommitted changes are stashed and put".into(),
                 "           back. Not a merge commit. U undoes the pick".into(),
                 "           a conflict stops it without losing anything: resolve".into(),
-                "           in your editor, mark resolved in staging (5, Space),".into(),
+                "           in your editor, mark resolved in staging (4, Space),".into(),
                 "           then c in any view: continue — or cancel, back to".into(),
                 "           exactly before. The status line reminds until then".into(),
                 ".          with the keys on the commits: the menu of that commit,".into(),

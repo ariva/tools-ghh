@@ -1370,7 +1370,7 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     // forgets it on quit. Default: "disk".
     undo_journal: "disk",
 
-    // How many branch changes the undo list (view 0) keeps: 1-200.
+    // How many branch changes the undo list (view u) keeps: 1-200.
     // Default: 20. Older ones are dropped.
     undo_keep: 20,
 

@@ -232,7 +232,7 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Number(1, 200),
         default: "20",
         at_once: true,
-        text: "How many branch and tag changes the undo list (view 0) keeps; older ones are dropped.",
+        text: "How many branch and tag changes the undo list (view u) keeps; older ones are dropped.",
     },
     Setting {
         key: "undo_journal",

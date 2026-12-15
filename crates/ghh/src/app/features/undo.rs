@@ -1,6 +1,6 @@
 //! Undo journal: what ghh changed in the repository's refs, newest last,
 //! each entry with what reverses it and the conditions under which the
-//! reverse is still correct. `U` takes back the newest entry; view 0
+//! reverse is still correct. `U` takes back the newest entry; view `u`
 //! (`u`) lists them all.
 //!
 //! Kept in `<git dir>/ghh/undo.json` (setting `undo_journal: "disk"`, the
@@ -1664,7 +1664,7 @@ impl App {
 
     // ── View 7: the journal as a list ────────────────────────────────────
 
-    /// Open the Undo view (`0`, `u`).
+    /// Open the Undo view (`u`).
     pub(crate) fn enter_undo_view(&mut self) {
         self.undo_view = Some(UndoViewState {
             hide_changes: !self.side_panes.undo,
@@ -1945,7 +1945,7 @@ pub struct UndoRow {
     pub was: String,
 }
 
-/// View 0: every journal entry, newest first, each undoable on its own.
+/// View `u`: every journal entry, newest first, each undoable on its own.
 #[derive(Default)]
 pub struct UndoViewState {
     /// Newest first: the reverse of the journal.
@@ -2686,7 +2686,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// View 0: an older entry is undone while newer ones stay; a line that
+    /// View `u`: an older entry is undone while newer ones stay; a line that
     /// cannot be undone says why; x forgets without changing anything.
     #[test]
     fn undo_view_takes_back_any_entry_in_any_order() {

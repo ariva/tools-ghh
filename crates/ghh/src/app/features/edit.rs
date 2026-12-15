@@ -208,7 +208,7 @@ impl App {
     }
 
     /// Save from the form: nothing to do without a change; otherwise ask
-    /// first (Yes preselected), or run at once when `App::yes` is set.
+    /// first (No preselected), or run at once when `App::yes` is set.
     pub(crate) fn save_edit(&mut self) {
         let valid = self
             .list_state
@@ -372,7 +372,9 @@ impl App {
     }
 
     /// Was the message changed in the editor? Blank space at the ends does
-    /// not count. Decides whether Esc asks before it discards.
+    /// not count: the message git returns ends with a line break, the text
+    /// of the editor does not. Decides whether Esc asks before it discards,
+    /// and whether Save has anything to write.
     pub(crate) fn commit_field_editor_has_changes(&self) -> bool {
         let editor_text = self
             .commit_msg_editor
@@ -436,20 +438,8 @@ impl App {
     /// of the form too), after a confirm. An unchanged message only closes
     /// the editor and returns to the form.
     pub(crate) fn confirm_commit_field_editor(&mut self) {
-        let text = self
-            .commit_msg_editor
-            .as_ref()
-            .map(|editor| editor.text())
-            .unwrap_or_default();
-        let current = self
-            .edit
-            .as_ref()
-            .map(|e| e.message.clone())
-            .unwrap_or_default();
-        if text == current {
-            // Nothing changed — just close the editor.
-            self.commit_msg_editor = None;
-            self.nav.pop();
+        if !self.commit_field_editor_has_changes() {
+            self.discard_commit_field_editor();
             return;
         }
         if self.yes {
@@ -757,5 +747,271 @@ mod form_tests {
         press(&mut app, KeyCode::Tab);
         assert!(!press(&mut app, KeyCode::Char('q')));
         assert_eq!(app.edit.as_ref().unwrap().author_name, "Author 1q");
+    }
+}
+
+/// The edit as a user does it, keys only, on a real repository.
+#[cfg(test)]
+mod rewrite_tests {
+    use crate::app::App;
+    use crate::app::features::commit_list::testing::{app_with, linear, press, press_all};
+    use crate::app::models::{ConfirmAction, Mode};
+    use crate::git;
+    use crate::git::refs::testing::{commit, repo};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::path::{Path, PathBuf};
+
+    /// The edit form of "work one", the commit under the tip "work two".
+    fn form(name: &str) -> (App, PathBuf) {
+        let dir = repo(name);
+        commit(&dir, "one.txt", "work one");
+        commit(&dir, "two.txt", "work two");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        let idx = app.commits.iter().position(|c| c.message == "work one");
+        app.select_commit_idx(idx.unwrap());
+        press(&mut app, KeyCode::Char('e'));
+        assert!(matches!(app.mode(), Mode::Edit), "{:?}", app.status_message);
+        (app, dir)
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn show(dir: &Path, rev: &str, format: &str) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["show", "-s", &format!("--format={format}"), rev])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    fn head(dir: &Path) -> String {
+        git::head_commit_hash(dir).unwrap()
+    }
+
+    fn ctrl_s(app: &mut App) {
+        app.process_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    /// The open question; every one of the edit must start on No.
+    fn question(app: &App) -> ConfirmAction {
+        let Mode::Confirm(action, yes) = app.mode().clone() else {
+            panic!("no question: {:?}", app.mode());
+        };
+        assert!(!yes, "opens on No");
+        action
+    }
+
+    /// Yes rewrites that one field and nothing else, and `U` brings the
+    /// old history back.
+    #[test]
+    fn a_confirmed_edit_changes_only_that_field_and_can_be_undone() {
+        let (mut app, dir) = form("edit-author");
+        let rest = "%T|%ae|%aI|%cn|%ce|%cI|%B";
+        let whole = "%T|%an|%ae|%aI|%cn|%ce|%cI|%B";
+        let before = head(&dir);
+        let (one, two) = (show(&dir, "HEAD~1", rest), show(&dir, "HEAD", whole));
+        let below = git::ref_hash(&dir, "HEAD~2");
+
+        press_all(
+            &mut app,
+            &[KeyCode::Tab, KeyCode::Char('!'), KeyCode::Enter],
+        );
+        assert_eq!(question(&app), ConfirmAction::SaveEdit);
+        assert_eq!(head(&dir), before, "nothing before the answer");
+        press(&mut app, KeyCode::Char('y'));
+
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Commit modified successfully.")
+        );
+        assert!(matches!(app.mode(), Mode::Normal));
+        assert_eq!(show(&dir, "HEAD~1", "%an"), "Tester!");
+        assert_eq!(show(&dir, "HEAD~1", rest), one);
+        assert_eq!(show(&dir, "HEAD", whole), two, "the commit above is kept");
+        assert_eq!(
+            git::ref_hash(&dir, "HEAD~2"),
+            below,
+            "the one below is the same"
+        );
+
+        press_all(&mut app, &[KeyCode::Char('U'), KeyCode::Char('y')]);
+        assert_eq!(head(&dir), before, "{:?}", app.status_message);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn a_changed_date_is_written_to_both_dates() {
+        let (mut app, dir) = form("edit-date");
+        press(&mut app, KeyCode::BackTab);
+        let length = app.edit.as_ref().unwrap().date.chars().count();
+        press_all(&mut app, &vec![KeyCode::Backspace; length]);
+        type_text(&mut app, "2020-02-03 04:05:06");
+        press_all(&mut app, &[KeyCode::Enter, KeyCode::Char('y')]);
+        let (author, committer) = (show(&dir, "HEAD~1", "%ai"), show(&dir, "HEAD~1", "%ci"));
+        assert!(author.starts_with("2020-02-03 04:05:06"), "{author}");
+        assert_eq!(committer, author);
+        cleanup(&dir);
+    }
+
+    /// A refused edit: history, files and the undo journal stay as they are.
+    #[test]
+    fn a_date_that_cannot_be_read_rewrites_nothing() {
+        let (mut app, dir) = form("edit-bad-date");
+        let before = head(&dir);
+        let entries = app.undo.entries().len();
+        press(&mut app, KeyCode::BackTab);
+        type_text(&mut app, "nonsense");
+        press_all(&mut app, &[KeyCode::Enter, KeyCode::Char('y')]);
+        let status = app.status_message.clone().unwrap();
+        assert!(status.starts_with("Error: "), "{status}");
+        assert_eq!(head(&dir), before);
+        assert_eq!(app.undo.entries().len(), entries);
+        assert!(matches!(app.mode(), Mode::Normal));
+        cleanup(&dir);
+    }
+
+    /// No keeps the editor with its text; Yes writes the message together
+    /// with the other fields of the form.
+    #[test]
+    fn the_message_editor_asks_then_saves_the_whole_form() {
+        let (mut app, dir) = form("edit-message");
+        let before = head(&dir);
+        press_all(
+            &mut app,
+            &[
+                KeyCode::Tab,
+                KeyCode::Char('!'),
+                KeyCode::BackTab,
+                KeyCode::Enter,
+            ],
+        );
+        type_text(&mut app, " more");
+        app.handle_paste(" pasted".into());
+        ctrl_s(&mut app);
+        assert_eq!(question(&app), ConfirmAction::SaveEditFromMessageEditor);
+        press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitField));
+        assert_eq!(
+            app.commit_msg_editor.as_ref().unwrap().text(),
+            "work one more pasted"
+        );
+        assert_eq!(head(&dir), before, "Enter on No rewrites nothing");
+
+        ctrl_s(&mut app);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(
+            show(&dir, "HEAD~1", "%an|%B"),
+            "Tester!|work one more pasted"
+        );
+        assert_eq!(show(&dir, "HEAD", "%s"), "work two");
+        assert!(app.commit_msg_editor.is_none() && app.edit.is_none());
+        cleanup(&dir);
+    }
+
+    /// Esc and the Cancel button: without a change the editor closes, with
+    /// one it asks. Discarded text does not reach the form.
+    #[test]
+    fn leaving_the_message_editor_asks_only_about_changed_text() {
+        let (mut app, dir) = form("edit-discard");
+        let before = head(&dir);
+        press_all(&mut app, &[KeyCode::Enter, KeyCode::Esc, KeyCode::Esc]);
+        assert!(matches!(app.mode(), Mode::Edit), "unchanged: closed");
+
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "x");
+        press_all(&mut app, &[KeyCode::Esc, KeyCode::Esc]);
+        assert_eq!(question(&app), ConfirmAction::DiscardEditMessageEditor);
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.commit_msg_editor.is_some(), "No keeps the text");
+
+        press(&mut app, KeyCode::Tab);
+        ctrl_s(&mut app);
+        assert_eq!(question(&app), ConfirmAction::DiscardEditMessageEditor);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(matches!(app.mode(), Mode::Edit));
+        assert_eq!(app.edit.as_ref().unwrap().message.trim(), "work one");
+        assert_eq!(head(&dir), before);
+        cleanup(&dir);
+    }
+
+    /// `--yes`: both ways to save run without a question.
+    #[test]
+    fn with_yes_set_the_edit_is_saved_at_once() {
+        let (mut app, dir) = form("edit-yes");
+        app.yes = true;
+        press_all(
+            &mut app,
+            &[KeyCode::Tab, KeyCode::Char('!'), KeyCode::Enter],
+        );
+        assert_eq!(show(&dir, "HEAD~1", "%an"), "Tester!");
+        press_all(
+            &mut app,
+            &[KeyCode::Char('e'), KeyCode::Enter, KeyCode::Char('!')],
+        );
+        ctrl_s(&mut app);
+        assert_eq!(show(&dir, "HEAD~1", "%an|%s"), "Tester!|work one!");
+        cleanup(&dir);
+    }
+
+    /// The form must not open on half of the data: saving it would write
+    /// the gap into the commit.
+    #[test]
+    fn the_form_stays_closed_when_the_commit_cannot_be_read() {
+        let mut app = app_with(linear(2), "edit-unreadable");
+        app.select_commit_idx(0);
+        app.commits[0].author_email.clear();
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.edit.is_none());
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .starts_with("Error loading commit author email")
+        );
+
+        app.commits[0].full_message = None;
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.edit.is_none());
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .starts_with("Error loading commit message")
+        );
+    }
+
+    /// Nothing to write: no question, and with `--yes` no rewrite either.
+    #[test]
+    fn saving_an_unchanged_message_rewrites_nothing() {
+        let (mut app, dir) = form("edit-message-same");
+        let before = head(&dir);
+        for yes in [false, true] {
+            app.yes = yes;
+            press(&mut app, KeyCode::Enter);
+            assert!(matches!(app.mode(), Mode::EditCommitField));
+            ctrl_s(&mut app);
+            assert!(matches!(app.mode(), Mode::Edit), "{:?}", app.mode());
+            assert!(app.commit_msg_editor.is_none());
+            assert_eq!(head(&dir), before);
+        }
+        cleanup(&dir);
     }
 }

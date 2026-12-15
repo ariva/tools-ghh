@@ -25,6 +25,10 @@ lint:
 test:
     RUSTC_WRAPPER= cargo test --workspace
 
+# line coverage of the tests: a table, and target/coverage/tarpaulin-report.html (about 2 min). Needs a current cargo-tarpaulin: `cargo install cargo-tarpaulin --locked`; 0.22 fails with "Parsing failed"
+coverage *args:
+    RUSTC_WRAPPER= cargo tarpaulin --engine llvm --target-dir target/coverage --out Html --output-dir target/coverage --timeout 400 {{args}}
+
 # everything CI runs
 check: lint test
 

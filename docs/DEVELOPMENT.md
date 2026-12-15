@@ -17,6 +17,7 @@ just                  # list recipes
 just check            # clippy (warnings are errors) + tests
 just lint             # clippy only
 just test             # tests only
+just coverage         # line coverage of the tests, see Tests below
 just fmt              # format
 just build            # debug build -> target/debug/ghh
 just release          # lint, then optimised build -> target/release/ghh
@@ -72,6 +73,12 @@ cargo test -p tool-ghh -- --nocapture   # with output
 Tests that need a repository create one in a temp directory and remove
 it; none touches the repository you are working in. Tests that need a
 screen render into ratatui's test backend, so no terminal is required.
+
+`just coverage` prints the covered lines per file and writes
+`target/coverage/tarpaulin-report.html`. It needs a current
+[cargo-tarpaulin](https://github.com/xd009642/tarpaulin)
+(`cargo install cargo-tarpaulin --locked`) and is not part of
+`just check`.
 
 Benchmarks are `#[ignore]`d tests run in release mode by the `bench*`
 recipes; they are not part of `just check`.

@@ -490,7 +490,7 @@ impl App {
                 view.filter_cursor = 0;
                 view.refresh_rows();
             }
-            KeyCode::Esc | KeyCode::Backspace => self.switch_view_to(1),
+            KeyCode::Esc | KeyCode::Backspace => self.switch_view_to(self.home_view()),
             KeyCode::Tab | KeyCode::BackTab if side.is_some() => {
                 let order = [RefsFocus::List, RefsFocus::Commits, RefsFocus::Files, RefsFocus::Changes];
                 let at = order.iter().position(|pane| *pane == focus).unwrap_or(0);

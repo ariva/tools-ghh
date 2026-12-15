@@ -106,6 +106,10 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
                 .fg(Color::Black)
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD)
+        } else if layout.no_repository
+            && !(layout.views.get(index)).is_some_and(|view| crate::app::features::views::opens_anywhere(*view))
+        {
+            quiet
         } else {
             view
         };

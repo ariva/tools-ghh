@@ -773,7 +773,9 @@ impl App {
                 self.request_fixup();
                 return false;
             }
-            KeyCode::Enter if fixup_mode => {
+            // Without a commit there is none to put the changes into:
+            // Enter goes on to the message of the first one.
+            KeyCode::Enter if fixup_mode && git::head_commit_hash(&repo_path).is_some() => {
                 self.request_fixup();
                 return false;
             }
@@ -4475,6 +4477,91 @@ mod tests {
         let done = app.status_message.clone().unwrap_or_default();
         assert!(done.starts_with("Undone: Restored new folder new/, not staged (s)."), "{done}");
         assert_eq!(app.undo.entries().iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(), [entries[1].id.clone()]);
+        cleanup(&dir);
+    }
+
+    // ── A repository without a commit ────────────────────
+
+    /// `git init`, an identity, one staged file; staging is open.
+    fn unborn(name: &str) -> (App, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ghh-{name}-{}", std::process::id())).join("repo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run(&dir, &["init", "-q", "-b", "main"]);
+        run(&dir, &["config", "user.name", "Tester"]);
+        run(&dir, &["config", "user.email", "tester@example.com"]);
+        std::fs::write(dir.join("a.txt"), "first\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        (open(&dir), dir)
+    }
+
+    /// `commit_mode: "fixup"` without a commit to put the changes into:
+    /// Enter makes the first one. From the second on it is the fixup.
+    #[test]
+    fn enter_makes_the_first_commit_in_fixup_mode_too() {
+        let (mut app, dir) = unborn("unborn-fixup-enter");
+        app.settings.resolved.commit_mode = Some("fixup".into());
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::EditCommitMessage), "{}", said(&app));
+        type_text(&mut app, "init");
+        ctrl(&mut app, 's');
+        key(&mut app, KeyCode::Char('y'));
+        assert_eq!(git::last_commit(&dir).unwrap().subject, "init");
+
+        std::fs::write(dir.join("a.txt"), "second\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        let mut app = open(&dir);
+        app.settings.resolved.commit_mode = Some("fixup".into());
+        key(&mut app, KeyCode::Enter);
+        assert!(question(&app).0.contains("into the last commit"));
+        cleanup(&dir);
+    }
+
+    /// No name or no e-mail in git's configuration: the line says what is
+    /// missing and how it is set, nothing is committed and the message
+    /// is kept.
+    #[test]
+    fn a_commit_without_an_identity_says_how_to_set_one() {
+        let (mut app, dir) = unborn("unborn-identity");
+        // Empty here, whatever the machine of the test has globally.
+        run(&dir, &["config", "user.name", ""]);
+        key(&mut app, KeyCode::Enter);
+        type_text(&mut app, "init");
+        ctrl(&mut app, 's');
+        key(&mut app, KeyCode::Char('y'));
+        assert!(matches!(app.mode(), Mode::Staging));
+        let line = said(&app);
+        assert!(line.starts_with("Commit error: "), "{line}");
+        for part in ["user.name", "user.email", "git config --global"] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        assert!(!line.contains("class="), "{line}");
+        assert_eq!(git::head_commit_hash(&dir), None);
+        assert_eq!(app.staging.as_ref().unwrap().commit_msg, "init");
+        cleanup(&dir);
+    }
+
+    /// Without a commit nothing on the screen offers to put changes into
+    /// the last one: not the first line, not the line under the panes.
+    #[test]
+    fn the_fixup_is_not_offered_without_a_commit() {
+        let draw = |app: &mut App| -> String {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(400, 20)).unwrap();
+            terminal.draw(|frame| crate::ui::render(frame, app)).unwrap();
+            terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect()
+        };
+        let (mut app, dir) = unborn("unborn-hints");
+        for mode in ["new", "fixup"] {
+            app.settings.resolved.commit_mode = Some(mode.into());
+            let screen = draw(&mut app);
+            assert!(screen.contains("Enter: commit"), "{mode}: {screen}");
+            assert!(!screen.contains("into the last commit"), "{mode}: {screen}");
+        }
+        run(&dir, &["commit", "-q", "-m", "init"]);
+        std::fs::write(dir.join("a.txt"), "second\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        let screen = draw(&mut open(&dir));
+        assert_eq!(screen.matches("m: into the last commit").count(), 2, "{screen}");
         cleanup(&dir);
     }
 }

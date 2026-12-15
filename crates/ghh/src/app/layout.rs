@@ -157,6 +157,8 @@ pub(crate) struct TitleLayout {
     /// The view each strip item goes to. Not `1..`: Options stands
     /// before Undo, and a view the settings hide is left out.
     pub views: Vec<usize>,
+    /// No repository is open: the views that need one are drawn gray.
+    pub no_repository: bool,
     /// Column of the `│` between strip and hints.
     pub divider: u16,
     /// `‹…`: hints before this page exist.
@@ -267,6 +269,7 @@ pub(crate) fn title_layout(
         name,
         strip,
         views: views.to_vec(),
+        no_repository: false,
         divider,
         prev,
         hints: shown,

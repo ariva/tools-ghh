@@ -57,6 +57,9 @@ pub enum Error {
     /// A bare repository: there are no files to stage or diff.
     #[error("No working directory")]
     NoWorkdir,
+    /// git's configuration has no name or no e-mail for a commit.
+    #[error("git does not know who you are. Set user.name and user.email with git config --global, then commit again")]
+    NoIdentity,
     #[error(
         "Could not parse date '{0}'. Supported: YYYY-MM-DD, 'YYYY-MM-DD HH:MM', 'YYYY-MM-DD HH:MM:SS', or Unix timestamp"
     )]

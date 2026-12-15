@@ -307,8 +307,8 @@ fn run() -> Result<()> {
     let given = cli.repo_positional.unwrap_or(cli.path);
     // Started in a folder inside the repository: the same as started at
     // its root (settings key, logs, every path). Not a repository: the
-    // path as given, the error is said where it is opened.
-    let repo_path = git::repo_root(&given).unwrap_or(given);
+    // whole path of the folder, the error is said where it is opened.
+    let repo_path = git::repo_root(&given).unwrap_or_else(|_| given.canonicalize().unwrap_or(given));
 
     if let Some(hash) = &cli.hash {
         // Non-interactive CLI mode
@@ -608,7 +608,10 @@ fn open_app(repo_path: PathBuf, opening: &Opening, restore: bool, previous: bool
     let interactive = opening.interactive;
     let mut app = app::App::new(repo_path, opening.yes);
     app.settings.save_local |= opening.save_local_settings;
-    if interactive && app.settings.resolved.restore_session != Some(false) {
+    if git::repo_root(&app.repo_path).is_err() {
+        // No session to restore, and none is saved for such a folder.
+        app.start_without_repository();
+    } else if interactive && app.settings.resolved.restore_session != Some(false) {
         app.begin_session(restore, previous);
         // `--no-save`: restored, but no session of this run to save, so
         // nothing is asked about another ghh's session either.
@@ -1510,6 +1513,122 @@ mod switch_tests {
         for dir in [one, two] {
             let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         }
+    }
+
+    // ── A folder that is no repository ────────────────────
+
+    /// ghh as a person starts it in a folder that is no repository.
+    fn opened_outside(name: &str) -> (crate::app::App, std::path::PathBuf, Opening) {
+        let dir = std::env::temp_dir().join(format!("ghh-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let opening = Opening {
+            yes: false,
+            save_local_settings: false,
+            interactive: true,
+        };
+        let mut app = open_app(dir.clone(), &opening, true, false);
+        // The failed reading of the history ends in the background.
+        while app.history_loading {
+            app.maybe_finish_history_load();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (app, dir, opening)
+    }
+
+    const REPOS: Option<usize> = Some(9);
+    const OPTIONS: Option<usize> = Some(8);
+
+    fn press(app: &mut crate::app::App, code: KeyCode) {
+        assert!(!app.process_key(KeyEvent::new(code, KeyModifiers::NONE)), "{code:?} quits");
+    }
+
+    /// Repos is what there is to do: it is on screen and says why. The
+    /// arrows go between it and Options, both ways.
+    #[test]
+    fn without_a_repository_the_arrows_go_between_repos_and_options() {
+        let (mut app, dir, _) = opened_outside("outside-arrows");
+        assert_eq!(app.current_view(), REPOS);
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.starts_with("Not a git repository: "), "{said}");
+        for arrow in [KeyCode::Right, KeyCode::Left] {
+            for view in [OPTIONS, REPOS, OPTIONS, REPOS] {
+                press(&mut app, arrow);
+                assert_eq!(app.current_view(), view, "{arrow:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The keys of the other views and of what needs a repository leave
+    /// the view as it is and say why. Esc ends in Repos: there is no
+    /// commit list under it.
+    #[test]
+    fn without_a_repository_the_other_views_do_not_open() {
+        let (mut app, dir, _) = opened_outside("outside-keys");
+        for (from, open) in [(REPOS, 'i'), (OPTIONS, 'o')] {
+            press(&mut app, KeyCode::Char(open));
+            for key in "123456btsSuUfF-".chars() {
+                app.status_message = None;
+                // In Options `-` is the previous value.
+                if key == '-' && from == OPTIONS {
+                    continue;
+                }
+                press(&mut app, KeyCode::Char(key));
+                assert_eq!(app.current_view(), from, "{key}");
+                let said = app.status_message.clone().unwrap_or_default();
+                assert!(said.starts_with("Not a git repository"), "{key}: {said}");
+            }
+        }
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_view(), REPOS);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.current_view(), REPOS);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The strip names every view; those that cannot be opened are gray
+    /// and a click on one opens nothing.
+    #[test]
+    fn without_a_repository_the_other_views_are_gray() {
+        use crate::ui::helpers::{MUTED, view_title};
+        let (mut app, dir, _) = opened_outside("outside-gray");
+        let colour = |app: &crate::app::App, label: &str| {
+            let line = view_title(&app.title_layout(200), app.base_view());
+            let span = line.spans.iter().find(|span| span.content == label);
+            span.unwrap_or_else(|| panic!("no {label}")).style.fg
+        };
+        let others = ["1 List", "2 Branches", "3 Tags", "4 Staging", "5 Stashes", "6 Reflog", "u Undo"];
+        for label in others {
+            assert_eq!(colour(&app, label), Some(MUTED), "{label}");
+        }
+        assert_ne!(colour(&app, "o Options"), Some(MUTED));
+        assert_ne!(colour(&app, "i Repos"), Some(MUTED));
+        let layout = app.title_layout(200);
+        for (view, (label, start, _)) in layout.views.iter().zip(&layout.strip) {
+            app.click_title(*start, 200);
+            let expected = if *view == 8 { OPTIONS } else { REPOS };
+            assert_eq!(app.current_view(), expected, "{label}");
+            press(&mut app, KeyCode::Char('i'));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A repository opened from there has every view again, in colour.
+    #[test]
+    fn a_repository_opened_from_outside_has_every_view() {
+        let (mut app, dir, opening) = opened_outside("outside-switch");
+        let root = repo("outside-switch-to");
+        app.request_switch(&root);
+        assert!(switch_repository(&mut app, &opening));
+        app.switched_notice = None;
+        assert_eq!(app.current_view(), Some(1));
+        press(&mut app, KeyCode::Char('3'));
+        assert_eq!(app.current_view(), Some(4));
+        let line = crate::ui::helpers::view_title(&app.title_layout(200), app.base_view());
+        let list = line.spans.iter().find(|span| span.content == "1 List").unwrap();
+        assert_ne!(list.style.fg, Some(crate::ui::helpers::MUTED));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 }
 

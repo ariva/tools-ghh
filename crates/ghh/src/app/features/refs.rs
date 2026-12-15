@@ -804,7 +804,7 @@ impl App {
         let main_setting = self.settings.resolved.main_branch.clone();
         match RefsState::load(&self.repo_path, main_setting.as_deref(), group) {
             Ok(state) => {
-                self.status_message = Some(refs_status(&state));
+                self.status_message = Some(refs_status(&state, &self.repo_path));
                 self.refs = Some(state);
                 self.nav.push(Mode::Refs);
                 self.sync_refs_side();
@@ -1173,10 +1173,14 @@ impl App {
 }
 
 /// "On main. Previous: topic." — where the repository stands.
-fn refs_status(state: &RefsState) -> String {
+fn refs_status(state: &RefsState, repo_path: &Path) -> String {
     let on = match state.entries.iter().find(|entry| entry.is_head) {
         Some(head) => format!("On {}.", head.name),
-        None => "Detached HEAD.".to_string(),
+        // A branch without a commit is no ref, so no entry stands for it.
+        None => match git::current_branch(repo_path) {
+            Some(branch) => format!("On {branch}, no commits yet."),
+            None => "Detached HEAD.".to_string(),
+        },
     };
     match state.previous_branch() {
         Some(previous) => format!("{on} Previous: {previous}."),
@@ -1313,7 +1317,7 @@ mod tests {
     fn previous_branch_skips_the_current_and_deleted_ones() {
         let state = state();
         assert_eq!(state.previous_branch(), Some("search-ui"));
-        assert_eq!(refs_status(&state), "On main. Previous: search-ui.");
+        assert_eq!(refs_status(&state, Path::new("")), "On main. Previous: search-ui.");
     }
 
     /// The commits of the selected branch have a cursor; the changes under
@@ -1992,6 +1996,17 @@ mod tests {
             (RefGroup::Remote, "origin/main"),
             "branches before tags"
         );
+        cleanup(&dir);
+    }
+
+    /// A branch without a commit is no ref yet, so no row is HEAD. The
+    /// status line still names the branch: HEAD is not detached.
+    #[test]
+    fn status_names_the_branch_that_has_no_commit_yet() {
+        let (mut app, dir) = app("refs-unborn");
+        run(&dir, &["checkout", "-q", "--orphan", "fresh"]);
+        press(&mut app, KeyCode::Char('t'));
+        assert!(status(&app).starts_with("On fresh, no commits yet."), "{}", status(&app));
         cleanup(&dir);
     }
 }

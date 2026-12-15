@@ -538,6 +538,8 @@ numbered 0, above the newest commit:
   says so.
   The setting `commit_mode: "fixup"` ("Enter in staging" in the Options
   view) makes `Enter` do what `m` does; `c` still makes a new commit.
+  In a repository without a commit `Enter` makes the first one with
+  either setting.
 - In staging `Space`, `a` and `A` never make the screen stand still: git
   works beside ghh. A stage that takes longer than a moment (a file of
   gigabytes, tens of thousands of files) is named on the status line with
@@ -1266,6 +1268,10 @@ last on top, and opens another one without leaving ghh:
 - A repository starts in the view it was left in, this one included: a
   ghh closed in the list of repositories opens on it the next time,
   and so does a switch to a repository that was left there.
+- ghh started in a folder that is no git repository opens here and says
+  so. Only Repos view and Options can be opened then: the others are gray
+  in the first line, and `←` / `→` go between the two. Opening a
+  repository from the list, or adding one with `A`, brings them all back.
 - The list is filled by itself: every repository ghh is opened in goes
   on top, at a start and at a switch. The most recent 100 are kept. A
   run that replays keys (`--auto`) adds nothing. The repository that is

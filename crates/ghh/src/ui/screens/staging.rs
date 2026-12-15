@@ -306,6 +306,8 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
                 ("Enter: open folder", "c: commit"),
                 ("Enter: open", "c: commit"),
             ],
+            // No commit yet: there is no last one to put anything into.
+            _ if app.head_hash.is_none() => [("Enter: commit", ""); 3],
             true => [
                 ("Enter: into the last commit", "c: new commit"),
                 ("Enter: into last commit", "c: new commit"),
@@ -324,8 +326,10 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
         let between = || if between == 3 { narrow() } else { divider() };
         spans.push(Span::styled(enter, bold(Color::Green)));
         spans.push(between());
-        spans.push(Span::styled(other, bold(Color::Yellow)));
-        spans.push(between());
+        if !other.is_empty() {
+            spans.push(Span::styled(other, bold(Color::Yellow)));
+            spans.push(between());
+        }
     } else {
         spans.push(divider());
     }
@@ -385,6 +389,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ghh-staging-render-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = crate::app::App::new(dir.clone(), true);
+        // There is a commit, so the fixup is offered.
+        app.head_hash = Some("c0".into());
         // Nothing is left behind in the temp folder: the app needs it
         // only to start.
         let _ = std::fs::remove_dir(&dir);
@@ -602,6 +608,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ghh-staging-narrow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = crate::app::App::new(dir.clone(), true);
+        // There is a commit, so the fixup is offered.
+        app.head_hash = Some("c0".into());
         app.nav.push(crate::app::models::Mode::Staging);
         let file = |path: &str, stage_state| FileStatus {
             path: path.into(),

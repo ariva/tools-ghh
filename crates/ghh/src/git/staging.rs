@@ -1122,7 +1122,11 @@ pub fn commit_staged(repo_path: &Path, message: &str) -> Result<()> {
     let mut index = repo.index()?;
     let tree_oid = index.write_tree()?;
     let tree = repo.find_tree(tree_oid)?;
-    let sig = repo.signature()?;
+    // NotFound: not set. Invalid: set, but empty.
+    let sig = repo.signature().map_err(|e| match (e.code(), e.class()) {
+        (git2::ErrorCode::NotFound, _) | (_, git2::ErrorClass::Invalid) => Error::NoIdentity,
+        _ => e.into(),
+    })?;
 
     // No HEAD commit yet (a new repository): a commit without parents.
     let parent_commits: Vec<git2::Commit<'_>> = match repo.head() {

@@ -47,6 +47,11 @@ pub(crate) fn strip_label(view: usize) -> &'static str {
     if view == 2 { "Branches" } else { VIEWS[view - 1] }
 }
 
+/// The view opens without a repository: Options and Repositories do.
+pub(crate) fn opens_anywhere(view: usize) -> bool {
+    matches!(view, 8 | 9)
+}
+
 /// What a click on the first screen row hits.
 enum TitleHit {
     /// A view of the strip, by its number.
@@ -298,7 +303,7 @@ impl App {
                     ("Space: toggle", true),
                     ("Enter: open folder", on_folder),
                     ("Enter: commit", !on_folder),
-                    ("m: into the last commit", true),
+                    ("m: into the last commit", self.head_hash.is_some()),
                     ("c: new commit", true),
                     ("a: stage all", !inside),
                     ("A: unstage all", !inside),
@@ -412,7 +417,40 @@ impl App {
         // and a focus that moved without a key.)
         let same_pane = self.hints_pane == (view, self.hint_pane(view));
         let page = if same_pane { self.hints_page } else { 0 };
-        crate::app::layout::title_layout(strip_item(view), &self.strip_views(), &self.view_hints(view), width, page)
+        let mut layout =
+            crate::app::layout::title_layout(strip_item(view), &self.strip_views(), &self.view_hints(view), width, page);
+        layout.no_repository = self.no_repository;
+        layout
+    }
+
+    /// ghh was started in a folder that is no repository: it opens in
+    /// Repositories, where one can be chosen, and says why.
+    pub(crate) fn start_without_repository(&mut self) {
+        self.no_repository = true;
+        self.enter_repos();
+        let next = match self.status_message.take() {
+            Some(said) => said,
+            None => "Enter opens one of the list, A adds one by its path.".into(),
+        };
+        self.status_message = Some(format!("Not a git repository: {}. {next}", self.repo_name));
+    }
+
+    /// The view `Esc` goes back to from the others: the commit list, or
+    /// Repositories when there is no repository.
+    pub(crate) fn home_view(&self) -> usize {
+        if self.no_repository { 9 } else { 1 }
+    }
+
+    /// True, and said on the status line, when no repository is open: the
+    /// caller then does nothing.
+    fn refused_without_repository(&mut self) -> bool {
+        if self.no_repository {
+            self.status_message = Some(match self.current_view() {
+                Some(9) => "Not a git repository: open one from this list first.".into(),
+                _ => "Not a git repository: open one in Repos (i) first.".into(),
+            });
+        }
+        self.no_repository
     }
 
     /// The views the strip names, in its order. Options, Undo and Reflog can be
@@ -537,6 +575,8 @@ impl App {
             KeyCode::Left => self.step_view(false),
             KeyCode::Char('>') => self.page_hints(true),
             KeyCode::Char('<') => self.page_hints(false),
+            // What acts on the repository; the views are refused in `switch_view_to`.
+            KeyCode::Char('U' | 'f' | 'F' | '-') if self.refused_without_repository() => {}
             KeyCode::Char('U') => self.request_undo(),
             KeyCode::Char('f') => self.fetch_remotes(),
             KeyCode::Char('F') => self.pull(),
@@ -578,6 +618,7 @@ impl App {
         // The strip as it is drawn: a view left out of it is stepped over.
         // Branches is two steps, Local then Remote.
         let strip: Vec<usize> = (self.strip_views().into_iter())
+            .filter(|view| !self.no_repository || opens_anywhere(*view))
             .flat_map(|view| if view == 2 { vec![2, 3] } else { vec![view] })
             .collect();
         let Some(at) = strip.iter().position(|view| *view == current) else {
@@ -612,6 +653,10 @@ impl App {
             return;
         };
         if target == current || !(1..=VIEWS.len()).contains(&target) {
+            return;
+        }
+        // Before anything is closed: the view on screen stays.
+        if !opens_anywhere(target) && self.refused_without_repository() {
             return;
         }
         let group = match target {

@@ -120,7 +120,10 @@ impl App {
         match (had_row, self.working_tree_row_wanted()) {
             (false, true) => {
                 self.visible.insert(0, VisibleRow::WorkingTree);
-                self.list_state.select(selected.map(|row| row + 1));
+                // The only row of an empty list takes the cursor. Not while
+                // the history loads: that puts it on the newest commit.
+                let alone = self.visible.len() == 1 && !self.history_loading;
+                self.list_state.select(selected.map(|row| row + 1).or(alone.then_some(0)));
                 // At the very top the new row scrolls into view instead.
                 if offset > 0 {
                     *self.list_state.offset_mut() = offset + 1;
@@ -553,5 +556,33 @@ mod tests {
         let untracked = patch.iter().position(|line| line == "diff --git a/new/ b/new/").unwrap();
         assert_eq!(app.working_tree.section_of(untracked), "untracked");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Started with no commit and no file, then a file appears: the row
+    /// is the only one and it is selected, so the panes are about it.
+    /// Gone and back again: the same.
+    #[test]
+    fn row_appearing_in_an_empty_list_is_selected() {
+        let mut app = app_with(Vec::new(), "wt-empty-list");
+        assert_eq!(app.list_state.selected(), None);
+        for _ in 0..2 {
+            app.selected_stats_due_at = None;
+            app.set_working_tree(dirty_files());
+            assert!(app.working_tree_selected());
+            assert!(app.selected_stats_due_at.is_some(), "its patch is asked for");
+            app.set_working_tree(Vec::new());
+            assert_eq!(app.list_state.selected(), None);
+        }
+    }
+
+    /// While the history is still being read the row does not take the
+    /// cursor: it goes to the newest commit when that arrives.
+    #[test]
+    fn row_appearing_before_the_history_leaves_the_cursor_to_the_first_commit() {
+        let mut app = app_with(Vec::new(), "wt-before-history");
+        app.history_loading = true;
+        app.set_working_tree(dirty_files());
+        app.apply_progressive_commits(linear(3), "test.apply");
+        assert_eq!(app.selected_commit_index(), Some(0));
     }
 }

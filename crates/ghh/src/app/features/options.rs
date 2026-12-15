@@ -595,7 +595,7 @@ impl App {
                 view.filter_cursor = 0;
                 self.refresh_options();
             }
-            KeyCode::Esc | KeyCode::Backspace => self.switch_view_to(1),
+            KeyCode::Esc | KeyCode::Backspace => self.switch_view_to(self.home_view()),
             KeyCode::Tab | KeyCode::BackTab => view.button_focused = true,
             // Past the last line: the button under the list.
             KeyCode::Down | KeyCode::Char('j')

@@ -78,6 +78,9 @@ pub struct App {
     pub commit_sort: git::CommitSort,
     /// Hash of the commit HEAD points at; drawn with gitk's HEAD node glyph.
     pub head_hash: Option<String>,
+    /// ghh was started in a folder that is no repository: only Repos and
+    /// Options open (`start_without_repository`).
+    pub no_repository: bool,
     /// Full hash → branch/tag labels drawn before the commit message, gitk-style.
     pub ref_labels: HashMap<String, Vec<git::RefLabel>>,
     /// Commit to re-select once a reload batch contains it.
@@ -445,6 +448,7 @@ impl App {
             commit_list_view,
             commit_sort,
             head_hash,
+            no_repository: false,
             ref_labels,
             pending_reselect_hash: None,
             provisional_history: false,

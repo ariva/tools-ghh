@@ -5,6 +5,10 @@
 //! is the `commit_mode` setting. `W` stashes what a plain `git stash`
 //! takes, or only what is staged.
 //!
+//! With the focus in the diff one hunk is marked (`J` / `K`), and `Space`
+//! stages or unstages that hunk alone. `Shift+↓` / `Shift+↑` pick some of
+//! its changed lines, for `Space` to take only those.
+//!
 //! With the setting `staging_untracked: "folders"` (the default) a folder git knows no
 //! file of is one row. Enter on it shows only that folder, Esc and
 //! Backspace come back up; `a` and `A` then work on that folder alone.
@@ -77,6 +81,17 @@ pub struct StagingState {
     pub diff_lines: Vec<String>,
     /// First diff line shown. May point past the end: drawing stops it.
     pub diff_scroll: usize,
+    /// The hunks of `diff_lines` that can be staged alone, each from its
+    /// header to the line after its last. All lines of a new file are one,
+    /// with the line above them for a header. Empty where the file goes
+    /// only as a whole: binary, in conflict.
+    pub hunks: Vec<(usize, usize)>,
+    /// The marked one of `hunks`: what `Space` in the diff acts on.
+    pub hunk: usize,
+    /// Changed lines of the marked hunk that are picked: `Space` takes
+    /// only them. Lines of `diff_lines`: where the pick was started and
+    /// where it goes to, which may be above.
+    pub pick: Option<(usize, usize)>,
     /// Message of a commit that was not confirmed; the editor starts with it.
     pub commit_msg: String,
     pub focus: StagingFocus,
@@ -106,6 +121,19 @@ pub(crate) enum StagingWork {
     /// `below`: the row under it when the key was pressed; the cursor
     /// goes there when the file has moved to its other group.
     Toggle { file: git::FileStatus, below: Option<git::FileStatus> },
+    /// `Space` in the diff: one hunk of `file`, the `number`th of its
+    /// diff, or the picked lines of it are staged, or unstaged when the
+    /// entry is a staged one.
+    Hunk {
+        file: git::FileStatus,
+        /// Its lines as the diff pane has them, the header first.
+        lines: Vec<String>,
+        number: usize,
+        /// The picked part of `lines`.
+        picked: Option<std::ops::Range<usize>>,
+        /// As in `Toggle`, for when this was the last hunk of the file.
+        below: Option<git::FileStatus>,
+    },
     /// `a`. With a folder (its path, with `/`): only what is below it.
     StageAll(Option<String>),
     /// `A`. With a folder: only what is staged below it.
@@ -133,10 +161,21 @@ impl StagingWork {
     /// `Staging big.bin`, for the lines about a job that runs.
     fn doing(&self) -> String {
         match self {
+            // The one hunk of a new file is the file.
+            Self::Hunk { file, picked: None, .. } if file.stage_state == git::StageState::Untracked => {
+                format!("Staging {}", file.path)
+            }
             Self::Toggle { file, .. } if file.stage_state == git::StageState::Staged => {
                 format!("Unstaging {}", file.path)
             }
             Self::Toggle { file, .. } => format!("Staging {}", file.path),
+            Self::Hunk { file, number, lines, picked, .. } => {
+                let part = part_words(*number, lines, picked.as_ref());
+                match file.stage_state {
+                    git::StageState::Staged => format!("Unstaging {part} of {}", file.path),
+                    _ => format!("Staging {part} of {}", file.path),
+                }
+            }
             Self::StageAll(None) => "Staging all".into(),
             Self::StageAll(Some(folder)) => format!("Staging all in {folder}"),
             Self::UnstageAll(None) => "Unstaging all".into(),
@@ -153,10 +192,20 @@ impl StagingWork {
     /// `Staged big.bin`, for a job that ended with staging closed.
     fn done(&self) -> String {
         match self {
+            Self::Hunk { file, picked: None, .. } if file.stage_state == git::StageState::Untracked => {
+                format!("Staged {}", file.path)
+            }
             Self::Toggle { file, .. } if file.stage_state == git::StageState::Staged => {
                 format!("Unstaged {}", file.path)
             }
             Self::Toggle { file, .. } => format!("Staged {}", file.path),
+            Self::Hunk { file, number, lines, picked, .. } => {
+                let part = part_words(*number, lines, picked.as_ref());
+                match file.stage_state {
+                    git::StageState::Staged => format!("Unstaged {part} of {}", file.path),
+                    _ => format!("Staged {part} of {}", file.path),
+                }
+            }
             Self::StageAll(None) => "Staged all files".into(),
             Self::StageAll(Some(folder)) => format!("Staged all in {folder}"),
             Self::UnstageAll(None) => "Unstaged everything".into(),
@@ -223,6 +272,9 @@ impl StagingState {
             list_state,
             diff_lines: Vec::new(),
             diff_scroll: 0,
+            hunks: Vec::new(),
+            hunk: 0,
+            pick: None,
             commit_msg: String::new(),
             focus: StagingFocus::FileList,
             status_msg: None,
@@ -283,6 +335,211 @@ impl StagingState {
         }
     }
 
+    /// One hunk of `file` was staged or unstaged, or picked lines of it.
+    /// What is left of its diff is read again, and the mark is on the hunk
+    /// that followed; after picked lines the next changed line is picked,
+    /// so that `Space` once more takes a line again and no hunk. With
+    /// nothing left the entry moves as a whole, and the keys stay in the
+    /// diff only when the next entry is of the same side: `Space` once
+    /// more must not take back what it just did.
+    ///
+    /// `discarded`: it was thrown away, so nothing is on the other side,
+    /// and a file without other changes leaves the list.
+    fn hunk_landed(
+        &mut self,
+        repo_path: &std::path::Path,
+        file: &git::FileStatus,
+        discarded: bool,
+        below: Option<&git::FileStatus>,
+        lines_drawn: usize,
+    ) {
+        // Another file was selected meanwhile: the reading that follows
+        // brings the list.
+        if self.selected_file() != Some(file) {
+            return;
+        }
+        let (hunk, scroll) = (self.hunk, self.diff_scroll);
+        // The changed lines before the picked ones: as many are before the
+        // line that followed them, in the new diff.
+        let before = self.pick.map(|(from, to)| self.changed_lines().filter(|line| *line < from.min(to)).count());
+        // A part of a new file is staged: it is a new file in the index
+        // now, and what is left a change of that one.
+        if file.stage_state == git::StageState::Untracked {
+            let entry = |stage_state, status_char| git::FileStatus { path: file.path.clone(), stage_state, status_char };
+            let left = entry(git::StageState::Unstaged, 'M');
+            if git::get_file_diff(repo_path, &left).is_ok_and(|diff| diff.starts_with("diff --git ")) {
+                self.toggle_landed(repo_path, file);
+                let mut files = self.all_files.clone();
+                files.push(left.clone());
+                sort_as_listed(&mut files);
+                self.set_files(files);
+                self.select_file(repo_path, Some(&left));
+                if let Some(before) = before {
+                    let next = self.changed_lines().take(before + 1).last();
+                    self.pick_line(next, false, lines_drawn);
+                }
+                return;
+            }
+        }
+        self.refresh_diff(repo_path);
+        // Without hunks a changed file mode may be left.
+        if self.diff_lines.first().is_some_and(|line| line.starts_with("diff --git ")) {
+            self.diff_scroll = scroll;
+            if !discarded {
+                self.list_other_side(file);
+            }
+            match before {
+                Some(before) => {
+                    let next = self.changed_lines().take(before + 1).last();
+                    self.pick_line(next, false, lines_drawn);
+                }
+                None => self.mark_hunk(hunk, lines_drawn),
+            }
+            return;
+        }
+        if discarded {
+            let left = self.all_files.iter().filter(|other| *other != file).cloned().collect();
+            self.set_files(left);
+            self.refresh_diff(repo_path);
+            self.focus = StagingFocus::FileList;
+            return;
+        }
+        self.toggle_landed(repo_path, file);
+        self.select_file(repo_path, below);
+        let same_side = (self.selected_file()).is_some_and(|next| next.stage_state == file.stage_state);
+        if !same_side || self.hunks.is_empty() {
+            self.focus = StagingFocus::FileList;
+        } else if before.is_some() {
+            let first = self.changed_lines().next();
+            self.pick_line(first, false, lines_drawn);
+        }
+    }
+
+    /// The added and removed lines of all hunks, as lines of the diff.
+    fn changed_lines(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        (self.hunks.iter())
+            .flat_map(|&(start, end)| start + 1..end)
+            .filter(|line| self.diff_lines[*line].starts_with(['+', '-']))
+    }
+
+    /// The picked lines, from the first to after the last.
+    pub fn picked(&self) -> Option<(usize, usize)> {
+        self.pick.map(|(from, to)| (from.min(to), from.max(to) + 1))
+    }
+
+    /// How many changed lines are picked.
+    pub fn picked_count(&self) -> usize {
+        self.picked().map_or(0, |(from, to)| self.changed_lines().filter(|line| (from..to).contains(line)).count())
+    }
+
+    /// Pick the changed line `line` of the diff and mark its hunk; `None`
+    /// leaves everything as it is. `more`: the lines from where the pick
+    /// was started up to it. The pane scrolls to it.
+    fn pick_line(&mut self, line: Option<usize>, more: bool, lines_drawn: usize) {
+        let Some(line) = line else {
+            return;
+        };
+        let from = self.pick.filter(|_| more).map_or(line, |(from, _)| from);
+        self.pick = Some((from, line));
+        if let Some(hunk) = self.hunks.iter().position(|(start, end)| (*start..*end).contains(&line)) {
+            self.hunk = hunk;
+        }
+        if line < self.diff_scroll || line >= self.diff_scroll.saturating_add(lines_drawn) {
+            // ponytail: to the top, also going down: right with wrapped
+            // lines too. Scroll by single lines if the jump disturbs.
+            self.diff_scroll = line;
+        }
+    }
+
+    /// `Shift+↓` / `Shift+↑` (`more`): pick the first / the last changed
+    /// line of the marked hunk, then make the pick longer or shorter,
+    /// inside that hunk. `↓` / `↑` while lines are picked: the next / the
+    /// previous changed line alone, in any hunk.
+    fn move_pick(&mut self, down: bool, more: bool, lines_drawn: usize) {
+        let (start, end) = match self.hunks.get(self.hunk) {
+            Some(hunk) if more || self.pick.is_none() => *hunk,
+            _ => (0, self.diff_lines.len()),
+        };
+        let mut lines = self.changed_lines().filter(|line| (start..end).contains(line));
+        let to = match (self.pick, down) {
+            (None, true) => lines.next(),
+            (None, false) => lines.next_back(),
+            (Some((_, at)), true) => lines.find(|line| *line > at),
+            (Some((_, at)), false) => lines.rfind(|line| *line < at),
+        };
+        drop(lines);
+        // At the end the pick still shrinks to its one line.
+        let to = to.or(self.pick.map(|(_, at)| at));
+        self.pick_line(to, more, lines_drawn);
+    }
+
+    /// A part of `file` is on the other side now: its path is listed
+    /// there too.
+    fn list_other_side(&mut self, file: &git::FileStatus) {
+        let stage_state = match file.stage_state {
+            git::StageState::Staged => git::StageState::Unstaged,
+            _ => git::StageState::Staged,
+        };
+        if self.all_files.iter().any(|other| other.path == file.path && other.stage_state == stage_state) {
+            return;
+        }
+        let mut files = self.all_files.clone();
+        files.push(git::FileStatus { path: file.path.clone(), stage_state, status_char: 'M' });
+        sort_as_listed(&mut files);
+        self.set_files(files);
+    }
+
+    /// Mark the hunk `to`, or the last one there is, and scroll to its
+    /// header when it is not whole on screen (`lines_drawn`: the lines
+    /// the pane showed last).
+    fn mark_hunk(&mut self, to: usize, lines_drawn: usize) {
+        self.pick = None;
+        self.hunk = to.min(self.hunks.len().saturating_sub(1));
+        if let Some(&(start, end)) = self.hunks.get(self.hunk)
+            && (start < self.diff_scroll || end > self.diff_scroll.saturating_add(lines_drawn))
+        {
+            self.diff_scroll = start;
+        }
+    }
+
+    /// A click on the line `line` of the diff marks its hunk. Lines that are
+    /// picked stay so when the click is on them and `keep` is set (the
+    /// menu is then about them).
+    pub(crate) fn mark_at(&mut self, line: usize, keep: bool) {
+        if keep && self.picked().is_some_and(|(from, to)| (from..to).contains(&line)) {
+            return;
+        }
+        self.pick = None;
+        if let Some(hunk) = self.hunks.iter().position(|(start, end)| (*start..*end).contains(&line)) {
+            self.hunk = hunk;
+        }
+    }
+
+    /// The pane shows the lines `first..first + shown`: the mark goes
+    /// along when its hunk was scrolled out of sight, so that `Space` acts
+    /// on something that is seen.
+    pub(crate) fn keep_mark_in_sight(&mut self, first: usize, shown: usize) {
+        let last = first.saturating_add(shown);
+        // Picked lines that cannot be seen: the first changed one that can.
+        if let Some((from, to)) = self.picked()
+            && shown > 0
+            && (from >= last || to <= first)
+        {
+            let seen = self.changed_lines().find(|line| (first..last).contains(line));
+            self.pick = None;
+            self.pick_line(seen, false, shown);
+        }
+        let seen = |&(start, end): &(usize, usize)| start < last && end > first;
+        if self.hunks.get(self.hunk).is_some_and(seen) {
+            return;
+        }
+        // One that is whole on screen before one that is cut.
+        let whole = self.hunks.iter().position(|&(start, end)| start >= first && end <= last);
+        if let Some(hunk) = whole.or_else(|| self.hunks.iter().position(seen)) {
+            self.hunk = hunk;
+        }
+    }
+
     /// Load the diff of the selected file, from its top; empty when no
     /// file is selected. A folder row: how many files, and their names.
     pub fn refresh_diff(&mut self, repo_path: &std::path::Path) {
@@ -297,6 +554,18 @@ impl StagingState {
         self.diff_lines = match diff {
             Ok(diff) => diff.lines().map(String::from).collect(),
             Err(e) => vec![format!("Error loading diff: {e}")],
+        };
+        self.hunk = 0;
+        self.pick = None;
+        self.hunks = match self.selected_file() {
+            Some(file) if file.stage_state == git::StageState::Untracked => lines_of_new(&self.diff_lines),
+            Some(file)
+                if matches!(file.stage_state, git::StageState::Staged | git::StageState::Unstaged)
+                    && file.status_char != 'U' =>
+            {
+                hunks_of(&self.diff_lines)
+            }
+            _ => Vec::new(),
         };
     }
 
@@ -435,15 +704,38 @@ impl StagingState {
         }
         let was = self.selected_file().cloned();
         let scroll = self.diff_scroll;
+        let hunk = self.hunk;
+        // The pick, counted from the header of its hunk.
+        let pick = (self.pick.zip(self.hunks.get(hunk))).map(|((from, to), (start, _))| (from - start, to - start));
+        // Without the header: its numbers move with every line above.
+        let body_of = |staging: &Self, (start, end): (usize, usize)| staging.diff_lines[start + 1..end].to_vec();
+        let marked = self.hunks.get(hunk).map(|range| body_of(self, *range));
         if files_changed {
             self.untracked_folders = folders;
             self.set_files(files);
         }
         self.refresh_diff(repo_path);
-        if self.selected_file() == was.as_ref() {
+        // Not its letter: a part of a new file taken back makes it a changed one.
+        let entry = |file: &git::FileStatus| (file.path.clone(), file.stage_state.clone());
+        if self.selected_file().map(entry) == was.as_ref().map(entry) {
             // Drawing stops the scroll at the end of a diff that got shorter.
             self.diff_scroll = scroll;
+            // The mark stays on its hunk, also when there are others
+            // before it now.
+            let same = (0..self.hunks.len())
+                .filter(|index| Some(body_of(self, self.hunks[*index])) == marked)
+                .min_by_key(|index| index.abs_diff(hunk));
+            self.hunk = same.unwrap_or(hunk).min(self.hunks.len().saturating_sub(1));
+            // Other lines in the hunk: the picked ones are not known any more.
+            self.pick = (same.zip(pick)).map(|(hunk, (from, to))| (self.hunks[hunk].0 + from, self.hunks[hunk].0 + to));
         }
+    }
+
+    /// The file was changed outside, the list may be right: its diff is
+    /// read again, the place in it and the mark stay.
+    fn read_diff_again(&mut self, repo_path: &std::path::Path) {
+        let (files, folders) = (self.all_files.clone(), self.untracked_folders.clone());
+        self.apply_outside_change(repo_path, files, folders, true);
     }
 
     /// The file under the cursor; `None` when the list is empty.
@@ -524,6 +816,56 @@ impl StagingState {
 
 }
 
+/// Where the hunks of a diff are: from the header of each to the line
+/// after its last.
+fn hunks_of(lines: &[String]) -> Vec<(usize, usize)> {
+    // Every line of a hunk has its sign; the empty one stands before
+    // "\ No newline at end of file".
+    let inside = |line: &String| matches!(line.as_bytes().first(), None | Some(b' ' | b'+' | b'-' | b'\\'));
+    (lines.iter().enumerate())
+        .filter(|(_, line)| line.starts_with("@@ -"))
+        .map(|(start, _)| {
+            let body = lines[start + 1..].iter().take_while(|line| inside(line)).count();
+            (start, start + 1 + body)
+        })
+        .collect()
+}
+
+/// The text of a new file as the one hunk of its "diff" (`get_file_diff`:
+/// a line naming it, its size, then every line with a `+`). None for an
+/// empty or a binary one.
+fn lines_of_new(lines: &[String]) -> Vec<(usize, usize)> {
+    if !lines.first().is_some_and(|line| line.starts_with("+++ new file: ")) {
+        return Vec::new();
+    }
+    let header = usize::from(lines.get(1).is_some_and(|line| line.starts_with(git::binary::SIZE_LINE)));
+    match lines.len() > header + 1 {
+        true => vec![(header, lines.len())],
+        false => Vec::new(),
+    }
+}
+
+/// `hunk 2`, or `3 lines` for the changed lines `picked` of `lines`.
+fn part_words(number: usize, lines: &[String], picked: Option<&std::ops::Range<usize>>) -> String {
+    match picked {
+        Some(picked) => {
+            lines_words(lines[picked.clone()].iter().filter(|line| line.starts_with(['+', '-'])).count())
+        }
+        None => format!("hunk {number}"),
+    }
+}
+
+/// `1 line`, `3 lines`.
+pub(crate) fn lines_words(count: usize) -> String {
+    format!("{count} line{}", if count == 1 { "" } else { "s" })
+}
+
+/// The order `git::load_status` gives, so the reading that follows a
+/// change made here moves nothing.
+fn sort_as_listed(files: &mut [git::FileStatus]) {
+    files.sort_by(|a, b| (git::status_rank(a), &a.path).cmp(&(git::status_rank(b), &b.path)));
+}
+
 /// The list after `file` was staged or unstaged, without asking git: the
 /// file leaves its group for the other one. Where the same path is in
 /// both groups the two entries become one.
@@ -584,10 +926,23 @@ fn files_after_toggle(files: &[git::FileStatus], file: &git::FileStatus) -> Vec<
             None => out.push(entry(Staged, status)),
         },
     }
-    // The order `git::load_status` gives, so the reading that follows
-    // moves nothing.
-    out.sort_by(|a, b| (git::status_rank(a), &a.path).cmp(&(git::status_rank(b), &b.path)));
+    sort_as_listed(&mut out);
     out
+}
+
+/// Why no hunk of the diff of `file` can be taken alone, and what does
+/// act on the `whole` file.
+fn no_hunks_reason(file: &git::FileStatus, diff: &[String], whole: &str) -> String {
+    use git::StageState::{NestedRepo, Untracked, UntrackedDir};
+    let path = &file.path;
+    let why = match file.stage_state {
+        Untracked | UntrackedDir => "is new, and empty, binary or a folder",
+        NestedRepo => "is a git repository, not a file",
+        _ if file.status_char == 'U' => "is in conflict",
+        _ if diff.iter().any(|line| line.starts_with("new mode ")) => "has only its file mode changed",
+        _ => "has no hunks (a binary file?)",
+    };
+    format!("{path} {why}: {whole} as a whole.")
 }
 
 /// Why git refused a stash, in plain words, for the refusals that are
@@ -758,6 +1113,11 @@ impl App {
         }
         let fixup_mode = self.settings.resolved.commit_mode.as_deref() == Some("fixup");
         match key.code {
+            // In the diff: the hunks of the file. Before `x` of the files.
+            KeyCode::Char('J' | 'K' | ' ' | 'x') if plain && self.diff_pane_focused() => {
+                self.hunk_key(key);
+                return false;
+            }
             KeyCode::Enter if on_folder => {
                 if let Some(staging) = self.staging.as_mut() {
                     staging.status_msg = None;
@@ -799,6 +1159,19 @@ impl App {
             }
             KeyCode::Char(key @ ('d' | 'D')) if plain => {
                 self.request_delete_untracked(key == 'D');
+                return false;
+            }
+            KeyCode::Down | KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) && self.diff_pane_focused() => {
+                self.hunk_key(key);
+                return false;
+            }
+            // While lines are picked these are about the pick.
+            KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') | KeyCode::Esc | KeyCode::Backspace
+                if plain
+                    && self.diff_pane_focused()
+                    && self.staging.as_ref().is_some_and(|staging| staging.pick.is_some()) =>
+            {
+                self.hunk_key(key);
                 return false;
             }
             // A nested repository, or a submodule that is not committed
@@ -909,6 +1282,115 @@ impl App {
         false
     }
 
+    /// A click into the diff pane, on the screen row `row`: the keys go
+    /// there and the hunk under it is marked ([`StagingState::mark_at`]).
+    pub(crate) fn click_in_staging_diff(&mut self, row: u16, keep: bool) {
+        let Some(pane) = self.diff_pane_rect() else {
+            return;
+        };
+        let look = &self.diff_look;
+        let Some(staging) = self.staging.as_mut() else {
+            return;
+        };
+        staging.focus = StagingFocus::Diff;
+        // Folded to the matches of a search its lines are others.
+        if look.find.folded(&staging.diff_lines).is_some() {
+            return;
+        }
+        crate::ui::screens::staging::settle_diff(staging, pane, look);
+        // The borders are no line.
+        let line = (row.checked_sub(pane.y + 1).filter(|_| row + 1 < pane.bottom()))
+            .and_then(|row| crate::ui::screens::diff::line_at(&staging.diff_lines, staging.diff_scroll, pane, look, row));
+        if let Some(line) = line {
+            staging.mark_at(line, keep);
+        }
+    }
+
+    /// What the menu of the diff pane offers for the marked hunk or the
+    /// picked lines: their keys.
+    pub(crate) fn hunk_menu_entries(&self) -> Vec<crate::app::models::ContextMenuAction> {
+        use crate::app::models::ContextMenuAction as Entry;
+        use git::StageState::{Staged, Untracked};
+        if !matches!(self.mode(), Mode::Staging) || !self.diff_pane_focused() {
+            return Vec::new();
+        }
+        let Some(staging) = self.staging.as_ref().filter(|staging| !staging.hunks.is_empty()) else {
+            return Vec::new();
+        };
+        let Some(file) = staging.selected_file().filter(|_| self.diff_look.find.folded(&staging.diff_lines).is_none())
+        else {
+            return Vec::new();
+        };
+        let lines = staging.pick.is_some();
+        let space = match (&file.stage_state, lines) {
+            (Staged, false) => "Unstage this hunk  Space",
+            (Staged, true) => "Unstage the picked lines  Space",
+            (Untracked, false) => "Stage this new file  Space",
+            (_, false) => "Stage this hunk  Space",
+            (_, true) => "Stage the picked lines  Space",
+        };
+        let mut entries = vec![Entry::key(space, KeyCode::Char(' '), "hunk")];
+        if !matches!(file.stage_state, Staged | Untracked) {
+            let discard = if lines { "Discard the picked lines\u{2026}  x" } else { "Discard this hunk\u{2026}  x" };
+            entries.push(Entry::key(discard, KeyCode::Char('x'), "hunk"));
+        }
+        entries
+    }
+
+    /// Keys of the diff about its hunks: `J` / `K` mark the next one / the
+    /// one before, `Shift+↓` / `Shift+↑` pick changed lines of it
+    /// ([`StagingState::move_pick`]), `Space` stages or unstages the
+    /// picked lines, else the marked hunk, `x` asks to discard them. Only while lines are picked:
+    /// `↓` / `↑` / `j` / `k` move the pick, `Esc` drops it. A diff without
+    /// hunks says why.
+    fn hunk_key(&mut self, key: KeyEvent) {
+        let pane = self.diff_pane_rect();
+        let look = &self.diff_look;
+        let Some(staging) = self.staging.as_mut() else {
+            return;
+        };
+        // Keys may have scrolled since the last frame.
+        if let Some(pane) = pane {
+            crate::ui::screens::staging::settle_diff(staging, pane, look);
+        }
+        if look.find.folded(&staging.diff_lines).is_some() {
+            staging.refusal = Some("Only the lines with a match are shown: z shows the whole hunks.".into());
+            return;
+        }
+        let Some(&(start, end)) = staging.hunks.get(staging.hunk) else {
+            let whole = if key.code == KeyCode::Char('x') { "the keys of the files (Esc) take it" } else { "Space in the files takes it" };
+            staging.refusal = staging.selected_file().map(|file| no_hunks_reason(file, &staging.diff_lines, whole));
+            return;
+        };
+        let drawn = look.lines_drawn;
+        match key.code {
+            KeyCode::Char('J') => staging.mark_hunk(staging.hunk + 1, drawn),
+            KeyCode::Char('K') => staging.mark_hunk(staging.hunk.saturating_sub(1), drawn),
+            KeyCode::Down | KeyCode::Char('j') => {
+                staging.move_pick(true, key.modifiers.contains(KeyModifiers::SHIFT), drawn)
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                staging.move_pick(false, key.modifiers.contains(KeyModifiers::SHIFT), drawn)
+            }
+            KeyCode::Esc | KeyCode::Backspace => staging.pick = None,
+            KeyCode::Char('x') => self.request_discard_part((start, end)),
+            _ => {
+                let Some(file) = staging.selected_file().cloned() else {
+                    return;
+                };
+                let row = staging.list_state.selected().unwrap_or(0);
+                let work = StagingWork::Hunk {
+                    file,
+                    lines: staging.diff_lines[start..end].to_vec(),
+                    number: staging.hunk + 1,
+                    picked: staging.picked().map(|(from, to)| from - start..to - start),
+                    below: staging.files.get(row + 1).cloned(),
+                };
+                self.start_staging_job(work);
+            }
+        }
+    }
+
     /// Start `work` on the index beside the UI. The list follows when it
     /// is done ([`Self::maybe_finish_staging_job`]); the status row says
     /// meanwhile what runs.
@@ -924,6 +1406,12 @@ impl App {
                 Ok(git::IndexJob::unstage_file(&repo, file))
             }
             StagingWork::Toggle { file, .. } => git::IndexJob::stage_file(&repo, file),
+            StagingWork::Hunk { file, picked: None, .. } if file.stage_state == git::StageState::Untracked => {
+                git::IndexJob::stage_file(&repo, file)
+            }
+            StagingWork::Hunk { file, lines, picked, .. } => {
+                Ok(git::IndexJob::toggle_hunk(&repo, file, lines.clone(), picked.clone()))
+            }
             StagingWork::StageAll(below) => Ok(git::IndexJob::stage_all(&repo, below.as_deref())),
             StagingWork::UnstageAll(below) => Ok(git::IndexJob::unstage_all(&repo, below.as_deref())),
             StagingWork::DeleteUntracked { paths, keep, snapshot } => {
@@ -1031,13 +1519,17 @@ impl App {
             return self.refresh_staging();
         }
         let done = result.is_ok();
+        // The diff on screen was an old one: the reading below shows the new.
+        let outdated = matches!(result, Err(git::Error::HunkGone(_)));
         let error = result.err().map(|e| format!("Error: {e}"));
+        let lines_drawn = self.diff_look.lines_drawn;
         match self.staging.as_mut() {
             Some(staging) => {
                 staging.status_msg = match work {
                     _ if !done => error,
                     StagingWork::StageAll(below) => staging.left_out_by_stage_all(below.as_deref()),
                     StagingWork::UnstageAll(Some(folder)) => Some(format!("Unstaged all in {folder}.")),
+                    StagingWork::Hunk { .. } => Some(format!("{}.", work.done())),
                     _ => None,
                 };
                 if let (StagingWork::Toggle { file, below }, true) = (work, done) {
@@ -1047,6 +1539,12 @@ impl App {
                     if on_it {
                         staging.select_file(&repo, below.as_ref());
                     }
+                }
+                if let (StagingWork::Hunk { file, below, .. }, true) = (work, done) {
+                    staging.hunk_landed(&repo, file, false, below.as_ref(), lines_drawn);
+                }
+                if outdated {
+                    staging.read_diff_again(&repo);
                 }
             }
             None => self.status_message = Some(error.unwrap_or_else(|| format!("{}.", work.done()))),
@@ -1135,6 +1633,7 @@ impl App {
             (Ok(false), StagingWork::DeleteUntracked { .. }) => "Delete stopped: nothing was deleted.".into(),
             // Not stopped by `Esc` (`can_stop`); the held job of the tests is.
             (Ok(false), StagingWork::RestoreUntracked { .. }) => "Restore stopped.".into(),
+            (Ok(false), StagingWork::Hunk { .. }) => "Stopped.".into(),
             (Err(e), _) => format!("Error: {e}"),
         };
         self.say_in_staging(said);
@@ -1158,7 +1657,7 @@ impl App {
                 (StagingWork::DeleteUntracked { .. }, true) => {
                     "q again to quit: nothing is deleted, unless the files are being removed already."
                 }
-                (StagingWork::RestoreUntracked { .. }, true) => "q again waits for it and quits.",
+                (StagingWork::RestoreUntracked { .. } | StagingWork::Hunk { .. }, true) => "q again waits for it and quits.",
                 (StagingWork::Toggle { .. }, true) => "q again to quit, the file stays unstaged.",
                 (StagingWork::StageAll(_), true) => "q again to quit, nothing is staged then.",
                 (StagingWork::UnstageAll(_), true) => "q again to quit, everything stays staged.",
@@ -1256,6 +1755,121 @@ impl App {
         ));
     }
 
+    /// `x` in the diff: ask to throw away the marked hunk (the lines
+    /// `hunk` of the diff), or the picked lines of it.
+    fn request_discard_part(&mut self, (start, end): (usize, usize)) {
+        let operation = git::operation_in_progress(&self.repo_path);
+        let Some(staging) = self.staging.as_mut() else {
+            return;
+        };
+        let Some(file) = staging.selected_file().cloned() else {
+            return;
+        };
+        if let Some(operation) = operation {
+            staging.status_msg =
+                Some(format!("A {operation} is in progress: no discard from here. Finish or abort it first."));
+            return;
+        }
+        if file.stage_state == git::StageState::Staged {
+            staging.refusal =
+                Some(format!("{} is staged: x discards only what is not. Space unstages it first.", file.path));
+            return;
+        }
+        if file.stage_state == git::StageState::Untracked {
+            staging.refusal = Some(format!(
+                "{} is new, git has no copy of it: x discards nothing of it, d in the files deletes it.",
+                file.path
+            ));
+            return;
+        }
+        let lines = staging.diff_lines[start..end].to_vec();
+        let picked = staging.picked().map(|(from, to)| from - start..to - start);
+        let number = staging.hunk + 1;
+        let fit = |text: String| crate::ui::helpers::truncate(&text, 60);
+        // What is lost is shown, as far as a popup has the room.
+        const SHOWN: usize = 8;
+        let range = picked.clone().unwrap_or(0..lines.len());
+        let lost: Vec<&String> = lines[range].iter().filter(|line| line.starts_with(['+', '-'])).collect();
+        let mut text = vec![
+            format!("Discard {} (not staged)?", part_words(number, &lines, picked.as_ref())),
+            fit(format!("  {}", file.path)),
+            String::new(),
+        ];
+        text.extend(lost.iter().take(SHOWN).map(|line| fit(format!("  {}", crate::ui::screens::diff::sanitize_diff_line(line)))));
+        if lost.len() > SHOWN {
+            text.push(format!("  \u{2026} and {} more", lines_words(lost.len() - SHOWN)));
+        }
+        text.extend([String::new(), "The place goes back to what is staged, or to the".into(), "last commit; the rest of the file stays.".into(), "U brings it back.".into()]);
+        // DANGER, and `-y` never answers it.
+        self.nav.push(Mode::Confirm(
+            ConfirmAction::RefOp {
+                op: crate::app::features::ref_actions::RefOp::DiscardPart { file, lines, number, picked },
+                lines: text,
+                danger: true,
+            },
+            false,
+        ));
+    }
+
+    /// The question of [`Self::request_discard_part`] was answered Yes.
+    /// The changes are kept in a snapshot first, and the file as it is
+    /// afterwards in another: the undo writes the first one back only
+    /// while the file is still as in the second.
+    pub(crate) fn execute_discard_part(
+        &mut self,
+        file: git::FileStatus,
+        lines: Vec<String>,
+        number: usize,
+        picked: Option<std::ops::Range<usize>>,
+    ) {
+        use crate::app::features::undo::{DiscardedPart, UndoAction};
+        // Asked before the question too; a job may have started since.
+        if self.index_busy() {
+            return;
+        }
+        let repo = self.repo_path.clone();
+        let what = part_words(number, &lines, picked.as_ref());
+        let lines_drawn = self.diff_look.lines_drawn;
+        let mut outdated = false;
+        let said = match git::snapshot_changes(&repo) {
+            Err(e) => format!("Nothing discarded, the changes could not be kept for an undo: {e}"),
+            Ok(None) => NOTHING_TO_DISCARD.into(),
+            Ok(Some(snapshot)) => match git::discard_hunk(&repo, &file, &lines, picked) {
+                Ok(()) => {
+                    // No change left at all: the tree is as HEAD has it.
+                    let after = (git::snapshot_changes(&repo).ok())
+                        .and_then(|after| after.or_else(|| git::head_commit_hash(&repo)));
+                    if let Some(staging) = self.staging.as_mut() {
+                        staging.hunk_landed(&repo, &file, true, None, lines_drawn);
+                    }
+                    match after {
+                        Some(after) => {
+                            let said = format!("Discarded {what} of {}. U: undo", file.path);
+                            let (paths, part) = (vec![file.path], Some(DiscardedPart { what, after }));
+                            self.undo.record(&repo, UndoAction::Discarded { snapshot, paths, part });
+                            said
+                        }
+                        None => format!(
+                            "Discarded {what} of {}, without an undo entry. As it was: git stash apply {snapshot}",
+                            file.path
+                        ),
+                    }
+                }
+                Err(e) => {
+                    outdated = matches!(e, git::Error::HunkGone(_));
+                    format!("Error: {e}")
+                }
+            },
+        };
+        if let Some(staging) = self.staging.as_mut().filter(|_| outdated) {
+            staging.read_diff_again(&repo);
+        }
+        self.say_in_staging(said);
+        // A reading started before the discard would put the old list back.
+        self.repo_watch.discard_pending();
+        self.refresh_staging();
+    }
+
     /// The discard question was answered Yes. The changes are kept in a
     /// snapshot first, for `U`: without one nothing is thrown away.
     pub(crate) fn execute_discard(&mut self, paths: Vec<String>) {
@@ -1266,7 +1880,7 @@ impl App {
             Ok(None) => NOTHING_TO_DISCARD.into(),
             Ok(Some(snapshot)) => match git::restore_worktree(&repo, None, &paths) {
                 Ok(()) => {
-                    self.undo.record(&repo, crate::app::features::undo::UndoAction::Discarded { snapshot, paths });
+                    self.undo.record(&repo, crate::app::features::undo::UndoAction::Discarded { snapshot, paths, part: None });
                     format!("Discarded the changes of {what} that were not staged. U: undo")
                 }
                 // git checks the paths before it writes; should it have
@@ -2955,6 +3569,7 @@ mod tests {
         // Nothing changed: nothing moves, the diff is not loaded again.
         let same = staging.files.clone();
         staging.diff_lines = vec!["kept".into()];
+        staging.hunks.clear();
         staging.apply_outside_change(&dir, same, Default::default(), false);
         assert_eq!((staging.diff_lines.len(), staging.diff_scroll), (1, 4));
 
@@ -4563,5 +5178,509 @@ mod tests {
         let screen = draw(&mut open(&dir));
         assert_eq!(screen.matches("m: into the last commit").count(), 2, "{screen}");
         cleanup(&dir);
+    }
+}
+
+#[cfg(test)]
+mod hunk_tests {
+    use super::*;
+    use crate::git::StageState::{Staged, Unstaged, Untracked};
+    use crate::git::refs::testing::{repo, run};
+    use std::path::{Path, PathBuf};
+
+    /// `line 1` … `line 60`, the lines `changed` with a `!`.
+    fn text(changed: &[usize]) -> String {
+        (1..=60).map(|n| format!("line {n}{}\n", if changed.contains(&n) { "!" } else { "" })).collect()
+    }
+
+    /// Staging on two changed files, `a.txt` with hunks at the lines 5,
+    /// 30 and 55 and `b.txt` with one, and a new file; the keys are in
+    /// the diff of `a.txt`.
+    fn three_hunks(name: &str) -> (App, PathBuf) {
+        let dir = repo(&format!("staging-hunks-{name}"));
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(dir.join(file), text(&[])).unwrap();
+        }
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "before"]);
+        std::fs::write(dir.join("a.txt"), text(&[5, 30, 55])).unwrap();
+        std::fs::write(dir.join("b.txt"), text(&[7])).unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        app.nav.push(Mode::Staging);
+        key(&mut app, KeyCode::Tab);
+        (app, dir)
+    }
+
+    fn key(app: &mut App, code: KeyCode) {
+        app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn keys(app: &mut App, keys: &str) {
+        keys.chars().for_each(|c| key(app, KeyCode::Char(c)));
+    }
+
+    fn staging(app: &App) -> &StagingState {
+        app.staging.as_ref().unwrap()
+    }
+
+    /// The rows of the list: path and group.
+    fn rows(app: &App) -> Vec<(String, git::StageState)> {
+        staging(app).files.iter().map(|file| (file.path.clone(), file.stage_state.clone())).collect()
+    }
+
+    fn index_of(dir: &Path, path: &str) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(dir).args(["show", &format!(":{path}")]).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    }
+
+    /// The screen, row by row.
+    fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| crate::ui::screens::staging::render_staging(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height).map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect()).collect()
+    }
+
+    /// `J` goes to the second hunk, `Space` stages it alone: the file is
+    /// then in both groups, the mark on the hunk that followed, and the
+    /// reading of the working tree that comes after moves nothing.
+    #[test]
+    fn space_in_the_diff_stages_the_marked_hunk() {
+        let (mut app, dir) = three_hunks("stage");
+        assert_eq!((staging(&app).hunks.len(), staging(&app).hunk), (3, 0));
+        keys(&mut app, "J ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[30]));
+        let both = [
+            ("a.txt".to_string(), Staged),
+            ("a.txt".to_string(), Unstaged),
+            ("b.txt".to_string(), Unstaged),
+            ("new.txt".to_string(), Untracked),
+        ];
+        for _ in 0..2 {
+            assert_eq!(rows(&app), both);
+            let staging = staging(&app);
+            assert_eq!((staging.list_state.selected(), staging.focus), (Some(1), StagingFocus::Diff));
+            assert_eq!((staging.hunks.len(), staging.hunk), (2, 1));
+            assert_eq!(staging.status_msg.as_deref(), Some("Staged hunk 2 of a.txt."));
+            app.finish_staging_reading();
+        }
+        // The file on disk is as it was.
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), text(&[5, 30, 55]));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `Space` again and again takes hunk after hunk, then those of the
+    /// next changed file, and stops in the file list before the new file:
+    /// what was staged is never taken back by the next press.
+    #[test]
+    fn space_walks_through_the_hunks_and_the_files() {
+        let (mut app, dir) = three_hunks("walk");
+        keys(&mut app, "   ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[5, 30, 55]));
+        assert_eq!(staging(&app).selected_file().map(|file| file.path.as_str()), Some("b.txt"));
+        assert_eq!(staging(&app).focus, StagingFocus::Diff);
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "b.txt"), text(&[7]));
+        assert_eq!(staging(&app).focus, StagingFocus::FileList);
+        app.finish_staging_reading();
+        let all = [("a.txt".to_string(), Staged), ("b.txt".to_string(), Staged), ("new.txt".to_string(), Untracked)];
+        assert_eq!(rows(&app), all);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// On the staged row the same key takes a hunk back.
+    #[test]
+    fn space_on_a_staged_hunk_unstages_it() {
+        let (mut app, dir) = three_hunks("back");
+        run(&dir, &["add", "a.txt"]);
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        key(&mut app, KeyCode::Tab);
+        let hints = screen(&mut app, 220, 20).remove(0);
+        assert!(hints.contains("Space: unstage hunk") && hints.contains("J/K: next / previous hunk"), "{hints}");
+        keys(&mut app, "K ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[30, 55]));
+        assert_eq!(rows(&app)[..2], [("a.txt".to_string(), Staged), ("a.txt".to_string(), Unstaged)]);
+        assert_eq!(staging(&app).status_msg.as_deref(), Some("Unstaged hunk 1 of a.txt."));
+        // The last two: the cursor is on another group then, and the keys
+        // go back to the files.
+        keys(&mut app, "  ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[]));
+        assert_eq!(staging(&app).focus, StagingFocus::FileList);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The file was saved in an editor after its diff was read: nothing
+    /// is staged, it is said, and the diff is the new one.
+    #[test]
+    fn an_outdated_hunk_is_not_staged() {
+        let (mut app, dir) = three_hunks("outdated");
+        std::fs::write(dir.join("a.txt"), text(&[4, 5, 30, 55])).unwrap();
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[]));
+        let said = staging(&app).status_msg.clone().unwrap();
+        assert!(said.starts_with("Error: a.txt is not as this diff shows it any more"), "{said}");
+        assert!(staging(&app).diff_lines.iter().any(|line| line == "+line 4!"));
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[4, 5]));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A change made outside puts another hunk before the marked one:
+    /// the mark stays on its hunk.
+    #[test]
+    fn the_mark_stays_on_its_hunk_when_the_file_changes() {
+        let (mut app, dir) = three_hunks("outside");
+        keys(&mut app, "J");
+        std::fs::write(dir.join("a.txt"), format!("top\n{}", text(&[5, 18, 30, 55]))).unwrap();
+        let files = git::load_status(&dir).unwrap();
+        app.staging.as_mut().unwrap().apply_outside_change(&dir, files, Default::default(), true);
+        let staging = staging(&app);
+        assert_eq!(staging.hunks.len(), 4);
+        let (start, end) = staging.hunks[staging.hunk];
+        assert!(staging.diff_lines[start..end].iter().any(|line| line == "+line 30!"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// What goes only as a whole says so; nothing is staged.
+    #[test]
+    fn a_diff_without_hunks_says_why() {
+        let (mut app, dir) = three_hunks("whole");
+        std::fs::write(dir.join("b.txt"), b"\0\x01\x02").unwrap();
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        std::fs::write(dir.join("new.txt"), "").unwrap();
+        for (row, why) in [(1, "b.txt has no hunks (a binary file?)"), (2, "new.txt is new, and empty")] {
+            let staging_now = app.staging.as_mut().unwrap();
+            staging_now.focus = StagingFocus::FileList;
+            staging_now.list_state.select(Some(row));
+            staging_now.refresh_diff(&dir);
+            key(&mut app, KeyCode::Tab);
+            for pressed in [' ', 'J', 'K'] {
+                key(&mut app, KeyCode::Char(pressed));
+                let said = staging(&app).refusal.clone().unwrap_or_default();
+                assert!(said.starts_with(why) && said.ends_with("Space in the files takes it as a whole."), "{said}");
+            }
+        }
+        assert!(!git::has_staged_changes(&dir));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The mark is drawn before the lines of its hunk while the diff has
+    /// the keys; the text stands in the same columns without them. A hunk
+    /// scrolled out of sight hands the mark to one that is seen.
+    #[test]
+    fn the_marked_hunk_is_drawn_and_follows_the_scroll() {
+        let (mut app, dir) = three_hunks("drawn");
+        let marked = |rows: &[String]| -> Vec<String> {
+            rows.iter().filter_map(|row| row.split_once('\u{258c}')).map(|(_, text)| text.trim_end().into()).collect()
+        };
+        keys(&mut app, "J");
+        let rows = screen(&mut app, 120, 20);
+        assert!(rows.iter().any(|row| row.contains("hunk 2 of 3")), "{rows:#?}");
+        let lines = marked(&rows);
+        assert!(lines.len() == 9 && lines[0].contains("@@ -27,7 +27,7 @@"), "{rows:#?}");
+        // Without the keys: no mark, the same columns.
+        let column = |rows: &[String]| rows.iter().find_map(|row| row.find("+line 30!").map(|at| row[..at].chars().count()));
+        let with = column(&rows);
+        key(&mut app, KeyCode::Esc);
+        let rows = screen(&mut app, 120, 20);
+        assert!(marked(&rows).is_empty() && column(&rows) == with && with.is_some(), "{rows:#?}");
+        // To the end: the first hunk cannot be seen there, nor staged.
+        key(&mut app, KeyCode::Tab);
+        keys(&mut app, "KKG");
+        screen(&mut app, 120, 16);
+        assert_eq!(staging(&app).hunk, 2);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn shift(app: &mut App, code: KeyCode) {
+        app.process_key(KeyEvent::new(code, KeyModifiers::SHIFT));
+    }
+
+    /// The picked lines of the diff.
+    fn picked(app: &App) -> Vec<&str> {
+        let staging = staging(app);
+        staging.picked().map_or(Vec::new(), |(from, to)| staging.diff_lines[from..to].iter().map(String::as_str).collect())
+    }
+
+    /// `Shift+↓` picks the first changed line and makes the pick longer,
+    /// `Shift+↑` shorter, both inside the hunk; `↓` / `↑` go to another
+    /// line; `Esc` gives the whole hunk back, and only then the files.
+    #[test]
+    fn shift_and_arrows_pick_changed_lines() {
+        let (mut app, dir) = three_hunks("pick");
+        shift(&mut app, KeyCode::Down);
+        assert_eq!(picked(&app), ["-line 5"]);
+        shift(&mut app, KeyCode::Down);
+        shift(&mut app, KeyCode::Down);
+        assert_eq!(picked(&app), ["-line 5", "+line 5!"]);
+        shift(&mut app, KeyCode::Up);
+        assert_eq!(picked(&app), ["-line 5"]);
+        key(&mut app, KeyCode::Down);
+        assert_eq!(picked(&app), ["+line 5!"]);
+        keys(&mut app, "j");
+        assert_eq!((picked(&app), staging(&app).hunk), (vec!["-line 30"], 1));
+        key(&mut app, KeyCode::Up);
+        assert_eq!((picked(&app), staging(&app).hunk), (vec!["+line 5!"], 0));
+        shift(&mut app, KeyCode::Up);
+        assert_eq!(picked(&app), ["-line 5", "+line 5!"]);
+        key(&mut app, KeyCode::Esc);
+        assert_eq!((staging(&app).pick, staging(&app).focus), (None, StagingFocus::Diff));
+        // From the end of the hunk.
+        shift(&mut app, KeyCode::Up);
+        assert_eq!(picked(&app), ["+line 5!"]);
+        keys(&mut app, "J");
+        assert_eq!((staging(&app).pick, staging(&app).hunk), (None, 1));
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(staging(&app).focus, StagingFocus::FileList);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// `Space` takes only the picked lines, and the next changed line is
+    /// picked then: pressed again it takes a line, never a whole hunk.
+    /// The reading that comes after leaves the pick where it is.
+    #[test]
+    fn space_stages_only_the_picked_lines() {
+        let (mut app, dir) = three_hunks("lines");
+        let with = |from: &str, to: &str, text: String| text.replacen(from, to, 1);
+        shift(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Down);
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "a.txt"), with("line 5\n", "line 5\nline 5!\n", text(&[])));
+        assert_eq!(staging(&app).status_msg.as_deref(), Some("Staged 1 line of a.txt."));
+        for _ in 0..2 {
+            assert_eq!(picked(&app), ["-line 30"]);
+            app.finish_staging_reading();
+        }
+        key(&mut app, KeyCode::Up);
+        assert_eq!(picked(&app), ["-line 5"]);
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[5]));
+        assert_eq!(picked(&app), ["-line 30"]);
+        // The rest by lines, over to the next file: a line is picked there.
+        keys(&mut app, "    ");
+        assert_eq!(index_of(&dir, "a.txt"), text(&[5, 30, 55]));
+        assert_eq!(staging(&app).selected_file().map(|file| file.path.as_str()), Some("b.txt"));
+        assert_eq!(picked(&app), ["-line 7"]);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), text(&[5, 30, 55]));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A part of a file staged as new is taken back: the rest stays
+    /// staged, the line is a change of the file, and the pick is kept when
+    /// the entry turns from a new file into what the reading says.
+    #[test]
+    fn a_line_of_a_new_staged_file_is_taken_back() {
+        let (mut app, dir) = three_hunks("new");
+        std::fs::write(dir.join("new.txt"), "a\nb\nc\n").unwrap();
+        run(&dir, &["add", "new.txt"]);
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        key(&mut app, KeyCode::Tab);
+        shift(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Down);
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "new.txt"), "a\nc\n");
+        app.finish_staging_reading();
+        assert_eq!(picked(&app), ["+c"]);
+        assert!(rows(&app).contains(&("new.txt".into(), Unstaged)) && rows(&app).contains(&("new.txt".into(), Staged)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Only the picked lines have the mark, the title and the keys of the
+    /// first row count them; scrolled out of sight the pick goes to a
+    /// changed line that is seen.
+    #[test]
+    fn picked_lines_are_drawn() {
+        let (mut app, dir) = three_hunks("pick-drawn");
+        // The first frame: how many lines the pane has is known after it.
+        screen(&mut app, 220, 20);
+        shift(&mut app, KeyCode::Down);
+        shift(&mut app, KeyCode::Down);
+        let rows = screen(&mut app, 220, 20);
+        assert!(rows.iter().any(|row| row.contains("hunk 1 of 3 \u{b7} 2 lines")), "{rows:#?}");
+        assert!(rows[0].contains("Space: stage 2 lines") && rows[0].contains("Esc: the whole hunk"), "{}", rows[0]);
+        assert_eq!(rows.iter().filter(|row| row.contains('\u{258c}')).count(), 2, "{rows:#?}");
+        keys(&mut app, "G");
+        screen(&mut app, 220, 12);
+        assert_eq!(picked(&app), ["-line 55"]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    fn question(app: &App) -> String {
+        match app.mode() {
+            Mode::Confirm(action @ ConfirmAction::RefOp { danger: true, .. }, false) => action.prompt_lines().join("\n"),
+            other => panic!("no DANGER question with No preselected: {other:?}"),
+        }
+    }
+
+    /// `x` in the diff asks about the marked hunk alone and names what is
+    /// lost; `U` puts it back while the other hunks are still changed, and
+    /// is refused when the file was changed since.
+    #[test]
+    fn x_in_the_diff_discards_one_hunk() {
+        let (mut app, dir) = three_hunks("discard");
+        let on_disk = || std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        keys(&mut app, "Jx");
+        let asked = question(&app);
+        assert!(asked.contains("Discard hunk 2 (not staged)?") && asked.contains("a.txt"), "{asked}");
+        assert!(asked.contains("-line 30\n") && asked.contains("+line 30!") && !asked.contains("line 5"), "{asked}");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(on_disk(), text(&[5, 30, 55]), "No: nothing happened");
+
+        keys(&mut app, "xy");
+        assert_eq!(on_disk(), text(&[5, 55]));
+        assert_eq!((staging(&app).hunks.len(), staging(&app).hunk, staging(&app).focus), (2, 1, StagingFocus::Diff));
+        assert_eq!(staging(&app).status_msg.as_deref(), Some("Discarded hunk 2 of a.txt. U: undo"));
+        app.finish_staging_reading();
+        // The Undo view: that hunk and no other.
+        let entry = app.undo.entries().last().unwrap().action.clone();
+        assert_eq!(entry.title(), "Discarded hunk 2 of a.txt");
+        let shown = git::changes_text(&dir, &entry.changes().unwrap()).unwrap();
+        assert!(shown.contains("+line 30!") && !shown.contains("line 5!") && !shown.contains("line 7!"), "{shown}");
+
+        // Edited since: refused, and nothing of the edit is lost.
+        std::fs::write(dir.join("a.txt"), text(&[5, 40, 55])).unwrap();
+        keys(&mut app, "U");
+        let refused = app.status_message.clone().unwrap_or_default();
+        assert!(refused.contains("a.txt was changed since"), "{refused}");
+        assert_eq!(on_disk(), text(&[5, 40, 55]));
+        std::fs::write(dir.join("a.txt"), text(&[5, 55])).unwrap();
+        // Staging another hunk does not change the file: undone all the same.
+        app.finish_staging_reading();
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        key(&mut app, KeyCode::Tab);
+        keys(&mut app, " U");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(on_disk(), text(&[5, 30, 55]), "{:?}", app.status_message);
+        assert_eq!(index_of(&dir, "a.txt"), text(&[5]));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Picked lines are discarded alone; the last change of a file takes
+    /// it off the list, and the keys go to the files. Every step is undone.
+    #[test]
+    fn picked_lines_are_discarded_and_the_last_one_ends_the_file() {
+        let (mut app, dir) = three_hunks("discard-lines");
+        let on_disk = || std::fs::read_to_string(dir.join("b.txt")).unwrap();
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Tab);
+        shift(&mut app, KeyCode::Up);
+        keys(&mut app, "x");
+        let asked = question(&app);
+        assert!(asked.contains("Discard 1 line (not staged)?") && !asked.contains("-line 7"), "{asked}");
+        keys(&mut app, "y");
+        assert_eq!(on_disk(), text(&[]).replacen("line 7\n", "", 1));
+        assert_eq!(picked(&app), ["-line 7"]);
+        keys(&mut app, "xy");
+        assert_eq!(on_disk(), text(&[]));
+        assert_eq!(rows(&app), [("a.txt".to_string(), Unstaged), ("new.txt".to_string(), Untracked)]);
+        assert_eq!(staging(&app).focus, StagingFocus::FileList);
+        for expected in [text(&[]).replacen("line 7\n", "", 1), text(&[7])] {
+            keys(&mut app, "U");
+            key(&mut app, KeyCode::Enter);
+            assert_eq!(on_disk(), expected, "{:?}", app.status_message);
+        }
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Staged, outdated, without hunks: nothing is asked or nothing done.
+    #[test]
+    fn x_in_the_diff_is_refused() {
+        let (mut app, dir) = three_hunks("discard-no");
+        keys(&mut app, "x");
+        std::fs::write(dir.join("a.txt"), text(&[4, 5])).unwrap();
+        keys(&mut app, "y");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), text(&[4, 5]));
+        let said = staging(&app).status_msg.clone().unwrap();
+        assert!(said.contains("not as this diff shows it any more"), "{said}");
+        assert!(app.undo.entries().is_empty());
+
+        run(&dir, &["add", "a.txt"]);
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        key(&mut app, KeyCode::Tab);
+        keys(&mut app, "x");
+        assert!(staging(&app).refusal.as_ref().unwrap().contains("a.txt is staged: x discards only"));
+        app.staging.as_mut().unwrap().select_by(&dir, 9);
+        keys(&mut app, "x");
+        assert!(staging(&app).refusal.as_ref().unwrap().starts_with("new.txt is new"));
+        assert!(matches!(app.mode(), Mode::Staging));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Lines of a new file are staged: it is in both groups then, the
+    /// cursor stays on what is left and the next line is picked. Without a
+    /// pick the key stages the file.
+    #[test]
+    fn lines_of_a_new_file_are_staged() {
+        let (mut app, dir) = three_hunks("new-file");
+        std::fs::write(dir.join("new.txt"), "a\nb\nc\n").unwrap();
+        app.staging.as_mut().unwrap().select_by(&dir, 9);
+        shift(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Down);
+        assert_eq!(picked(&app), ["+b"]);
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "new.txt"), "b\n");
+        for _ in 0..2 {
+            let file = staging(&app).selected_file().unwrap();
+            assert_eq!((file.path.as_str(), &file.stage_state), ("new.txt", &Unstaged));
+            assert_eq!((picked(&app), staging(&app).focus), (vec!["+c"], StagingFocus::Diff));
+            assert!(rows(&app).contains(&("new.txt".into(), Staged)) && !rows(&app).contains(&("new.txt".into(), Untracked)));
+            app.finish_staging_reading();
+        }
+        assert_eq!(staging(&app).status_msg.as_deref(), Some("Staged 1 line of new.txt."));
+
+        std::fs::write(dir.join("other.txt"), "a\nb\n").unwrap();
+        app.staging = Some(StagingState::new(&dir).unwrap());
+        key(&mut app, KeyCode::Tab);
+        app.staging.as_mut().unwrap().select_by(&dir, 9);
+        keys(&mut app, " ");
+        assert_eq!(index_of(&dir, "other.txt"), "a\nb\n");
+        assert_eq!(staging(&app).status_msg.as_deref(), Some("Staged other.txt."));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A click in the diff marks the hunk under it, also with wrapped
+    /// lines; a right click does and offers it in the menu, for the picked
+    /// lines when it is on them.
+    #[test]
+    fn clicks_mark_a_hunk_and_the_menu_is_about_it() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(ratatui::layout::Rect::new(0, 0, 120, 40))));
+        let (mut app, dir) = three_hunks("mouse");
+        let row_of = |app: &mut App, text: &str| screen(app, 120, 40).iter().position(|row| row.contains(text)).unwrap() as u16;
+        let press_button = |app: &mut App, button, row| {
+            let kind = MouseEventKind::Down(button);
+            app.handle_mouse(MouseEvent { kind, column: 80, row, modifiers: KeyModifiers::NONE });
+        };
+        let labels = |app: &App| -> Vec<&'static str> {
+            app.context_menu.as_ref().unwrap().actions.iter().map(|action| action.label(true)).collect()
+        };
+        key(&mut app, KeyCode::Esc);
+        let row = row_of(&mut app, "+line 30!");
+        press_button(&mut app, MouseButton::Left, row);
+        assert_eq!((staging(&app).hunk, staging(&app).focus), (1, StagingFocus::Diff));
+
+        // Wrapped: a long line above takes several rows.
+        std::fs::write(dir.join("a.txt"), text(&[5, 30, 55]).replace("line 5!", &"long ".repeat(60))).unwrap();
+        app.staging.as_mut().unwrap().refresh_diff(&dir);
+        app.settings.resolved.diff_wrap = Some(true);
+        let row = row_of(&mut app, "+line 55!");
+        press_button(&mut app, MouseButton::Right, row);
+        assert_eq!(staging(&app).hunk, 2);
+        assert_eq!(labels(&app)[..2], ["Stage this hunk  Space", "Discard this hunk\u{2026}  x"]);
+        app.context_menu = None;
+
+        shift(&mut app, KeyCode::Up);
+        let row = row_of(&mut app, "+line 55!");
+        press_button(&mut app, MouseButton::Right, row);
+        assert_eq!(labels(&app)[..2], ["Stage the picked lines  Space", "Discard the picked lines\u{2026}  x"]);
+        // Enter on the first entry does what the key does.
+        key(&mut app, KeyCode::Enter);
+        assert!(index_of(&dir, "a.txt").contains("line 55\nline 55!\n"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

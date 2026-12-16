@@ -654,6 +654,8 @@ impl App {
         self.diff_look.wrap = self.settings.resolved.diff_wrap == Some(true);
         // On unless the settings say no.
         self.diff_look.numbers = self.settings.resolved.diff_line_numbers != Some(false);
+        // Staging sets its own before it draws.
+        self.diff_look.mark = None;
         // The matches of the search are those of the text about to be drawn.
         self.refresh_diff_find();
     }

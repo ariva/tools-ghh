@@ -540,6 +540,40 @@ numbered 0, above the newest commit:
   view) makes `Enter` do what `m` does; `c` still makes a new commit.
   In a repository without a commit `Enter` makes the first one with
   either setting.
+- One hunk of a file is staged alone: `Tab` into the diff marks a hunk
+  (`▌` before its lines, `hunk 2 of 3` in the title), `J` / `K` mark the
+  next one / the one before, and `Space` stages it, on a staged row takes it
+  back. The file is then listed in both groups, as after `git add -p`, and
+  the mark goes on to the next hunk: `Space` again takes that one. After the
+  last hunk the diff of the next changed file follows; where there is none
+  in the group the keys go back to the files. Scrolling takes the mark
+  along, so `Space` acts only on a hunk that is on screen. ghh cuts the
+  hunk out of git's own diff, byte for byte (line ends, other encodings),
+  and only when it is still the one on screen: for a file saved in between
+  nothing is staged, the status line says so and the new diff is shown. A
+  changed file mode is no part of a hunk. A binary file, a file in conflict
+  and a submodule are staged only as a whole, with `Space` in the files.
+- Single lines of a hunk: `Shift+↓` in the diff picks its first changed
+  line (`Shift+↑` the last one), pressed again it makes the pick longer or
+  shorter, and `Space` stages only those lines, on a staged row takes them
+  back. While lines are picked the mark is before them alone, the title
+  counts them (`hunk 2 of 3 · 2 lines`), `↓` / `↑` (`j` / `k`) go to another
+  changed line, also in the next hunk, and `Esc` gives the whole hunk back.
+  After `Space` the next changed line is picked. To stage a changed line as
+  a change pick its `-` and its `+` line: only the `+` adds the new one
+  beside the old. Where the old last line has no line end, a choice that
+  would put lines after it is refused and says which lines to take together;
+  so is a choice in a hunk that has lines which are not UTF-8 (the pane
+  leaves them out).
+- A new file is one hunk: `Space` in its diff stages the file, and with
+  picked lines only those. The index then has a new file of just these
+  lines, and the rest is listed as a change of it, not staged. A symbolic
+  link goes only as a whole.
+- With the mouse: a click in the diff marks the hunk under it. `.` or a
+  right click there opens a menu that starts with "Stage this hunk" (or
+  "Unstage this hunk") and "Discard this hunk…"; while lines are picked the
+  two are about these, for a right click when it is on them. A double click
+  in the diff takes the word, as in every text.
 - In staging `Space`, `a` and `A` never make the screen stand still: git
   works beside ghh. A stage that takes longer than a moment (a file of
   gigabytes, tens of thousands of files) is named on the status line with
@@ -660,6 +694,16 @@ numbered 0, above the newest commit:
   The undo is refused while a discarded file has unstaged changes again,
   which it would overwrite. In the menu of a file (`.` or a right
   click): "Discard changes".
+- With the keys in the diff `x` discards only the marked hunk, or the
+  picked lines: the file has there what is staged, or the last commit, and
+  the rest of it stays as it is, byte for byte. The question (DANGER, No
+  preselected) shows the lines that are lost. Not on a staged row, and not
+  when the file was saved since its diff was read. `U` writes the file back
+  as it was, not staged; the Undo view shows just that part. Other hunks may
+  be staged in between, but once the file itself was changed the undo is
+  refused, because it would overwrite that. The whole file is discarded with
+  `x` in the files. Of a new file nothing can be discarded, git has no copy
+  of it: `d` in the files deletes it.
 - In staging: `d` deletes the untracked file under the cursor, or the
   whole untracked folder when the row is one. `D` deletes every untracked
   file, inside a folder those below it. Files git knows are never

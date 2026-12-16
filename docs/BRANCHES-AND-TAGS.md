@@ -956,7 +956,9 @@ Changes discarded in staging are written back from a snapshot ghh made
 before the discard (`git restore --source=<snapshot> --worktree`): only
 the discarded files, as they were, not staged; the index stays. It is
 refused while one of those files has unstaged changes again, and while a
-merge or a rebase is in progress.
+merge or a rebase is in progress. A hunk or single lines discarded in the
+diff come back the same way; there the file may have other changes, and the
+undo is refused once it is not as the discard left it.
 
 Untracked files deleted in staging are written again from the commit
 ghh put them into before the delete

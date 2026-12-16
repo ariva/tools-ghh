@@ -54,6 +54,20 @@ pub enum Error {
     /// a file.
     #[error("{0} is a git repository of its own and cannot be staged as a file")]
     NestedRepo(String),
+    /// git has no such hunk: the file or the index was changed since the
+    /// diff was read, or a filter makes git see another text.
+    #[error("{0} is not as this diff shows it any more: nothing done, look again")]
+    HunkGone(String),
+    /// A choice of lines in a hunk with lines the diff pane leaves out.
+    #[error("{0} has lines here that are not UTF-8 and not shown: only the whole hunk")]
+    HiddenLines(String),
+    /// The old last line has no line end, and the choice would put other
+    /// lines after it.
+    #[error("the last line of {0} had no line end: take it together with the new lines, - and +")]
+    LinesAtTheEnd(String),
+    /// The diff of a submodule is the commit it points at.
+    #[error("{0} is a submodule: only as a whole (Space in the files)")]
+    SubmoduleHunk(String),
     /// A bare repository: there are no files to stage or diff.
     #[error("No working directory")]
     NoWorkdir,

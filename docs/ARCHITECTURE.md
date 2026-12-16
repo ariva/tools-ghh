@@ -61,6 +61,7 @@ layers, each knowing only the ones below it:
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
 | `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage / unstage as an `IndexJob` beside the caller (`git add`, `git reset`; one file unstaged by libgit2; all of the tree or of one folder), commit, per-file diff (libgit2); the untracked folders of a status (`untracked_folders`: no index entry below them) and the status with them folded (`fold_untracked`) |
+| `git/hunks.rs` | one hunk or some of its lines staged or unstaged: cut out of the raw `git diff`, compared with the hunk on screen, given to `git apply --cached`; picked lines of an untracked file as a blob of their own (`git update-index --cacheinfo`) |
 | `git/refs.rs` | branches and tags as a list (`for-each-ref`), merged / ahead-behind against the main branch, the last commits of a ref, checkout history; switch, create, rename, delete, upstream, stash and snapshot for a switch (`git` command) |
 | `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
@@ -430,5 +431,4 @@ them. See [DEVELOPMENT.md](DEVELOPMENT.md).
 
 - Remotes: no fetch, pull or push.
 - Branch management, merging, cherry-picking.
-- Hunk- or line-level staging: whole files only.
 - Windows support (not tried).

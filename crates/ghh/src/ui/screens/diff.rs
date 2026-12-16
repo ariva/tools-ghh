@@ -44,7 +44,7 @@ struct Window {
     first_row_of: Vec<u16>,
     /// The longest text line of the window, in characters.
     longest: usize,
-    /// Columns of the line numbers; 0 without them.
+    /// Columns of the mark and the line numbers; 0 without them.
     gutter: u16,
 }
 
@@ -86,14 +86,15 @@ fn window_of(
         .max()
         .map_or(0, |largest| largest.to_string().len());
     let gutter = if look.numbers { (2 * digits.max(3) + 2).min(usize::from(width) / 2) } else { 0 };
-    let room = usize::from(width).saturating_sub(gutter).max(1);
+    let mark = usize::from(look.mark.is_some());
+    let room = usize::from(width).saturating_sub(gutter + mark).max(1);
     let muted = Style::default().fg(crate::ui::helpers::MUTED);
     let number = |n: Option<usize>| match n {
         Some(n) => format!("{n:>width$} ", width = gutter / 2 - 1),
         None => " ".repeat(gutter / 2),
     };
 
-    let mut out = Window { rows: Vec::new(), first_row_of: Vec::new(), longest: 0, gutter: gutter as u16 };
+    let mut out = Window { rows: Vec::new(), first_row_of: Vec::new(), longest: 0, gutter: (gutter + mark) as u16 };
     for (index, line) in lines[start..end].iter().enumerate() {
         if out.rows.len() >= usize::from(height) {
             break;
@@ -121,7 +122,11 @@ fn window_of(
         let marked = |from: usize, to: usize| -> Vec<Span<'static>> {
             marked_spans(&text, from, to, style, found, current)
         };
-        let mut spans = Vec::new();
+        let mark = look.mark.map(|(from, to)| match (from..to).contains(&(start + index)) {
+            true => Span::styled("\u{258c}", Style::default().fg(Color::Yellow)),
+            false => Span::raw(" "),
+        });
+        let mut spans: Vec<Span> = mark.iter().cloned().collect();
         if gutter > 0 {
             let (old, new) = numbers.get(index).copied().unwrap_or((None, None));
             spans.push(Span::styled(format!("{}{}", number(old), number(new)), muted));
@@ -142,7 +147,7 @@ fn window_of(
         let rest_room = room.saturating_sub(1).max(1);
         let mut from = room;
         while from < text.len() {
-            let mut spans = Vec::new();
+            let mut spans: Vec<Span> = mark.iter().cloned().collect();
             if gutter > 0 {
                 spans.push(Span::raw(" ".repeat(gutter)));
             }
@@ -376,7 +381,7 @@ fn find_bar<'a>(block: Block<'a>, look: &DiffLook, width: usize, folded: bool) -
 
 /// How many lines of the diff the pane shows from `scroll` on: fewer
 /// than its rows when lines are wrapped. For the title (`diff_label`).
-fn lines_shown(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) -> usize {
+pub(super) fn lines_shown(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) -> usize {
     let folded = look.find.folded(lines);
     let known = folded.map(|fold| &fold.numbers[..]);
     let lines = folded.map_or(lines, |fold| &fold.lines[..]);
@@ -387,6 +392,23 @@ fn lines_shown(lines: &[String], scroll: usize, area: Rect, look: &DiffLook) -> 
     let drawn = window_of(lines, scroll, width, height, look, known);
     // A last line that did not get all its rows still counts as shown.
     drawn.first_row_of.len()
+}
+
+/// The line of the diff drawn on the `row`th row inside the pane `area`;
+/// `None` under the last one. With wrapped lines a line has several rows.
+pub fn line_at(lines: &[String], scroll: usize, area: Rect, look: &DiffLook, row: u16) -> Option<usize> {
+    let line = match look.wrap {
+        false => scroll + usize::from(row),
+        true => {
+            let (width, height) = (area.width.saturating_sub(2), area.height.saturating_sub(2));
+            let drawn = window_of(lines, scroll, width, height, look, None);
+            if usize::from(row) >= drawn.rows.len() {
+                return None;
+            }
+            scroll + drawn.first_row_of.iter().rposition(|first| *first <= row)?
+        }
+    };
+    (line < lines.len()).then_some(line)
 }
 
 /// The scroll label of a diff pane (see `scroll_label`), which counts

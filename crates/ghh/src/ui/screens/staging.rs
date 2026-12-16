@@ -3,7 +3,7 @@
 //! commit, and the status row.
 
 use crate::app::App;
-use crate::app::features::staging::StagingFocus;
+use crate::app::features::staging::{StagingFocus, lines_words};
 use crate::git::StageState;
 use crate::ui::helpers::fit_path;
 use ratatui::{
@@ -146,7 +146,23 @@ fn render_files_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     *state.offset_mut() = listed_state.offset();
 }
 
-/// Diff pane for the selected file, scroll-labelled.
+/// Keys and the wheel only add to the scroll of the diff: it stops here,
+/// with the last line on the last row, and the marked hunk follows it.
+pub(crate) fn settle_diff(
+    staging: &mut crate::app::features::staging::StagingState,
+    rect: Rect,
+    look: &crate::app::models::DiffLook,
+) {
+    staging.diff_scroll = (staging.diff_scroll).min(super::diff::last_scroll(&staging.diff_lines, rect, look));
+    // Folded to the matches of a search its lines are others.
+    if look.find.folded(&staging.diff_lines).is_none() {
+        let shown = super::diff::lines_shown(&staging.diff_lines, staging.diff_scroll, rect, look);
+        staging.keep_mark_in_sight(staging.diff_scroll, shown);
+    }
+}
+
+/// Diff pane for the selected file, scroll-labelled. While it has the
+/// keys the hunk they act on is marked.
 fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     app.refresh_diff_look();
     let look = &mut app.diff_look;
@@ -154,11 +170,20 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         Some(s) => s,
         None => return,
     };
-    // Keys and wheel only add to the scroll; it stops here, with the last
-    // line on the last row.
-    staging.diff_scroll = staging
-        .diff_scroll
-        .min(super::diff::last_scroll(&staging.diff_lines, rect, look));
+    // The column of the mark is there before anything is measured.
+    if !staging.hunks.is_empty() && look.find.folded(&staging.diff_lines).is_none() {
+        look.mark = Some((0, 0));
+    }
+    settle_diff(staging, rect, look);
+    let marks = look.mark.is_some() && staging.focus == StagingFocus::Diff;
+    let mut hunk = String::new();
+    if let Some(range) = staging.hunks.get(staging.hunk).filter(|_| marks) {
+        look.mark = Some(staging.picked().unwrap_or(*range));
+        hunk = format!("hunk {} of {} ", staging.hunk + 1, staging.hunks.len());
+        if staging.pick.is_some() {
+            hunk.push_str(&format!("\u{b7} {} ", lines_words(staging.picked_count())));
+        }
+    }
 
     let selected_path = staging
         .selected_file()
@@ -166,7 +191,7 @@ fn render_staging_diff_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
         .unwrap_or("");
     let diff_meta = super::diff::diff_label(&staging.diff_lines, staging.diff_scroll, rect, look);
     let diff_block = Block::default()
-        .title(format!(" Diff: {selected_path} [{diff_meta}] "))
+        .title(format!(" Diff: {selected_path} [{diff_meta}] {hunk}"))
         .borders(Borders::ALL)
         .border_style(if staging.focus == StagingFocus::Diff {
             Style::default().fg(Color::Yellow)
@@ -423,6 +448,9 @@ mod tests {
             list_state,
             diff_lines: vec!["+added line".into(), "-removed line".into()],
             diff_scroll: 0,
+            hunks: Vec::new(),
+            hunk: 0,
+            pick: None,
             commit_msg: String::new(),
             focus: crate::app::features::staging::StagingFocus::FileList,
             status_msg: Some("2 files".into()),
@@ -558,6 +586,9 @@ mod tests {
             list_state: Default::default(),
             diff_lines: Vec::new(),
             diff_scroll: 0,
+            hunks: Vec::new(),
+            hunk: 0,
+            pick: None,
             commit_msg: String::new(),
             focus: crate::app::features::staging::StagingFocus::FileList,
             status_msg: None,

@@ -24,6 +24,15 @@ pub(crate) const DEFAULT_KEEP: usize = 20;
 /// A journal longer than this is no help and its checks get slow.
 const MOST_KEPT: usize = 200;
 
+/// A discard of a part of one file (`UndoAction::Discarded`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscardedPart {
+    /// `hunk 2` or `3 lines`.
+    pub what: String,
+    /// A commit that has the file as the discard left it.
+    pub after: String,
+}
+
 /// One change ghh made, with everything its reverse needs. Written to
 /// the journal file as it is: a variant or field that is renamed makes
 /// older journals unreadable.
@@ -138,6 +147,9 @@ pub enum UndoAction {
         snapshot: String,
         /// As the status names them, from the root of the working tree.
         paths: Vec<String>,
+        /// Only a part of the one file in `paths` was thrown away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<DiscardedPart>,
     },
     /// Staging: untracked files were deleted.
     DeletedUntracked {
@@ -199,6 +211,14 @@ pub enum UndoAction {
         what: String,
         staged: bool,
     },
+}
+
+/// `changes of a.rs`, `hunk 2 of a.rs`, `3 lines of a.rs`.
+fn discarded_words(paths: &[String], part: &Option<DiscardedPart>) -> String {
+    match part {
+        Some(part) => format!("{} of {}", part.what, files_words(paths)),
+        None => format!("changes of {}", files_words(paths)),
+    }
 }
 
 /// "a.txt" for one path, "3 files" for more.
@@ -277,7 +297,7 @@ impl UndoAction {
             Self::ForcePushed {
                 remote, full_ref, ..
             } => format!("Force-pushed {} to {remote}", ref_words(full_ref)),
-            Self::Discarded { paths, .. } => format!("Discarded changes of {}", files_words(paths)),
+            Self::Discarded { paths, part, .. } => format!("Discarded {}", discarded_words(paths, part)),
             Self::DeletedUntracked { paths, .. } => format!("Deleted {}", new_files_words(paths)),
             Self::StashPopped { hash, message } => {
                 format!("Popped stash {} \"{message}\"", short(hash))
@@ -353,8 +373,12 @@ impl UndoAction {
             // what the working tree had over the index (the second parent
             // of a snapshot is the index of that moment). The snapshot
             // itself holds every changed file and what was staged too.
-            Self::Discarded { snapshot, paths } => Some(ChangesOf::Paths {
-                from: format!("{snapshot}^2"),
+            // Of a part: what the file lost by it.
+            Self::Discarded { snapshot, paths, part } => Some(ChangesOf::Paths {
+                from: match part {
+                    Some(part) => part.after.clone(),
+                    None => format!("{snapshot}^2"),
+                },
                 to: snapshot.clone(),
                 paths: paths.clone(),
             }),
@@ -409,8 +433,11 @@ impl UndoAction {
                 short(before)
             ),
             Self::StashDropped { .. } => "Puts it back into the stash list.".into(),
-            Self::Discarded { paths, .. } => {
-                format!("Puts the changes of {} back, not staged.", files_words(paths))
+            Self::Discarded { paths, part, .. } => {
+                match part {
+                    Some(_) => format!("Puts {} back, not staged.", discarded_words(paths, part)),
+                    None => format!("Puts the changes of {} back, not staged.", files_words(paths)),
+                }
             }
             Self::DeletedUntracked { paths, .. } => {
                 format!("Writes {} again, not staged.", new_files_words(paths))
@@ -557,7 +584,7 @@ impl UndoAction {
                     short(before)
                 ),
             )],
-            Self::Discarded { snapshot, paths } => vec![step(
+            Self::Discarded { snapshot, paths, .. } => vec![step(
                 format!("write {} as before the discard; the index stays", files_words(paths)),
                 format!(
                     "git restore --source={} --worktree -- {}",
@@ -782,6 +809,9 @@ impl UndoAction {
                 commit(before),
                 short(after)
             ),
+            Self::Discarded { paths, part: part @ Some(_), .. } => {
+                format!("Not staged before: {}", discarded_words(paths, part))
+            }
             Self::Discarded { paths, .. } | Self::DeletedUntracked { paths, .. } => {
                 let what = match self {
                     Self::Discarded { .. } => "Changes that were not staged, in",
@@ -803,6 +833,10 @@ impl UndoAction {
         // The snapshots of an apply are on no ref: both, when there are two.
         if let Self::StashApplied { before, after, .. } = self {
             return [before, after].into_iter().flatten().map(String::as_str).collect();
+        }
+        // What the file was after it: the undo compares with that.
+        if let Self::Discarded { snapshot, part: Some(part), .. } = self {
+            return vec![snapshot, &part.after];
         }
         self.keep_hash().into_iter().collect()
     }
@@ -1014,12 +1048,19 @@ impl UndoAction {
                     None
                 }
             }
-            Self::Discarded { snapshot, paths } => {
+            Self::Discarded { snapshot, paths, part } => {
                 if let Some(operation) = git::operation_in_progress(repo) {
                     return Some(format!("a {operation} is in progress"));
                 }
                 if git::commit_summary(repo, snapshot).is_none() {
                     return Some(format!("its snapshot {} is no longer in the repository", short(snapshot)));
+                }
+                // A part: the rest of its file is still changed, so it is
+                // asked whether the file is as the discard left it.
+                if let Some(part) = part {
+                    let path = paths.first()?;
+                    return (!git::worktree_has(repo, &part.after, path))
+                        .then(|| format!("{path} was changed since: the undo would overwrite that"));
                 }
                 // The undo writes the files as they were: what was
                 // changed in them since would be gone, with no snapshot.
@@ -1248,9 +1289,12 @@ impl UndoAction {
                 git::stash_store(repo, hash, message)?;
                 Ok(format!("Stash {} is in the stash list again (S).", short(hash)))
             }
-            Self::Discarded { snapshot, paths } => {
+            Self::Discarded { snapshot, paths, part } => {
                 git::restore_worktree(repo, Some(snapshot), paths)?;
-                Ok(format!("The changes of {} are back, not staged (s).", files_words(paths)))
+                Ok(match part {
+                    Some(_) => format!("Put back {}, not staged (s).", discarded_words(paths, part)),
+                    None => format!("The changes of {} are back, not staged (s).", files_words(paths)),
+                })
             }
             Self::DeletedUntracked { snapshot, paths } => {
                 git::restore_deleted_untracked(repo, snapshot)?;

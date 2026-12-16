@@ -175,6 +175,25 @@ impl App {
         let in_files = !self.diff_look.file_find.text.is_empty();
         let wrapped = self.settings.resolved.diff_wrap == Some(true);
         let folds = self.folds_untracked();
+        // Staging: the diff has hunks to stage alone, and on which side.
+        let hunks = (self.staging.as_ref()).filter(|staging| view == 5 && !staging.hunks.is_empty());
+        let staged = (hunks.and_then(|staging| staging.selected_file()))
+            .is_some_and(|file| file.stage_state == crate::git::StageState::Staged);
+        // Nothing of a new file can be discarded: git has no copy.
+        let new = (hunks.and_then(|staging| staging.selected_file()))
+            .is_some_and(|file| file.stage_state == crate::git::StageState::Untracked);
+        // Lines are picked: the keys that are about them, and no others.
+        if let Some(staging) = hunks.filter(|staging| pane == HintPane::Diff && staging.pick.is_some()) {
+            let lines = crate::app::features::staging::lines_words(staging.picked_count());
+            let space = format!("Space: {} {lines}", if staged { "unstage" } else { "stage" });
+            let discard = format!("x: discard {lines}");
+            return ["h/?: help", &space, &discard, "Esc: the whole hunk", "Shift+\u{2191}/\u{2193}: more / fewer lines", "\u{2191}/\u{2193}: another line",
+                "J/K: next / previous hunk", "Tab: next pane", "q: quit"]
+            .into_iter()
+            .filter(|hint| !(staged || new) || *hint != discard)
+            .map(String::from)
+            .collect();
+        }
         let own: &[(&str, bool)] = match pane {
             // Repositories view: a commit of another repository is not
             // cherry-picked; the other panes have the keys of every view.
@@ -203,6 +222,12 @@ impl App {
                 (".: menu of the file", true),
             ],
             HintPane::Diff => &[
+                ("Space: stage hunk", hunks.is_some() && !staged && !new),
+                ("Space: stage file", new),
+                ("Space: unstage hunk", hunks.is_some() && staged),
+                ("x: discard hunk", hunks.is_some() && !staged && !new),
+                ("J/K: next / previous hunk", hunks.is_some() && !new),
+                ("Shift+\u{2193}: pick lines", hunks.is_some()),
                 ("/: find in the diff", true),
                 ("n/N: next / previous match", in_diff),
                 ("z: only the matching lines", in_diff),

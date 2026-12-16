@@ -392,6 +392,12 @@ pub fn restore_worktree(repo_path: &Path, source: Option<&str>, paths: &[String]
     restore(repo_path, "--worktree", source, paths)
 }
 
+/// The file `path` is on disk as the commit `rev` has it. `false` also
+/// when that cannot be found out.
+pub fn worktree_has(repo_path: &Path, rev: &str, path: &str) -> bool {
+    on_paths(repo_path, &["diff", "--quiet", "--no-ext-diff", rev], &[path.to_string()]).is_ok()
+}
+
 /// Make the index hold `paths` as the commit `source` has them: a file
 /// it does not have leaves the index. The working tree is not touched.
 pub fn restore_index(repo_path: &Path, source: &str, paths: &[String]) -> Result<()> {
@@ -549,7 +555,7 @@ fn keep_in_index(
 
 /// `git <args>` from the root of the working tree with `input` on its
 /// standard input; what it printed.
-fn with_input(repo_path: &Path, args: &[&str], input: &[u8]) -> Result<String> {
+pub(super) fn with_input(repo_path: &Path, args: &[&str], input: &[u8]) -> Result<String> {
     use std::io::Write;
     use std::process::Stdio;
     let root = crate::git::worktree_root(repo_path).ok_or(Error::NoWorkdir)?;
@@ -795,6 +801,19 @@ impl IndexJob {
     pub fn unstage_file(repo_path: &Path, file: &FileStatus) -> Self {
         let (repo_path, file) = (repo_path.to_path_buf(), file.clone());
         Self::start(false, move |_, _| unstage_file(&repo_path, &file))
+    }
+
+    /// One hunk of `file` is staged, or unstaged when the entry is a
+    /// staged one (`hunks.rs`). `shown`: its lines in the diff pane;
+    /// `picked`: only the changed ones among these of them.
+    pub fn toggle_hunk(
+        repo_path: &Path,
+        file: &FileStatus,
+        shown: Vec<String>,
+        picked: Option<std::ops::Range<usize>>,
+    ) -> Self {
+        let (repo_path, file) = (repo_path.to_path_buf(), file.clone());
+        Self::start(false, move |_, _| super::hunks::toggle_hunk(&repo_path, &file, &shown, picked))
     }
 
     /// `git reset`: the index goes back to what HEAD has. By `git`:

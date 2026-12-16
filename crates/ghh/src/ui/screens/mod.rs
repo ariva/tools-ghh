@@ -10,7 +10,7 @@ pub(crate) mod options;
 mod refs;
 mod reflog;
 mod repos;
-mod staging;
+pub(crate) mod staging;
 mod stash;
 mod undo;
 

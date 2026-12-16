@@ -371,7 +371,8 @@ impl App {
     /// first one shown, and in the commit list the copy entries of the
     /// commit.
     pub(crate) fn open_diff_menu(&mut self, x: u16, y: u16, row: usize) {
-        let mut actions = self.diff_search_actions();
+        let mut actions = self.hunk_menu_entries();
+        actions.extend(self.diff_search_actions());
         self.menu_file = self.diff_menu_file(row);
         if self.menu_file.as_ref().is_some_and(|file| file.line.is_some()) {
             actions.push(ContextMenuAction::CopyFilePathLine);
@@ -694,6 +695,10 @@ impl App {
                         _ => 'd',
                     };
                     self.pick_files_row(row);
+                    // With the keys in the diff they mean a hunk there.
+                    if let Some(staging) = self.staging.as_mut() {
+                        staging.focus = crate::app::features::staging::StagingFocus::FileList;
+                    }
                     self.process_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
                 }
             }

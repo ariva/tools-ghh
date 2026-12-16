@@ -1324,8 +1324,13 @@ pub struct DiffLook {
     /// Which text the shift belongs to (where its lines are kept and how
     /// many they are): another commit or file starts at column 0 again.
     pub shown: (usize, usize),
-    /// Columns the line numbers took in the last frame: no text there,
-    /// so a selection by the mouse starts after them.
+    /// Staging: a column before everything else marks these lines (from,
+    /// to the line after the last), the hunk the keys act on. An empty
+    /// range keeps the column free, so the text does not move when the
+    /// pane gets the keys. `None` in every other diff: no such column.
+    pub mark: Option<(usize, usize)>,
+    /// Columns the line numbers and the mark took in the last frame: no
+    /// text there, so a selection by the mouse starts after them.
     pub gutter: u16,
     /// Columns of text the pane had in the last frame (the line numbers
     /// taken off), and how many lines of the diff it showed: a match of

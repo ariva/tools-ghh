@@ -8,6 +8,7 @@ pub mod error;
 pub mod graph;
 pub mod graph_engine;
 pub mod history;
+mod hunks;
 pub mod models;
 pub mod pick;
 pub mod pull;
@@ -22,6 +23,7 @@ pub mod tree_layout;
 pub mod watch;
 
 pub use error::{Error, Result};
+pub use hunks::discard_hunk;
 pub use graph::{compute_merge_points, find_branch_commit_indices};
 pub use graph_engine::{ClassicEngine, GraphEngine, GraphEngineKind, TreeEngine};
 pub use commit_reader::set_history_reader_libgit2;
@@ -65,7 +67,7 @@ pub use staging::{
     amend_staged, last_commit,
     change_stats_of, changes_patch, commit_staged, has_staged_changes, status_rank, get_file_diff, load_status, load_status_with_nested_repos, IndexJob,
     finish_interrupted_delete, forget_interrupted_delete, interrupted_deletes, restore_deleted_untracked, size_on_disk,
-    restore_index, restore_worktree, working_tree_patch, FoldedStatus, fold_untracked, untracked_folder_note, untracked_folders,
+    restore_index, restore_worktree, worktree_has, working_tree_patch, FoldedStatus, fold_untracked, untracked_folder_note, untracked_folders,
 };
 // The app stages through `IndexJob`; its tests also at once.
 #[cfg(test)]

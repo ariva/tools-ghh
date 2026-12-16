@@ -118,9 +118,9 @@ When files are changed, the first row of the commit list is "Uncommitted changes
 
 ### Stage files and commit
 
-Keys: `s` or `4`, `Space`, `a` `A`, `Enter`, `W`
+Keys: `s` or `4`, `Space`, `a` `A`, `Enter`, `W`, `J` `K` `Shift+↓` in the diff
 
-The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits; `W` stashes the changes instead.
+The staging view lists changed files in groups — staged, not staged, new — with the diff of the selected one. `Space` moves a file to the other group, `a` stages all. With the keys in the diff (`Tab`) `J` and `K` mark a hunk and `Space` stages or unstages only that one; `Shift+↓` picks single lines of it, also of a new file. A click marks a hunk too, and a right click stages or discards it. The line under the panes counts files and lines on both sides. `Enter` writes the message and commits; `W` stashes the changes instead.
 
 <p><img src="assets/features/staging.png" alt="Staging: files in groups, the diff of one, counters" width="860"></p>
 
@@ -168,7 +168,7 @@ The stashes view lists every stash with what it holds. `a` applies one and keeps
 
 Keys: `x` `X`, `d` `D` in staging
 
-In staging `x` discards the changes of the file under the cursor that are not staged, `X` those of every file. `d` deletes the new file or the whole new folder under the cursor, `D` every new file. All four ask first, as DANGER with No preselected, and name the file or how many files. `U` brings back what was discarded or deleted.
+In staging `x` discards the changes of the file under the cursor that are not staged, `X` those of every file; with the keys in the diff `x` takes only the marked hunk or the picked lines. `d` deletes the new file or the whole new folder under the cursor, `D` every new file. All four ask first, as DANGER with No preselected, and name the file or how many files. `U` brings back what was discarded or deleted.
 
 <p><img src="assets/features/discard-confirm.png" alt="x in staging: discard the changes of one file, DANGER, default No" width="860"></p>
 

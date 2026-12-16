@@ -18,7 +18,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Find a text inside a diff](../../../../../docs/FEATURES.md#find-a-text-inside-a-diff) | `Ctrl+F`, or `/` in the diff; `]` `[`, `n` `N`, `z` | yes |
 | [Go straight to a row, a hash, an author or a file](../../../../../docs/FEATURES.md#go-straight-to-a-row-a-hash-an-author-or-a-file) | `:` |  |
 | [Uncommitted changes on top of the list](../../../../../docs/FEATURES.md#uncommitted-changes-on-top-of-the-list) | row 0, `v` |  |
-| [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `4`, `Space`, `a` `A`, `Enter`, `W` | yes |
+| [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `4`, `Space`, `a` `A`, `Enter`, `W`, `J` `K` `Shift+↓` in the diff | yes |
 | [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |

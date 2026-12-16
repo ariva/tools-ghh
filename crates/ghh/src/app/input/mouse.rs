@@ -603,6 +603,10 @@ impl App {
             && let Some(pane) = self.diff_pane_rect()
             && Self::rect_contains(pane, mouse.column, mouse.row)
         {
+            // Its menu is about the hunk under the click.
+            if matches!(self.mode(), Mode::Staging) {
+                self.click_in_staging_diff(mouse.row, true);
+            }
             let row = usize::from(mouse.row.saturating_sub(pane.y + 1));
             self.open_diff_menu(mouse.column, mouse.row, row);
             return Some(false);
@@ -1503,7 +1507,8 @@ impl App {
                         s.refresh_diff(&self.repo_path);
                     }
                 } else if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
-                    s.focus = crate::app::features::staging::StagingFocus::Diff;
+                    self.click_in_staging_diff(mouse.row, false);
+                    return;
                 }
             }
             // The wheel: scrolls the patch, moves the pick in the file list

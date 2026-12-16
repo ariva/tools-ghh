@@ -165,6 +165,14 @@ pub enum RefOp {
     Discard {
         paths: Vec<String>,
     },
+    /// Staging: throw away one hunk of `file`, or the picked lines of it
+    /// (DANGER). The fields are those of `StagingWork::Hunk`.
+    DiscardPart {
+        file: crate::git::FileStatus,
+        lines: Vec<String>,
+        number: usize,
+        picked: Option<std::ops::Range<usize>>,
+    },
     /// Staging: delete the untracked rows `paths` (DANGER). `keep`:
     /// kept for the undo; else deleted for good.
     DeleteUntracked {
@@ -1016,6 +1024,7 @@ impl App {
                 self.execute_submodule_take_back(paths, unstage_all)
             }
             RefOp::Discard { paths } => self.execute_discard(paths),
+            RefOp::DiscardPart { file, lines, number, picked } => self.execute_discard_part(file, lines, number, picked),
             RefOp::DeleteUntracked { paths, keep } => self.execute_delete_untracked(paths, keep),
             RefOp::ForgetRepo { path } => self.forget_repo(&path),
             RefOp::ResetSoft(pending) => self.execute_reset_soft(pending),

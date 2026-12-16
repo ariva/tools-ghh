@@ -26,6 +26,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Discard changes and delete new files, with an undo](../../../../../docs/FEATURES.md#discard-changes-and-delete-new-files-with-an-undo) | `x` `X`, `d` `D` in staging |  |
 | [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` (again: local / remote) `3` (or `b`, `t`), `O` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |
+| [Keep the branches you need on top](../../../../../docs/FEATURES.md#keep-the-branches-you-need-on-top) | `Space` |  |
 | [Read a branch without switching to it](../../../../../docs/FEATURES.md#read-a-branch-without-switching-to-it) | `Tab`, `j` `k`, `v` | yes |
 | [Switch branches without losing work](../../../../../docs/FEATURES.md#switch-branches-without-losing-work) | `Enter`, `-` |  |
 | [Create, rename and delete branches and tags](../../../../../docs/FEATURES.md#create-rename-and-delete-branches-and-tags) | `B`, `T`, `R`, `d` |  |

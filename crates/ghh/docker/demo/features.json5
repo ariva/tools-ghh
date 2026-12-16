@@ -267,6 +267,14 @@
           in_demo: true,
         },
         {
+          id: "pin-branches",
+          title: "Keep the branches you need on top",
+          keys: "`Space`",
+          text: "The main branch is always the first row of the branches list, whatever the order. `Space` pins any other branch or tag under it, and `Space` again unpins it. Pins are kept per repository and follow a rename.",
+          stills: [],
+          scene: "branches",
+        },
+        {
           id: "branch-commits",
           title: "Read a branch without switching to it",
           keys: "`Tab`, `j` `k`, `v`",

@@ -46,8 +46,8 @@ impl Columns {
     /// The columns for a list pane `width` wide (borders included), sized
     /// for the rows the list shows now.
     fn for_pane(state: &RefsState, width: u16) -> Self {
-        // Borders, the "> " cursor column and the "* " marker.
-        let room = usize::from(width).saturating_sub(2 + 2 + 2);
+        // Borders, the "> " cursor column and the "* ● " marker.
+        let room = usize::from(width).saturating_sub(2 + 2 + 4);
         let merged = (state.rows.iter())
             .map(|&index| merged_cell(state, &state.entries[index]).0.chars().count())
             .max()
@@ -218,11 +218,12 @@ fn extra_cell(state: &RefsState, entry: &RefEntry) -> String {
                 display_glyph('\u{2191}'),
                 display_glyph('\u{2193}')
             ),
-            (false, None) => "-".into(),
+            // Not `-`: that is the marker of the previous branch.
+            (false, None) => "none".into(),
         },
         RefGroup::Remote => state
             .tracking_local(&entry.name)
-            .map_or("-".to_string(), |local| local.name.clone()),
+            .map_or("none".to_string(), |local| local.name.clone()),
         RefGroup::Tag => if entry.annotated { "annot" } else { "light" }.into(),
     }
 }
@@ -282,7 +283,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         "Author"
     };
     let mut header = format!(
-        "    {} {} ",
+        "      {} {} ",
         pad("Name", columns.name),
         pad("Updated", DATE_WIDTH)
     );
@@ -317,21 +318,24 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
 
     // ── Rows ──
     // Marker: `*` the checked-out branch, `w` checked out in another
-    // worktree, `-` the branch `git switch -` would go to.
+    // worktree, `-` the branch `git switch -` would go to; after it `●`
+    // for a pinned ref.
     let previous = state.previous_branch().map(String::from);
+    // Not `display_glyph`: there `●` is a commit, an `o`.
+    let pin = if crate::ui::helpers::ascii_symbols() { " + " } else { " \u{25CF} " };
     let items: Vec<ListItem<'static>> = state
         .rows
         .iter()
         .map(|&index| {
             let entry = &state.entries[index];
             let (marker, marker_color) = if entry.is_head {
-                ("* ", Color::Green)
+                ("*", Color::Green)
             } else if entry.worktree.is_some() {
-                ("w ", Color::Magenta)
+                ("w", Color::Magenta)
             } else if entry.group == RefGroup::Local && previous.as_deref() == Some(&entry.name) {
-                ("- ", Color::Yellow)
+                ("-", Color::Yellow)
             } else {
-                ("  ", Color::Reset)
+                (" ", Color::Reset)
             };
             let name_style = if entry.is_head {
                 Style::default()
@@ -342,6 +346,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
             };
             let mut spans = vec![
                 Span::styled(marker, Style::default().fg(marker_color)),
+                Span::styled(if state.is_pinned(entry) { pin } else { "   " }, Style::default().fg(Color::Cyan)),
                 Span::styled(
                     format!(
                         "{:<width$} ",
@@ -616,6 +621,17 @@ pub(super) fn details_lines(state: &RefsState) -> Vec<Line<'static>> {
             }
         }
         lines.push(Line::from(first));
+        // The `-` in front of the name in words, by the rule of the list.
+        if entry.group == RefGroup::Local
+            && !entry.is_head
+            && entry.worktree.is_none()
+            && state.previous_branch() == Some(entry.name.as_str())
+        {
+            lines.push(Line::styled(
+                "Previous branch: press - to switch back to it.",
+                Style::default().fg(Color::Yellow),
+            ));
+        }
         if let Some(path) = &entry.worktree {
             lines.push(Line::styled(
                 format!("Checked out in the worktree at {path}: no switch or delete from here."),
@@ -911,8 +927,8 @@ mod tests {
         for part in [
             "[Local 3]  Remote 1 \u{b7} Local branches \u{b7} sort: updated",
             "sort: updated",
-            "* main",
-            "- release/0.4",
+            "* \u{25CF} main",
+            "-   release/0.4",
             "no +7",
             "yes",
             "+ 7c1d2aa",
@@ -928,6 +944,21 @@ mod tests {
             screen.contains(&format!("{}2 {}1", '\u{2191}', '\u{2193}')),
             "ahead/behind the upstream\n{screen}"
         );
+    }
+
+    /// `-` in the list is the previous branch and nothing else: Details
+    /// says so for that branch only, and no upstream is the word "none".
+    #[test]
+    fn the_previous_branch_is_explained_and_no_upstream_is_a_word() {
+        let mut app = app_with_refs("previous");
+        let said = "Previous branch: press - to switch back to it.";
+        for (name, previous) in [("main", false), ("feature/search", false), ("release/0.4", true)] {
+            app.refs.as_mut().unwrap().select_named(Some(&format!("refs/heads/{name}")));
+            let screen = draw(&mut app, 160);
+            assert_eq!(screen.contains(said), previous, "{name}\n{screen}");
+            let row = screen.lines().find(|line| line.contains("release/0.4 ") && line.contains("Ned Flanders")).unwrap();
+            assert!(row.contains(" none "), "{row}");
+        }
     }
 
     /// The Merged column never cuts its count, whatever its size, and the

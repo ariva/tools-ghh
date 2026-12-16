@@ -2252,6 +2252,33 @@ mod tests {
         end_other_view(&dir);
     }
 
+    /// The menu of a ref pins and unpins it, from a right click on the
+    /// list too while another pane has the keys; not on the main branch.
+    #[test]
+    fn the_menu_of_a_ref_pins_and_unpins_it() {
+        use crate::app::features::refs::RefsFocus;
+        let (mut app, dir) = other_view_app("mouse-pin-menu");
+        press(&mut app, KeyCode::Char('b'));
+        let (list, ..) = app.refs_regions().unwrap();
+        let name = |app: &App| app.refs.as_ref().unwrap().selected().unwrap().name.clone();
+        // The rows start under the header of the list: main, then two.
+        let last = list.y + 4;
+        right_click(&mut app, list.x + 4, last - 2);
+        assert_eq!(name(&app), "main");
+        let labels = menu_labels(&mut app);
+        assert!(!labels.iter().any(|label| label.contains("in to the top") || label.starts_with("Unpin")), "{labels:?}");
+
+        app.refs.as_mut().unwrap().side.focus = RefsFocus::Commits;
+        right_click(&mut app, list.x + 4, last);
+        let pinned = name(&app);
+        run_entry(&mut app, "Pin to the top");
+        assert_eq!((name(&app), app.refs.as_ref().unwrap().list_state.selected()), (pinned.clone(), Some(1)));
+        right_click(&mut app, list.x + 4, last - 1);
+        run_entry(&mut app, "Unpin");
+        assert_eq!(app.status_message, Some(format!("Unpinned {pinned}.")));
+        end_other_view(&dir);
+    }
+
     /// The debugger has a menu of its keys. In every view but the commit list and staging a key drops what is
     /// selected with the mouse, and so does the wheel.
     #[test]

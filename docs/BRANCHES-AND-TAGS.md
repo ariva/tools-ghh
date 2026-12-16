@@ -7,7 +7,7 @@ tool today.
 
 | Part | Status |
 |---|---|
-| Lists, columns, filter, sort, preview, details | built |
+| Lists, columns, filter, sort, pins, preview, details | built |
 | Local branches: switch (local, remote, previous), uncommitted changes, create, rename, delete, upstream | built |
 | Undo of those: `U` for the newest, the undo list (`u`) for any of them | built |
 | Tags: check out (detached), create, delete, rename, with undo | built |
@@ -20,7 +20,7 @@ tool today.
 A part marked planned is the agreed design, not yet in the tool; where a
 section mixes both, the planned bits say so.
 
-- [Looking](#looking): [open](#open-the-screen) · [columns](#columns) · [filter](#filter) · [sort](#sort) · [preview and details](#preview-and-details) · [keys](#keys-today)
+- [Looking](#looking): [open](#open-the-screen) · [columns](#columns) · [filter](#filter) · [sort](#sort) · [pin](#pin) · [preview and details](#preview-and-details) · [keys](#keys-today)
 - [Changing](#changing): [switch](#switch) · [remote branch](#check-out-a-remote-branch) · [uncommitted changes](#uncommitted-changes) · [create, rename, delete](#create-rename-delete) · [tags](#tags) · [confirmations](#confirmations)
 - [Merge and rebase](#merge-and-rebase)
 - [Cherry-pick](#cherry-pick): [a conflict](#a-conflict-of-a-cherry-pick) · [filter the commits](#filter-the-commits)
@@ -45,11 +45,11 @@ other one. From another view `2` / `b` always open the local ones.
 ```text
 │ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  Enter: switch  -: previous  │  n: branch  t: tag  R: rename  d: delete  …
 ┌ [Local 4]  Remote 2 · Local branches · sort: updated ─────────────────────┐┌ feature/search · last 3 commits ───────────┐
-│    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
-│  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
-│>   feature/search   2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2       │└─────────────────────────────────────────────┘
-│    fix/null-pointer 2026-11-21 10:39 Summer Smith   -         yes         │┌ Changes [0% - 1/42] ────────────────────────┐
-│  - release/0.4      2026-11-20 13:46 Arunas         -         yes         ││commit fd073e6  Ned Flanders  2026-11-26 22:46│
+│      Name             Updated          Author         Upstream  Merged    ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
+│  * ● main             2026-11-26 22:46 Arunas         =         main      ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
+│>     feature/search   2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2     │└─────────────────────────────────────────────┘
+│      fix/null-pointer 2026-11-21 10:39 Summer Smith   none      yes       │┌ Changes [0% - 1/42] ────────────────────────┐
+│  -   release/0.4      2026-11-20 13:46 Arunas         none      yes       ││commit fd073e6  Ned Flanders  2026-11-26 22:46│
 │                                                                           ││search: tabs                                 │
 │                                                                           ││ src/search.rs | 12 ++++++---                │
 │                                                                           ││+    let tabs = Tabs::new();                 │
@@ -66,12 +66,12 @@ On main. Previous: release/0.4.
 
 | Column | Meaning |
 |---|---|
-| marker | `*` the checked-out branch, `-` the branch that was checked out before it, `w` checked out in another worktree (not switched to or deleted from here; Details names the path) |
+| marker | `*` the checked-out branch, `-` the branch that was checked out before it (the key `-` switches back to it; Details says so), `w` checked out in another worktree (not switched to or deleted from here; Details names the path); after it `●` for a pinned ref (`+` with `ghh --ascii`) |
 | Name | `main`, `origin/main`, `v0.4.0` |
 | Updated | date and time of the last commit, local time; for an annotated tag, when it was tagged |
 | Author | author of the last commit; for an annotated tag, the tagger |
-| Upstream (local) | `=` in step with the branch it tracks, `↑2 ↓1` two to push and one to pull, `gone` the remote branch was deleted, `-` tracks nothing |
-| Local (remote) | the local branch that tracks this remote branch, `-` when there is none |
+| Upstream (local) | `=` in step with the branch it tracks, `↑2 ↓1` two to push and one to pull, `gone` the remote branch was deleted, `none` tracks nothing |
+| Local (remote) | the local branch that tracks this remote branch, `none` when there is none |
 | Kind (tags) | `annot` annotated (own message and tagger), `light` lightweight |
 | Remote (tags) | is the tag on the remote? `yes`: the remote has it, on the same commit. `no`: only here (`w` pushes it). `differs`: the remote has a tag of that name on another commit. `…`: the remote was asked and has not answered. `?`: it did not answer (Details says what git said; `r` asks again). `-`: the repository has no remote |
 | Merged (branches), In main (tags) | is everything on this branch already in the main branch — for a tag: is the tagged commit in the main branch? `main`: this is the main branch. `yes`: every commit of it is in the main branch — deleting it loses nothing. `no +7`: not merged, 7 of its commits are not in the main branch (the commits pane marks them `+`). `no`: not merged, and this git cannot count (older than 2.41). `…`: still being counted. The count is always shown whole (`no +1234`); from 100 000 on in thousands (`no +123k`) |
@@ -103,8 +103,8 @@ commit subject; case does not matter. The list narrows with each letter.
 
 ```text
 ┌ [Local]  Remote · Local branches · filter: search ned · sort: updated ────┐
-│>   feature/search     2026-11-25 23:29  Ned Flanders   ↑1 ↓0     no +2    │
-│    feature/search-ui  2026-11-12 16:02  Ned Flanders   =         yes      │
+│>     feature/search     2026-11-25 23:29  Ned Flanders   ↑1 ↓0     no +2  │
+│      feature/search-ui  2026-11-12 16:02  Ned Flanders   =         yes    │
 └───────────────────────────────────────────────────────────────────────────┘
 Filter: search ned█   Enter: keep  Esc: clear
 ```
@@ -131,6 +131,33 @@ does not open help.
 | recently checked out | the branches you were on last, newest first; the rest by update |
 
 The cursor stays on its ref when the order changes.
+
+### Pin
+
+The main branch is the first row in every order. Other branches and tags
+can be pinned under it: `Space` pins the selected one, `Space` again
+unpins it. The cursor goes along, and nothing is asked. The key works
+while the list has the focus; the menu of the ref (`.`, right click) has
+"Pin to the top" and "Unpin" too. A `●` in front of the name marks what is
+pinned.
+
+Each list shows three parts, each in the order chosen with `O`:
+
+1. what is always on top: the main branch of the repository (see
+   [columns](#columns): it may be `develop`), then `main`, then `master`; in
+   the remote list those of every remote (`origin/main`, `fork/main`). It
+   cannot be unpinned. Only the exact name counts, not `feature/main`.
+2. what you pinned
+3. the rest
+
+- Tags are pinned by hand only.
+- The filter hides a pinned ref that does not match, the main branch too.
+- A pin follows a rename made in ghh and the undo of it. A deleted branch or
+  tag keeps its pin: brought back with `U`, or made again under the same
+  name, it is pinned.
+- Pins are kept in `.git/ghh/pins.json`: for this clone, not committed, also
+  there with `--fresh`. With `--no-save` nothing can be pinned, and ghh
+  says so.
 
 ### Preview and details
 
@@ -193,7 +220,7 @@ The cursor stays on its ref when the order changes.
 | `Enter` | switch to the branch; check out the tag |
 | `M` | [merge or rebase](#merge-and-rebase): bring the checked-out branch and the selected branch or tag together |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick or a revert is unfinished, in every view: continue or cancel it |
-| `.` on the list, right click on a ref | the menu of the ref (a right click selects it first): copy the name, copy the details · `apply`: switch · `create`: new branch, new tag, rename · `remote`: upstream, push · `deletes`: delete, delete on the remote. Only what the kind of ref has (a remote branch: no rename, upstream or push). Every entry is the key written beside it and asks as that key does. A right click on the Details pane: "Copy details", the whole text of the pane |
+| `.` on the list, right click on a ref | the menu of the ref (a right click selects it first): copy the name, copy the details, pin or unpin (not for the main branch) · `apply`: switch · `create`: new branch, new tag, rename · `remote`: upstream, push · `deletes`: delete, delete on the remote. Only what the kind of ref has (a remote branch: no rename, upstream or push). Every entry is the key written beside it and asks as that key does. A right click on the Details pane: "Copy details", the whole text of the pane |
 | `.` on the commits, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject, copy the diff (once it is read) · `apply`: cherry-pick · `find`: filter the commits |
 | `B`, `T`, `R`, `d`, `^` | new branch, new tag, rename, delete, upstream — see [Changing](#changing) |
 | `f`, `w`, `X` | fetch, push, delete on the remote — see [Remote](#remote) |
@@ -207,6 +234,7 @@ The cursor stays on its ref when the order changes.
 | `v` | hide / show the commits and the changes |
 | `/` | filter the refs; with the focus on the commits: [filter the commits](#filter-the-commits). `Enter` keeps it, `Esc` clears it |
 | `O` | sort |
+| `Space` | [pin](#pin) the branch or tag to the top of its list, or unpin it |
 | `y` | copy the name |
 | `r` | read the lists again |
 | `Esc`, `Backspace` | on the commits: their filter off first; from the commits or the changes: back to the list; then clears the filter of the refs; then back to the commit list |

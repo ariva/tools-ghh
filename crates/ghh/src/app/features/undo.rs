@@ -10,6 +10,7 @@
 use crate::app::App;
 use crate::app::features::diff_files::{DiffFiles, SideFocus};
 use crate::app::features::ref_actions::RefOp;
+use crate::app::features::pins;
 use crate::app::models::{ConfirmAction, Mode};
 use crate::git;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1158,6 +1159,7 @@ impl UndoAction {
             }
             Self::BranchRenamed { old, new } => {
                 git::rename_branch(repo, new, old)?;
+                pins::renamed(repo, &format!("refs/heads/{new}"), &format!("refs/heads/{old}"));
                 Ok(format!("Renamed {new} back to {old}."))
             }
             Self::Switched {
@@ -1388,7 +1390,9 @@ pub(crate) fn rename_tag(repo: &Path, from: &str, to: &str) -> git::Result<()> {
     let object = git::tag_object(repo, from)
         .ok_or_else(|| git::Error::Cli(format!("tag {from} does not exist")))?;
     git::restore_tag(repo, to, &object)?;
-    git::delete_tag(repo, from)
+    git::delete_tag(repo, from)?;
+    pins::renamed(repo, &format!("refs/tags/{from}"), &format!("refs/tags/{to}"));
+    Ok(())
 }
 
 /// Name of the `n`-th hidden ref of the entry `id`: the first is the id

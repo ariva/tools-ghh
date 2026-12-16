@@ -9,6 +9,7 @@
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
 use crate::app::features::diff_files::DiffFiles;
+use crate::app::features::pins::{self, Pins};
 use crate::app::models::Mode;
 use crate::git::{self, MergeInfo, RefEntry, RefGroup, RefLogLine};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -127,6 +128,8 @@ pub struct RefsState {
     pub list_state: ListState,
     /// Full name of the branch "merged" is measured against.
     pub main: Option<String>,
+    /// Full names of the refs pinned by hand (`Space`), from `pins.json`.
+    pub pins: Pins,
     /// Full ref name → how it stands against `main`. Fills in the background.
     pub merge: HashMap<String, MergeInfo>,
     /// Branch names, last checked out first.
@@ -262,6 +265,7 @@ impl RefsState {
             rows: Vec::new(),
             list_state: ListState::default(),
             main: git::main_branch(repo_path, main_setting),
+            pins: pins::load(repo_path),
             merge: HashMap::new(),
             history: git::checkout_history(repo_path),
             preview: Vec::new(),
@@ -321,6 +325,7 @@ impl RefsState {
             rows: Vec::new(),
             list_state: ListState::default(),
             main: None,
+            pins: Pins::new(),
             merge: HashMap::new(),
             history: Vec::new(),
             preview: Vec::new(),
@@ -493,7 +498,31 @@ impl RefsState {
         })
     }
 
-    /// Apply group, filter and sort; the cursor stays on its ref when the
+    /// The place of a branch that is on top by itself and cannot be
+    /// unpinned: the main branch of the repository, then `main`, then
+    /// `master`, also those of a remote. `None`: any other ref.
+    pub(crate) fn always_pinned(&self, entry: &RefEntry) -> Option<u8> {
+        // `origin/feature/x` is the branch `feature/x`.
+        let of_remote = |name: &'_ str| name.split_once('/').map_or(0, |(remote, _)| remote.len() + 1);
+        let name = match entry.group {
+            RefGroup::Local => entry.name.as_str(),
+            RefGroup::Remote => &entry.name[of_remote(&entry.name)..],
+            RefGroup::Tag => return None,
+        };
+        let main = self.main.as_deref().and_then(|full| {
+            full.strip_prefix("refs/heads/")
+                .or_else(|| full.strip_prefix("refs/remotes/").map(|short| &short[of_remote(short)..]))
+        });
+        let first = [main, Some("main"), Some("master")];
+        first.iter().position(|top| *top == Some(name)).map(|at| at as u8)
+    }
+
+    /// On top of its list: by itself or by hand.
+    pub fn is_pinned(&self, entry: &RefEntry) -> bool {
+        self.always_pinned(entry).is_some() || self.pins.contains(&entry.full_name)
+    }
+
+    /// Apply group, filter, sort and pins; the cursor stays on its ref when the
     /// ref is still shown, else on the same row.
     pub fn rebuild_rows(&mut self) {
         let keep = self.selected().map(|entry| entry.full_name.clone());
@@ -529,6 +558,16 @@ impl RefsState {
                 rows.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| by_update(a, b)));
             }
         }
+        // The pinned ones on top; a stable sort, so each part keeps the
+        // order from above.
+        rows.sort_by_cached_key(|&index| {
+            let entry = &self.entries[index];
+            match self.always_pinned(entry) {
+                Some(rank) => rank,
+                None if self.pins.contains(&entry.full_name) => u8::MAX - 1,
+                None => u8::MAX,
+            }
+        });
         self.rows = rows;
         let at = keep
             .and_then(|name| {
@@ -1076,6 +1115,9 @@ impl App {
             KeyCode::Char('X') => self.ask_delete_on_remote(),
             KeyCode::Char('c') => self.ask_pick(),
             KeyCode::Char('M') => self.ask_merge_or_rebase(),
+            // Not while a commit or its diff has the keys: what it would
+            // pin is not what is looked at.
+            KeyCode::Char(' ') if refs.side.focus == RefsFocus::List => self.toggle_pin(),
             // The menu of the pane that has the keys: of the commit
             // selected in the commits pane, else of the ref (the Files
             // column and the patch have their own, taken before this).
@@ -1105,7 +1147,16 @@ impl App {
             entry.group == RefGroup::Remote,
             entry.group == RefGroup::Tag,
         );
+        let pin = match self.refs.as_ref() {
+            Some(refs) if refs.always_pinned(entry).is_none() => {
+                Some(if refs.is_pinned(entry) { "Unpin  Space" } else { "Pin to the top  Space" })
+            }
+            _ => None,
+        };
         let mut actions = vec![Entry::key("Copy name  y", KeyCode::Char('y'), "copy"), Entry::CopyDetails];
+        if let Some(label) = pin {
+            actions.push(Entry::key(label, KeyCode::Char(' '), "list"));
+        }
         if !(local && entry.is_head) {
             actions.push(Entry::key(
                 if tag { "Switch to this tag (detached)\u{2026}  Enter" } else { "Switch to this branch  Enter" },
@@ -1241,6 +1292,7 @@ mod tests {
             rows: Vec::new(),
             list_state: ListState::default(),
             main: Some("refs/heads/main".into()),
+            pins: Pins::new(),
             merge: HashMap::new(),
             history: vec!["main".into(), "search-ui".into(), "gone-branch".into()],
             preview: Vec::new(),
@@ -1275,7 +1327,7 @@ mod tests {
         assert_eq!(state.selected().unwrap().name, "main", "starts on HEAD");
         state.sort = RefSort::Name;
         state.rebuild_rows();
-        assert_eq!(names(&state), ["fix/crash", "main", "search", "search-ui"]);
+        assert_eq!(names(&state), ["main", "fix/crash", "search", "search-ui"]);
         assert_eq!(
             state.selected().unwrap().name,
             "main",
@@ -1288,6 +1340,50 @@ mod tests {
         state.set_group(RefGroup::Tag);
         assert_eq!(names(&state), ["v1"]);
         assert_eq!(state.total_of(state.group), 1);
+    }
+
+    /// The main branches, then the pins, then the rest, each part in the
+    /// order of the list; only the exact name is a main branch.
+    #[test]
+    fn main_and_pinned_refs_are_on_top_in_every_order() {
+        let mut state = state();
+        state.entries.extend([
+            entry(RefGroup::Local, "master", 1, "Arunas"),
+            entry(RefGroup::Local, "develop", 2, "Arunas"),
+            entry(RefGroup::Local, "feature/main", 99, "Ned"),
+            entry(RefGroup::Remote, "fork/main", 1, "Ned"),
+            entry(RefGroup::Remote, "fork/develop", 2, "Ned"),
+            entry(RefGroup::Remote, "origin/feature/main", 99, "Ned"),
+            entry(RefGroup::Tag, "main", 0, "Ned"),
+        ]);
+        state.main = Some("refs/heads/develop".into());
+        state.pins = ["refs/heads/search-ui".to_string(), "refs/heads/fix/crash".into()].into();
+        for (sort, pinned) in [
+            (RefSort::Updated, ["fix/crash", "search-ui"]),
+            (RefSort::Name, ["fix/crash", "search-ui"]),
+            (RefSort::Recent, ["search-ui", "fix/crash"]),
+        ] {
+            state.sort = sort;
+            state.rebuild_rows();
+            let shown = names(&state);
+            assert_eq!(shown[..3], ["develop", "main", "master"], "{sort:?}");
+            assert_eq!(shown[3..5], pinned, "{sort:?}");
+            assert_eq!(shown.len(), 7);
+        }
+        state.sort = RefSort::Updated;
+        state.filter = "search".into();
+        state.rebuild_rows();
+        assert_eq!(names(&state), ["search-ui", "search"], "the filter hides main too");
+        state.filter.clear();
+
+        state.set_group(RefGroup::Remote);
+        assert_eq!(names(&state), ["fork/develop", "origin/main", "fork/main", "origin/feature/main"]);
+        // Only a remote has the main branch: the same names.
+        state.main = Some("refs/remotes/origin/develop".into());
+        state.rebuild_rows();
+        assert_eq!(names(&state)[0], "fork/develop");
+        state.set_group(RefGroup::Tag);
+        assert_eq!(names(&state), ["v1", "main"], "a tag is pinned by hand only");
     }
 
     #[test]
@@ -1687,7 +1783,7 @@ mod tests {
 
         press(&mut app, KeyCode::Char('O'));
         assert_eq!(status(&app), "Sorted by: name.");
-        assert_eq!(names(refs(&app)), ["done", "main", "topic"]);
+        assert_eq!(names(refs(&app)), ["main", "done", "topic"]);
         assert_eq!(cursor(&app), "topic");
         press(&mut app, KeyCode::Char('O'));
         assert_eq!(status(&app), "Sorted by: recently checked out.");

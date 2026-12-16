@@ -814,22 +814,25 @@ the other one), tags (`3`, see
 
 ```text
 ┌ [Local 4]  Remote 2 · Local branches · sort: updated ─────────────────────┐┌ feature/search · last 3 commits ───────────┐
-│    Name             Updated          Author         Upstream  Merged      ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
-│  * main             2026-11-26 22:46 Arunas         =         main        ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
-│>   feature/search   2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2       ││  1471cb0 2026-11-20 09:10 Arunas root commit│
-│  - release/0.4      2026-11-20 13:46 Arunas         -         yes         ││                                             │
+│      Name            Updated          Author         Upstream  Merged     ││+ fd073e6 2026-11-26 22:46 Ned  search: tabs │
+│  * ● main            2026-11-26 22:46 Arunas         =         main       ││+ 924595a 2026-11-26 22:46 Ned  search: OR…  │
+│>     feature/search  2026-11-25 23:29 Ned Flanders   ↑1 ↓0     no +2      ││  1471cb0 2026-11-20 09:10 Arunas root commit│
+│  -   release/0.4     2026-11-20 13:46 Arunas         none      yes        ││                                             │
 └───────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────┘
 ```
 
 - Per ref: last update, author, how it stands against what it tracks
   (`↑1 ↓0`: one to push), and whether it is merged into the main branch
   (`yes`, or `no +2`: two commits only there). `*` is the checked-out
-  branch, `-` the one before it.
+  branch, `-` the one before it (the key `-` switches back to it).
 - Tags: `In main` says whether the tagged commit is in the main branch,
   `Remote` whether the remote has the tag (`yes`, `no`, `differs`). The
   remote is asked once, in the background, when the tags are shown.
 - `/` filters while you type (every word, in name, author or last commit
   subject); `O` sorts by update, name, or recently checked out.
+- The main branch is always the first row, in every order. `Space` pins any
+  other branch or tag under it, `Space` again unpins it; pinned ones are
+  marked `●`. Pins are kept per repository.
 - The right pane shows the last commits of the selected ref, also of a
   branch that is not merged and so has no rows in the commit list; `+`
   marks commits that are not in the main branch. `Tab` moves the focus
@@ -857,6 +860,7 @@ Changing branches:
 | `d` | delete the local branch or the local tag |
 | `^` | set what the local branch tracks |
 | `M` | merge or rebase: bring the checked-out branch and the selected branch or tag together |
+| `Space` | pin the branch or tag to the top of its list, or unpin it |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch |
 | `.` | the menu of that commit: copy the hash or the subject, cherry-pick, filter the commits |
 | `U` | undo the last change (in every view) |

@@ -198,6 +198,12 @@ Keys: `/`
 
 <p><img src="assets/features/branches-filter.png" alt="The branches list filtered by a typed word" width="860"></p>
 
+### Keep the branches you need on top
+
+Keys: `Space`
+
+The main branch is always the first row of the branches list, whatever the order. `Space` pins any other branch or tag under it, and `Space` again unpins it. Pins are kept per repository and follow a rename.
+
 ### Read a branch without switching to it
 
 Keys: `Tab`, `j` `k`, `v`

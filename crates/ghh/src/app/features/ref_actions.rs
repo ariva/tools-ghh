@@ -10,6 +10,7 @@
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
+use crate::app::features::pins;
 use crate::app::features::undo::UndoAction;
 use crate::app::models::{ConfirmAction, Mode, StashWhat};
 use crate::git::{self, RefGroup};
@@ -1256,6 +1257,7 @@ impl App {
                 if let Err(e) = git::rename_branch(&repo, &old, &text) {
                     return reject(self, e.to_string());
                 }
+                pins::renamed(&repo, &format!("refs/heads/{old}"), &format!("refs/heads/{text}"));
                 self.close_choice();
                 self.undo.record(
                     &repo,

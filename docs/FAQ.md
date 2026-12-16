@@ -87,6 +87,7 @@ file, and `just check` fails on a number out of order.
 | 1.68 | I know git well and the DANGER questions slow me down. Can `Enter` answer Yes? | `advanced_git_user: true` in the settings, or "Advanced git user" in the Options view (`o`), which asks once before it goes on. Then every Yes / No question opens with Yes preselected, DANGER ones too; the questions are still asked, `n` and `Esc` answer No. Off by default | [settings](SETTINGS.md) |
 | 1.69 | I started ghh in a folder that is no git repository. What now? | it opens on the list of repositories (`i`): `Enter` opens the one under the cursor, `A` adds one by its path. Until then only that list and the options (`o`) can be opened, the other views are gray | [README](../README.md#another-repository-9-i) |
 | 1.70 | How do I bring my work branch up to date with main, or merge it into main? | `2` (branches), the cursor on the other branch, `M`: rebase yours based on it, or merge it in. To merge a finished branch into main, switch to main first (`Enter`), then `M` on the branch. The popup says what each answer does and its git command; `U` undoes it | [merge and rebase](BRANCHES-AND-TAGS.md#merge-and-rebase) |
+| 1.71 | Can I keep some branches or tags at the top of the list? | yes: `Space` on a branch or tag pins it, `Space` again unpins it. The main branch is always the first row and cannot be unpinned. Pins are kept per repository, in `.git/ghh/pins.json` | [pin](BRANCHES-AND-TAGS.md#pin) |
 
 ## 2. Finding commits
 

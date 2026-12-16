@@ -301,6 +301,7 @@ impl App {
                     ("X: delete on remote", true),
                     ("^: upstream", local),
                     ("O: sort", true),
+                    ("Space: pin / unpin", true),
                     ("v: commits", true),
                     ("Tab: list / commits / files / changes", true),
                     ("y: copy name", true),

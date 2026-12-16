@@ -18,6 +18,7 @@ pub mod move_commit;
 pub mod options;
 pub mod pick;
 pub mod pictures;
+pub mod pins;
 pub mod pull;
 pub mod ref_actions;
 pub mod reflog;

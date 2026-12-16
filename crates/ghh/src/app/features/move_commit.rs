@@ -201,8 +201,8 @@ impl App {
             self.status_message = Some("No commit selected.".into());
             return;
         };
-        if self.pull_state.is_some() {
-            self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
+        if let Some(state) = &self.pull_state {
+            self.status_message = Some(state.refusal());
             return;
         }
         if let Some(operation) = git::operation_in_progress(&repo) {

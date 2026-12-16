@@ -1075,6 +1075,7 @@ impl App {
             KeyCode::Char('w') => self.ask_push(),
             KeyCode::Char('X') => self.ask_delete_on_remote(),
             KeyCode::Char('c') => self.ask_pick(),
+            KeyCode::Char('M') => self.ask_merge_or_rebase(),
             // The menu of the pane that has the keys: of the commit
             // selected in the commits pane, else of the ref (the Files
             // column and the patch have their own, taken before this).
@@ -1118,6 +1119,9 @@ impl App {
         ]);
         if !remote {
             actions.push(Entry::key("Rename\u{2026}  R", KeyCode::Char('R'), "create"));
+        }
+        if !(local && entry.is_head) {
+            actions.push(Entry::key("Merge or rebase\u{2026}  M", KeyCode::Char('M'), "combine"));
         }
         if local {
             actions.push(Entry::key("Set or drop the upstream\u{2026}  ^", KeyCode::Char('^'), "remote"));

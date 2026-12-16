@@ -126,7 +126,11 @@ impl App {
     /// ghh when ghh started it.
     pub(crate) fn how_to_end_operation(&self) -> &'static str {
         match (&self.pull_state, self.pick_state.as_ref().map(|state| state.operation)) {
-            (Some(_), _) => "F continues or aborts the pull.",
+            (Some(state), _) => match state.asked() {
+                "merge" => "F continues or aborts the merge.",
+                "rebase" => "F continues or aborts the rebase.",
+                _ => "F continues or aborts the pull.",
+            },
             (_, Some(Operation::Pick)) => "c continues or cancels the cherry-pick.",
             (_, Some(Operation::Revert)) => "c continues or cancels the revert.",
             _ => "Finish or abort it first.",
@@ -160,8 +164,8 @@ impl App {
     /// found on, when it was found on one.
     pub(crate) fn ask_pick_of(&mut self, commit: git::RefLogLine, source: Option<(String, String)>) {
         let repo = self.repo_path.clone();
-        if self.pull_state.is_some() {
-            self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
+        if let Some(state) = &self.pull_state {
+            self.status_message = Some(state.refusal());
             return;
         }
         if let Some(operation) = git::operation_in_progress(&repo) {
@@ -239,8 +243,8 @@ impl App {
             return;
         };
         let at = short(&hash).to_string();
-        if self.pull_state.is_some() {
-            self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
+        if let Some(state) = &self.pull_state {
+            self.status_message = Some(state.refusal());
             return;
         }
         if let Some(operation) = git::operation_in_progress(&repo) {

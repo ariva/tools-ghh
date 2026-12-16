@@ -24,14 +24,11 @@ pub fn render_choice_popup(
 ) {
     let popup = crate::app::layout::choice_popup_rect_in(choice, area);
     frame.render_widget(Clear, popup);
+    let border = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
     let block = Block::default()
         .title(format!(" {} ", choice.title))
         .borders(Borders::ALL)
-        .border_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        );
+        .border_style(border);
 
     // ── The question, with the names in it coloured ──
     let mut lines: Vec<Line<'static>> = vec![Line::raw("")];
@@ -98,6 +95,20 @@ pub fn render_choice_popup(
         ]));
     }
     lines.push(Line::raw(""));
+    // ── What the selected answer does, under a divider ──
+    let rows = choice.options.iter().map(|option| option.help.len()).max().unwrap_or(0);
+    let divider = (rows > 0).then_some(lines.len() as u16);
+    if rows > 0 {
+        lines.push(Line::raw(""));
+        let help = choice.options.get(choice.selected).map_or(&[][..], |option| &option.help);
+        for row in 0..rows {
+            let text = help.get(row).map_or("", String::as_str);
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(crate::ui::helpers::highlight_question(text, refs, Style::default().fg(Color::Gray)));
+            lines.push(Line::from(spans));
+        }
+        lines.push(Line::raw(""));
+    }
     lines.push(Line::styled(
         // An input with a history: the arrows walk it, Tab completes from
         // it (and moves between the options when there is nothing to
@@ -114,6 +125,11 @@ pub fn render_choice_popup(
         Style::default().fg(crate::ui::helpers::MUTED),
     ));
     frame.render_widget(Paragraph::new(lines).block(block), popup);
+    // From border to border; left out where the popup was cut above it.
+    if let Some(row) = divider.map(|row| popup.y + 1 + row).filter(|row| row + 1 < popup.bottom()) {
+        let line = format!("\u{251c}{}\u{2524}", "\u{2500}".repeat(usize::from(popup.width.saturating_sub(2))));
+        frame.buffer_mut().set_string(popup.x, row, line, border);
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +203,7 @@ mod tests {
             label: label.into(),
             danger,
             action: ChoiceAction::Cancel,
+            help: Vec::new(),
         };
         let choice = RefChoice {
             title: "Switch to topic".into(),
@@ -270,6 +287,7 @@ mod tests {
             label: label.into(),
             danger,
             action: ChoiceAction::Cancel,
+            help: Vec::new(),
         };
         let choice = |selected: usize| RefChoice {
             title: "Switch to topic".into(),
@@ -352,6 +370,7 @@ mod tests {
                 label: "Add and open".into(),
                 danger: false,
                 action: ChoiceAction::Cancel,
+                help: Vec::new(),
             }],
             selected: 0,
         };

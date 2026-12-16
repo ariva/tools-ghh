@@ -695,8 +695,8 @@ impl App {
     /// "Put the branch back to this entry": the DANGER confirm, or why not.
     fn ask_put_back(&mut self, entry: &ReflogEntry) {
         let repo = self.repo_path.clone();
-        if self.pull_state.is_some() {
-            self.status_message = Some("A pull is unfinished: F continues or aborts it first.".into());
+        if let Some(state) = &self.pull_state {
+            self.status_message = Some(state.refusal());
             return;
         }
         if let Some(state) = &self.pick_state {

@@ -32,6 +32,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Pull that knows what the situation needs](../../../../../docs/FEATURES.md#pull-that-knows-what-the-situation-needs) | `F` | yes |
 | [Fast-forward without a question](../../../../../docs/FEATURES.md#fast-forward-without-a-question) | `F` |  |
 | [A conflict that can wait, continue or be taken back](../../../../../docs/FEATURES.md#a-conflict-that-can-wait-continue-or-be-taken-back) | `F`, `4`, `Space` |  |
+| [Merge a branch or rebase based on it](../../../../../docs/FEATURES.md#merge-a-branch-or-rebase-based-on-it) | `M` |  |
 | [Push a branch, or only part of it](../../../../../docs/FEATURES.md#push-a-branch-or-only-part-of-it) | `w` |  |
 | [A refused push asks about a force-push](../../../../../docs/FEATURES.md#a-refused-push-asks-about-a-force-push) | `w` |  |
 | [Fetch, and delete on the remote](../../../../../docs/FEATURES.md#fetch-and-delete-on-the-remote) | `f`, `X` |  |

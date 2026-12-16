@@ -1502,9 +1502,23 @@ pub fn choice_popup_rect_in(
     // The input; under it, between two empty rows, the suggestions (or
     // why the name was refused).
     let input = if choice.input.is_some() { 4 } else { 0 };
+    // A divider, the longest explanation of an answer and a blank row: the
+    // popup does not jump when the cursor moves.
+    let help = match choice.options.iter().map(|option| option.help.len()).max() {
+        None | Some(0) => 0,
+        Some(rows) => rows + 2,
+    };
     // Borders, the blank row on top, and blank + hint at the bottom.
-    let height = (question + input + choice.options.len() + 5) as u16;
-    let width = 70.min(area.width.saturating_sub(2));
+    let height = (question + input + choice.options.len() + help + 5) as u16;
+    // With explanations the names in them decide: nothing is cut while
+    // there is room. Labels have the cursor's `>` before them.
+    let wide = |text: &String, margin: usize| text.chars().count() + margin;
+    let longest = (choice.options.iter().filter(|_| help > 0))
+        .flat_map(|option| option.help.iter().map(|line| wide(line, 6)).chain([wide(&option.label, 8)]))
+        .chain(choice.lines.iter().filter(|_| help > 0).map(|line| wide(line, 6)))
+        .max()
+        .unwrap_or(0) as u16;
+    let width = longest.max(70).min(area.width.saturating_sub(2));
     let height = height.min(area.height.saturating_sub(2));
     Rect::new(
         area.x + area.width.saturating_sub(width) / 2,

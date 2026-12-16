@@ -856,6 +856,7 @@ Changing branches:
 | `R` | rename the local branch or the tag |
 | `d` | delete the local branch or the local tag |
 | `^` | set what the local branch tracks |
+| `M` | merge or rebase: bring the checked-out branch and the selected branch or tag together |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch |
 | `.` | the menu of that commit: copy the hash or the subject, cherry-pick, filter the commits |
 | `U` | undo the last change (in every view) |
@@ -865,6 +866,13 @@ Changing branches:
   (preselected), take them along, discard them (DANGER, asks again), or
   cancel. A switch git refuses changes nothing; what was stashed for it is
   put back.
+- `M` merges the selected branch or tag into the one you are on, or
+  rebases yours based on it. One popup asks which, with the likely answer
+  on top, and says under the answers what each does and the git command.
+  Only the checked-out branch changes; the main branch is never rebased;
+  a rebase of pushed commits asks again (DANGER). Uncommitted changes are
+  put back, a conflict can wait, `U` undoes it:
+  [merge and rebase](docs/BRANCHES-AND-TAGS.md#merge-and-rebase).
 - Delete asks with the tip commit shown. When commits exist only on that
   branch it is a DANGER popup with No as the default.
 - `U` takes back the last change — a deleted branch is recreated at the

@@ -539,6 +539,19 @@ pub fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> bool {
     git(repo_path, &["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
 }
 
+/// The two have a commit in common: without one git merges only when told
+/// to, and a rebase copies everything.
+pub fn have_common_commit(repo_path: &Path, ours: &str, theirs: &str) -> bool {
+    git(repo_path, &["merge-base", ours, theirs]).is_ok()
+}
+
+/// `main` of `refs/heads/main`, `origin/main` of a remote branch.
+pub fn short_ref_name(full: &str) -> &str {
+    (["refs/heads/", "refs/remotes/", "refs/tags/"].iter())
+        .find_map(|prefix| full.strip_prefix(prefix))
+        .unwrap_or(full)
+}
+
 /// How many commits `rev_list` arguments name (`["a..b"]`, `["x", "--not", "--remotes=origin"]`).
 /// 0 when git fails (a revision that does not exist).
 pub fn count_commits(repo_path: &Path, rev_list: &[&str]) -> usize {

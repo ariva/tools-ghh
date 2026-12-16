@@ -33,6 +33,36 @@ pub struct DiscardedPart {
     pub after: String,
 }
 
+/// What `M` did instead of a pull; `base` is the branch or tag that was
+/// brought together with the checked-out one.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Work {
+    Rebased { base: String },
+    Merged { base: String },
+    /// Moved forward, without a merge commit.
+    Moved { base: String },
+}
+
+impl Work {
+    /// "Merged main into x", "Rebased x based on main", "Moved x up to main".
+    pub(crate) fn title(&self, branch: &str) -> String {
+        match self {
+            Self::Rebased { base } => format!("Rebased {branch} based on {base}"),
+            Self::Merged { base } => format!("Merged {base} into {branch}"),
+            Self::Moved { base } => format!("Moved {branch} up to {base}"),
+        }
+    }
+
+    /// "merge": for "before the merge".
+    fn noun(&self) -> &'static str {
+        match self {
+            Self::Rebased { .. } => "rebase",
+            Self::Merged { .. } => "merge",
+            Self::Moved { .. } => "move",
+        }
+    }
+}
+
 /// One change ghh made, with everything its reverse needs. Written to
 /// the journal file as it is: a variant or field that is renamed makes
 /// older journals unreadable.
@@ -95,6 +125,10 @@ pub enum UndoAction {
         before: String,
         after: String,
         commits: usize,
+        /// Not a pull: merged or rebased with `M`. Entries of an older
+        /// ghh have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<Work>,
     },
     /// A soft reset moved `branch` back from `before` to `after`;
     /// `commits` left the branch, their changes were left staged.
@@ -268,6 +302,7 @@ impl UndoAction {
             Self::TagDeleted { name, .. } => format!("Deleted tag {name}"),
             Self::TagCreated { name, .. } => format!("Created tag {name}"),
             Self::TagRenamed { old, new } => format!("Renamed tag {old} to {new}"),
+            Self::Pulled { branch, work: Some(work), .. } => work.title(branch),
             Self::Pulled {
                 branch, commits, ..
             } => format!(
@@ -694,6 +729,7 @@ impl UndoAction {
                 snapshot: Some(_), ..
             } => Some("nothing; untracked files were never touched by the discard"),
             Self::RemoteDeleted { .. } => Some("what others did on the remote while it was gone"),
+            Self::Pulled { work: Some(_), .. } => Some("nothing; the other branch keeps its commits"),
             Self::Pulled { .. } => {
                 Some("nothing; the commits stay on the remote branch, F pulls them again")
             }
@@ -985,7 +1021,7 @@ impl UndoAction {
                     Some(format!(
                         "{name} has moved since the {}",
                         match self {
-                            Self::Pulled { .. } => "pull",
+                            Self::Pulled { work, .. } => work.as_ref().map_or("pull", Work::noun),
                             Self::Amended { .. } => "fixup",
                             Self::Rewrote { .. } => "rewrite",
                             Self::Committed { .. } => "commit",
@@ -1216,9 +1252,10 @@ impl UndoAction {
             }
             // `reset --keep`: uncommitted changes stay; git refuses when they
             // are in files the reset would rewrite.
-            Self::Pulled { branch, before, .. } => {
+            Self::Pulled { branch, before, work, .. } => {
                 git::reset_keep(repo, before)?;
-                Ok(format!("{branch} is back at {} (before the pull).", short(before)))
+                let what = work.as_ref().map_or("pull", Work::noun);
+                Ok(format!("{branch} is back at {} (before the {what}).", short(before)))
             }
             Self::ResetSoft { branch, before, .. } => {
                 git::reset_soft(repo, before)?;
@@ -3267,6 +3304,7 @@ mod tests {
             before: h.clone(),
             after: g.clone(),
             commits,
+            work: None,
         };
         let reset = |commits| UndoAction::ResetSoft {
             branch: "main".into(),
@@ -3519,7 +3557,7 @@ mod tests {
             steps.into_iter().map(|(does, command)| format!("{does} | {command}")).collect()
         };
         let moved = |action: fn(String, String, String) -> UndoAction| action("main".into(), h.clone(), g.clone());
-        let pulled = moved(|branch, before, after| UndoAction::Pulled { branch, before, after, commits: 2 });
+        let pulled = moved(|branch, before, after| UndoAction::Pulled { branch, before, after, commits: 2, work: None });
         assert_eq!(
             steps(&pulled),
             ["move main back to 7c1d2aa, keeping uncommitted changes | git reset --keep 7c1d2aa"]
@@ -3667,7 +3705,7 @@ mod tests {
             "Tag a is called b now"
         );
         assert_eq!(
-            was(UndoAction::Pulled { branch: "main".into(), before: root.clone(), after: main.clone(), commits: 1 }),
+            was(UndoAction::Pulled { branch: "main".into(), before: root.clone(), after: main.clone(), commits: 1, work: None }),
             format!("main went from {} to {at_main}", &root[..7])
         );
         assert_eq!(
@@ -3805,7 +3843,7 @@ mod tests {
         // A name for the messages, and the entry made from (before, after).
         type Kind = (&'static str, fn(String, String) -> UndoAction);
         let kinds: [Kind; 4] = [
-            ("pull", |before, after| UndoAction::Pulled { branch: "main".into(), before, after, commits: 1 }),
+            ("pull", |before, after| UndoAction::Pulled { branch: "main".into(), before, after, commits: 1, work: None }),
             ("reset", |before, after| UndoAction::ResetSoft { branch: "main".into(), before, after, commits: 1 }),
             ("fixup", |before, after| UndoAction::Amended { branch: "main".into(), before, after }),
             ("rewrite", |before, after| UndoAction::Rewrote {

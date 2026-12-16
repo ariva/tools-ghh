@@ -256,6 +256,12 @@ A pull that stops on a conflict names the files. Resolve them in your editor, ma
 
 <p><img src="assets/features/pull-conflict-staging.png" alt="Staging lists the file in conflict first" width="860"></p>
 
+### Merge a branch or rebase based on it
+
+Keys: `M`
+
+In the branches view `M` brings the selected branch or tag and the one you are on together: rebase yours based on it, or merge it in. The popup counts the commits on both sides, puts the likely answer on top and says under the answers what each does, with its git command. The main branch is never rebased, a rebase of pushed commits asks again, and a branch made from main can move to another base without the commits of main. Uncommitted changes are put back; `U` undoes it.
+
 ### Push a branch, or only part of it
 
 Keys: `w`

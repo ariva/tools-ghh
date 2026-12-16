@@ -288,6 +288,7 @@ impl App {
                     ("b: remote", view == 2),
                     ("b: local", view == 3),
                     ("/: filter", true),
+                    ("M: merge / rebase\u{2026}", true),
                     ("c: cherry-pick", true),
                     ("B: new branch", true),
                     ("T: new tag", true),
@@ -1167,6 +1168,7 @@ mod tests {
             ("d: delete", true, false, true),
             ("^: upstream", true, false, false),
             ("f: fetch", true, true, true),
+            ("M: merge / rebase\u{2026}", true, true, true),
             ("X: delete on remote", true, true, true),
             ("Enter: switch", true, true, true),
         ] {

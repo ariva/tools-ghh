@@ -40,11 +40,11 @@ pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageSt
 pub use pick::{Operation, abort_pick, cherry_pick, continue_pick, is_merge, pick_is_empty};
 pub use pull::{
     abort_merge, abort_rebase, conclude_merge, config_value, conflict_files, continue_rebase,
-    commit_lines, merge_from, rebase_onto, subjects,
+    commit_lines, merge_commit_from, merge_from, rebase_onto, subjects,
 };
 pub use reflog::{REFLOG_LIMIT, ReflogEntry, lost_commits, reflog_entries};
 pub use refs::{
-    ahead_behind, count_commits, fast_forward, files_between, is_ancestor, reset_keep,
+    ahead_behind, count_commits, fast_forward, files_between, have_common_commit, is_ancestor, reset_keep, short_ref_name,
     reset_soft,
     tracked_branch,
     ChangesOf, changes_text,

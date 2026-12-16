@@ -136,6 +136,8 @@ pub enum RefOp {
         branch: String,
         upstream: String,
     },
+    /// `M`: a rebase of commits that are on the remote (DANGER).
+    Integrate(crate::app::features::pull::Integrate),
     /// Delete the commit `hash` from the current branch: a rebase from it
     /// that picks `todo` (the commits above it, oldest first).
     DeleteCommit {
@@ -195,13 +197,9 @@ pub enum ChoiceAction {
         branch: String,
         upstream: String,
     },
-    /// Pull, both sides have commits: rebase or merge.
-    PullIntegrate {
-        branch: String,
-        upstream: String,
-        rebase: bool,
-        keep_merges: bool,
-    },
+    /// Pull, or `M`, with both sides having commits: rebase, merge, or
+    /// move forward.
+    Integrate(crate::app::features::pull::Integrate),
     /// Soft reset: what to do with the uncommitted changes was chosen;
     /// the DANGER confirm follows.
     ResetSoft(crate::app::features::reset::PendingReset),
@@ -279,6 +277,9 @@ pub struct ChoiceOption {
     /// Drawn as DANGER: accepting it can lose something.
     pub danger: bool,
     pub action: ChoiceAction,
+    /// What it does: drawn at the bottom of the popup while the cursor is
+    /// on it. Empty when the label says it all.
+    pub help: Vec<String>,
 }
 
 /// Popup with more than two answers, and a name to type for those that
@@ -308,6 +309,7 @@ pub(crate) fn option(label: impl Into<String>, action: ChoiceAction) -> ChoiceOp
         label: label.into(),
         danger: false,
         action,
+        help: Vec::new(),
     }
 }
 
@@ -594,6 +596,7 @@ impl App {
                     label: "Discard them and switch   DANGER: changes are lost".into(),
                     danger: true,
                     action: with(Changes::Discard),
+                    help: Vec::new(),
                 },
                 option("Cancel", ChoiceAction::Cancel),
             ],
@@ -1016,6 +1019,7 @@ impl App {
                 label,
             } => self.execute_force_push(remote, full_ref, source, expect, label),
             RefOp::Fixup { expect } => self.execute_fixup(expect),
+            RefOp::Integrate(job) => self.integrate(job),
             RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
             RefOp::Pick { operation, branch, hash } => self.execute_pick(operation, branch, hash),
             RefOp::DeleteCommit { hash, todo } => self.execute_delete_commit(hash, todo),
@@ -1159,14 +1163,9 @@ impl App {
                 self.close_choice();
                 self.fast_forward_pull(branch, upstream, true);
             }
-            ChoiceAction::PullIntegrate {
-                branch,
-                upstream,
-                rebase,
-                keep_merges,
-            } => {
+            ChoiceAction::Integrate(job) => {
                 self.close_choice();
-                self.integrate_pull(branch, upstream, rebase, keep_merges);
+                self.start_integrate(job);
             }
             ChoiceAction::ResetSoft(pending) => {
                 self.close_choice();

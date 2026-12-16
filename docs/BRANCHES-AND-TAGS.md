@@ -14,6 +14,7 @@ tool today.
 | From the commit list: branch or tag at the selected commit, refs at a commit | built |
 | Lists follow changes made outside; branches of other worktrees marked | built |
 | Remote actions: fetch with prune, push, delete on the remote, undo of that delete | built |
+| Merge or rebase the checked-out branch with any branch or tag | built |
 | Cherry-pick of a commit of the commits pane, with its conflicts; filter of that pane | built |
 
 A part marked planned is the agreed design, not yet in the tool; where a
@@ -21,6 +22,7 @@ section mixes both, the planned bits say so.
 
 - [Looking](#looking): [open](#open-the-screen) · [columns](#columns) · [filter](#filter) · [sort](#sort) · [preview and details](#preview-and-details) · [keys](#keys-today)
 - [Changing](#changing): [switch](#switch) · [remote branch](#check-out-a-remote-branch) · [uncommitted changes](#uncommitted-changes) · [create, rename, delete](#create-rename-delete) · [tags](#tags) · [confirmations](#confirmations)
+- [Merge and rebase](#merge-and-rebase)
 - [Cherry-pick](#cherry-pick): [a conflict](#a-conflict-of-a-cherry-pick) · [filter the commits](#filter-the-commits)
 - [Remote](#remote): [fetch](#fetch) · [pull](#pull) · [push](#push) · [delete on the remote](#delete-on-the-remote)
 - [Undo](#undo)
@@ -189,6 +191,7 @@ The cursor stays on its ref when the order changes.
 | `-`, `U` (in every view) | switch to the previous branch; undo the last branch change |
 | `u` | the undo list |
 | `Enter` | switch to the branch; check out the tag |
+| `M` | [merge or rebase](#merge-and-rebase): bring the checked-out branch and the selected branch or tag together |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch — see [Cherry-pick](#cherry-pick). While a cherry-pick or a revert is unfinished, in every view: continue or cancel it |
 | `.` on the list, right click on a ref | the menu of the ref (a right click selects it first): copy the name, copy the details · `apply`: switch · `create`: new branch, new tag, rename · `remote`: upstream, push · `deletes`: delete, delete on the remote. Only what the kind of ref has (a remote branch: no rename, upstream or push). Every entry is the key written beside it and asks as that key does. A right click on the Details pane: "Copy details", the whole text of the pane |
 | `.` on the commits, right click on a commit | the menu of the commit selected in the commits pane, in three sections, the lower two named on the line above them: copy the full hash, copy the subject, copy the diff (once it is read) · `apply`: cherry-pick · `find`: filter the commits |
@@ -401,6 +404,65 @@ message for annotated tags.
 | Fetch | none | — | status line: what was updated, new, pruned |
 | Delete local tag | confirm | No | tagged commit; a pushed tag stays on the remote |
 | Create tag, rename tag | popup with a name to type | first answer | where it points; name taken or invalid |
+
+## Merge and rebase
+
+`M` on a branch, a remote branch or a tag — or "Merge or rebase…" in its
+menu — brings it together with the branch you are on. Only the checked-out
+branch changes, the one under the cursor is read.
+
+```text
+┌ feature/search and main ─────────────────────────────────────────────┐
+│                                                                      │
+│  main has 3 commits feature/search has not.                          │
+│  feature/search has 2 of its own.                                    │
+│  Coming in: "tune limits", "add lib", …                              │
+│                                                                      │
+│  > Rebase feature/search based on main                               │
+│    Merge main into feature/search                                    │
+│    Cancel                                                            │
+│                                                                      │
+├──────────────────────────────────────────────────────────────────────┤
+│  My 2 commits go on top of main, with new hashes.                    │
+│  Preselected: my commits are not on the remote yet.                  │
+│  git rebase main                                                     │
+│                                                                      │
+│  ↑↓ choose   Enter accept   Esc cancel                               │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+The text under the line is about the answer the cursor is on; its last
+line is the git command.
+
+| Checked out | Selected | Answers |
+|---|---|---|
+| a work branch | main, or any other branch or tag | rebase based on it, merge it in |
+| the main branch | anything | merge it in. Never a rebase: it would rewrite main |
+| a branch without commits of its own | one that is ahead | move forward (`git merge --ff-only`), or merge with a merge commit (`--no-ff`) |
+
+- Merge is on top when one of your commits is on a remote branch already
+  or is a merge; else rebase. A rebase of commits that the remote branch
+  of your branch has asks once more (DANGER, No preselected): the next
+  push has to be a force-push.
+- A branch made from main that shall now be based on `develop`: commits of
+  main would come along. ghh counts them and offers "only my 2 commits"
+  first (`git rebase --onto develop main`), then "all 5 commits".
+- The selected local branch is behind its remote: the popup says so, and
+  that the remote one (`b`) has the rest.
+- Uncommitted changes are stashed and put back. A move forward leaves them
+  alone unless it has to write one of their files.
+- It runs in the background, then says
+  `Rebased feature/search based on main: 2 commits (now 9a1c44d). U: undo`.
+  `U` puts the branch back where it was.
+- A conflict is the one of a pull, with its own title and words: see
+  [a conflict](#a-conflict). `M` here or `F` in any view goes on with it.
+- Which branch is the main one: the `main_branch` setting, else what the
+  remote says, else `main` or `master`.
+
+Refused, with the reason on the status line: the branch you are on,
+nothing to bring in, a detached HEAD, no commit in common, an operation or
+a network command that is not finished. Not offered: a squash merge, and
+rebasing a branch that is not checked out.
 
 ## Cherry-pick
 
@@ -634,16 +696,24 @@ flowchart TD
 ```
 
 ```text
-┌ Pull main ─────────────────────────────────────────────────┐
-│                                                            │
-│  origin/main has 5 new commits (fast-forward).             │
-│  2 of your uncommitted files are changed by them:          │
-│  src/search.rs, README.md                                  │
-│                                                            │
-│  > Stash my changes, pull, put them back                   │
-│    Cancel                                                  │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
+┌ Pull main ───────────────────────────────────────────────────────────┐
+│                                                                      │
+│  main and origin/main have diverged:                                 │
+│  3 only here, 5 only on origin/main.                                 │
+│  Coming in: "search: tabs", "fix null in parser", …                  │
+│                                                                      │
+│  > Rebase main based on origin/main                                  │
+│    Merge origin/main into main                                       │
+│    Cancel                                                            │
+│                                                                      │
+├──────────────────────────────────────────────────────────────────────┤
+│  My 3 commits go on top of origin/main, with new hashes.             │
+│  Preselected: my commits are not on the remote yet.                  │
+│  My 2 uncommitted changes are stashed first and put back afterwards. │
+│  git rebase origin/main                                              │
+│                                                                      │
+│  ↑↓ choose   Enter accept   Esc cancel                               │
+└──────────────────────────────────────────────────────────────────────┘
 ```
 
 - There is no "discard my changes" answer: a pull throws nothing away.
@@ -665,8 +735,9 @@ flowchart TD
 #### Both have new commits
 
 Your branch and the remote one have each moved on. That is the one real
-choice of a pull, so ghh asks — once, with the likely answer on top and
-the reason for it under the options:
+choice of a pull, so ghh asks — once, with the likely answer on top.
+Under the answers it says what the one under the cursor does, why it is
+preselected, and the git command:
 
 ```text
 ┌ Pull main ─────────────────────────────────────────────────┐
@@ -689,16 +760,16 @@ What is on top, first rule that applies:
 
 | Rule | On top | The popup says |
 |---|---|---|
-| git's `branch.<name>.rebase` or `pull.rebase` is set | what it says (`false` = merge) | `…: pull.rebase = true in git's config.` |
-| ghh setting `pull_mode` is `rebase` or `merge` | that one — and when nothing speaks against it, no question at all | `…: pull_mode = rebase in ghh's settings.` |
-| one of your commits is a merge commit | merge (a rebase would flatten it) | `Merge is preselected: 1 of your commits is a merge.` |
-| one of your commits is already on another remote branch | merge (a rebase would rewrite a shared commit); the rebase option reads `(rewrites 1 shared)` | `Merge is preselected: 1 of your commits is already shared.` |
-| otherwise | rebase | `Rebase is preselected: your commits are not shared yet.` |
+| git's `branch.<name>.rebase` or `pull.rebase` is set | what it says (`false` = merge) | `Preselected: pull.rebase = true in git's config.` |
+| ghh setting `pull_mode` is `rebase` or `merge` | that one — and when nothing speaks against it, no question at all | `Preselected: pull_mode = rebase in ghh's settings.` |
+| one of your commits is a merge commit | merge (a rebase would flatten it) | `Preselected: 1 of my commits is a merge.` |
+| one of your commits is already on another remote branch | merge (a rebase would rewrite a shared commit, and its explanation says so) | `Preselected: 1 of my commits is on the remote already.` |
+| otherwise | rebase | `Preselected: my commits are not on the remote yet.` |
 
 - Uncommitted changes are stashed before a rebase or a merge and put
   back afterwards; the popup says so before you answer.
 - The rebase or merge runs in the background:
-  `Pulling main: rebasing onto origin/main… (1 s)`.
+  `Pulling main: rebasing main based on origin/main… (1 s)`.
 - Done: `Pulled 5 commits into main from origin/main (your commits
   rebased on top, now 7c1d2aa). U: undo` — `U` puts the branch back at the
   commit it was on before, also after a rebase.

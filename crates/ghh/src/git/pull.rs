@@ -53,20 +53,30 @@ pub fn config_value(repo_path: &Path, key: &str) -> Option<String> {
 }
 
 /// Replay the local commits on top of `upstream`. `keep_merges`: local
-/// merge commits stay merges (`pull.rebase = merges`). `Ok` also when
-/// it stopped on a conflict: see `run`.
-pub fn rebase_onto(repo_path: &Path, upstream: &str, keep_merges: bool) -> Result<String> {
+/// merge commits stay merges (`pull.rebase = merges`). `leave`: the
+/// commits of this ref stay behind (`--onto`). `Ok` also when it stopped
+/// on a conflict: see `run`.
+pub fn rebase_onto(repo_path: &Path, upstream: &str, keep_merges: bool, leave: Option<&str>) -> Result<String> {
     let mut args = vec!["rebase"];
     if keep_merges {
         args.push("--rebase-merges");
     }
-    args.push(upstream);
+    match leave {
+        Some(leave) => args.extend(["--onto", upstream, leave]),
+        None => args.push(upstream),
+    }
     run(repo_path, &args)
 }
 
 /// Merge `upstream` into the checked-out branch, with git's own message.
 pub fn merge_from(repo_path: &Path, upstream: &str) -> Result<String> {
     run(repo_path, &["merge", "--no-edit", upstream])
+}
+
+/// The same, with a merge commit also where the branch could just be
+/// moved forward.
+pub fn merge_commit_from(repo_path: &Path, other: &str) -> Result<String> {
+    run(repo_path, &["merge", "--no-edit", "--no-ff", other])
 }
 
 /// Go on after the conflicts were resolved and staged.
@@ -143,7 +153,7 @@ mod tests {
         let before = head(&dir);
         assert_eq!(subjects(&dir, "topic..main", 1), ["main writes c"]);
 
-        rebase_onto(&dir, "main", false).unwrap();
+        rebase_onto(&dir, "main", false, None).unwrap();
         assert_eq!(crate::git::operation_in_progress(&dir), Some("rebase"));
         assert_eq!(conflict_files(&dir), ["c.txt"]);
         abort_rebase(&dir).unwrap();
@@ -167,7 +177,7 @@ mod tests {
 
         // The same through a rebase: back to before, then continued.
         git(&dir, &["reset", "-q", "--hard", &before]);
-        rebase_onto(&dir, "main", false).unwrap();
+        rebase_onto(&dir, "main", false, None).unwrap();
         std::fs::write(dir.join("c.txt"), "both\n").unwrap();
         git(&dir, &["add", "c.txt"]);
         continue_rebase(&dir).unwrap();

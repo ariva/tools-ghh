@@ -11,21 +11,93 @@
 //! state is also written to `.git/ghh/pull.json`, so a stash made for the
 //! pull is not forgotten when ghh is closed in between.
 //!
-//! Ticket G-0015, phases 1 and 2.
+//! A merge or a rebase asked for with `M` (`merge_branch.rs`) goes the
+//! same way from the answer on: `Integrate` says what, the `PullState`
+//! and its texts which of the two it is.
+//!
+//! Tickets G-0015, phases 1 and 2, and G-0065.
 
 use crate::app::App;
+use crate::app::features::merge_branch::{Mine, NOT_SHARED, coming_in, explained, merge_help, rebase_help};
 use crate::app::features::ref_actions::{ChoiceAction, RefChoice, RefOp, option};
 use crate::app::features::remote_actions::NetDone;
-use crate::app::features::undo::UndoAction;
+use crate::app::features::undo::{UndoAction, Work};
 use crate::app::models::{ConfirmAction, Mode};
 use crate::git;
 
-/// A rebase or merge of a pull that has started and is not finished.
+/// How the two are brought together.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    /// `leave`: the commits of this ref (a full name) stay behind.
+    Rebase { keep_merges: bool, leave: Option<String> },
+    /// `commit`: a merge commit also where the branch could just move.
+    Merge { commit: bool },
+    /// The branch has nothing of its own: move it forward.
+    Forward,
+}
+
+/// Bring `base` and the checked-out `branch` together: an answer of the
+/// question of a pull, or of `M`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Integrate {
+    pub branch: String,
+    /// `main`, `origin/main`, `v1.0`: for the texts.
+    pub base: String,
+    /// Its full name.
+    pub base_ref: String,
+    pub pull: bool,
+    pub step: Step,
+    /// How many commits the rebase rewrites that this remote branch has:
+    /// asked about once more.
+    pub rewrites: Option<(usize, String)>,
+}
+
+impl Integrate {
+    /// "Rebase x based on main", "Merge main into x", "Move x up to
+    /// main", with the verbs given (so also "Rebased …", "Rebasing …").
+    pub(crate) fn words(&self, rebase: &str, merge: &str, forward: &str) -> String {
+        let (branch, base) = (&self.branch, &self.base);
+        match self.step {
+            Step::Rebase { .. } => format!("{rebase} {branch} based on {base}"),
+            Step::Merge { .. } => format!("{merge} {base} into {branch}"),
+            Step::Forward => format!("{forward} {branch} up to {base}"),
+        }
+    }
+
+    /// The command as one would type it.
+    pub(crate) fn command(&self) -> String {
+        let base = &self.base;
+        match &self.step {
+            Step::Rebase { leave: Some(leave), .. } => {
+                format!("git rebase --onto {base} {}", git::short_ref_name(leave))
+            }
+            Step::Rebase { keep_merges: true, .. } => format!("git rebase --rebase-merges {base}"),
+            Step::Rebase { .. } => format!("git rebase {base}"),
+            Step::Merge { commit: true } => format!("git merge --no-ff {base}"),
+            Step::Merge { .. } => format!("git merge {base}"),
+            Step::Forward => format!("git merge --ff-only {base}"),
+        }
+    }
+
+    fn run(&self, repo: &std::path::Path) -> git::Result<String> {
+        match &self.step {
+            Step::Rebase { keep_merges, leave } => {
+                git::rebase_onto(repo, &self.base_ref, *keep_merges, leave.as_deref())
+            }
+            Step::Merge { commit: true } => git::merge_commit_from(repo, &self.base_ref),
+            Step::Merge { .. } => git::merge_from(repo, &self.base_ref),
+            Step::Forward => git::fast_forward(repo, &self.base_ref).map(|()| String::new()),
+        }
+    }
+}
+
+/// A rebase or merge, of a pull or of `M`, that has started and is not
+/// finished.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PullState {
-    /// The branch being pulled into: the one that was checked out.
+    /// The branch that changes: the one that was checked out.
     pub branch: String,
-    /// `origin/main`.
+    /// `origin/main`; of `M` the name of the branch or tag.
     pub upstream: String,
     /// Rebase (true) or merge.
     pub rebase: bool,
@@ -33,6 +105,10 @@ pub struct PullState {
     pub before: String,
     /// The stash made for the pull, to put back when it ends either way.
     pub stash: Option<String>,
+    /// Set by `M`: the full name of `upstream`. `None`: a pull, also in
+    /// the file an older ghh left.
+    #[serde(default)]
+    pub merged_ref: Option<String>,
 }
 
 impl PullState {
@@ -76,15 +152,42 @@ impl PullState {
     fn way(&self) -> &'static str {
         if self.rebase { "rebase" } else { "merge" }
     }
+
+    /// "pull", "rebase" or "merge": what the user asked for.
+    pub(crate) fn asked(&self) -> &'static str {
+        if self.merged_ref.is_some() { self.way() } else { "pull" }
+    }
+
+    /// The full name of `upstream`.
+    fn base_ref(&self) -> String {
+        (self.merged_ref.clone()).unwrap_or_else(|| format!("refs/remotes/{}", self.upstream))
+    }
+
+    /// "Pull main", "Merge main into x", "Rebase x based on main".
+    fn heading(&self) -> String {
+        match (&self.merged_ref, self.rebase) {
+            (None, _) => format!("Pull {}", self.branch),
+            (_, true) => format!("Rebase {} based on {}", self.branch, self.upstream),
+            (_, false) => format!("Merge {} into {}", self.upstream, self.branch),
+        }
+    }
+
+    /// Why something else has to wait.
+    pub(crate) fn refusal(&self) -> String {
+        format!("A {} is unfinished: F continues or aborts it first.", self.asked())
+    }
 }
 
 /// What the status line says while a pull is unfinished.
 pub(crate) fn unfinished_notice(state: &PullState) -> String {
-    format!(
-        "Pull of {} is unfinished ({} stopped on a conflict). F: continue or abort",
-        state.branch,
-        state.way()
-    )
+    match state.merged_ref {
+        None => format!(
+            "Pull of {} is unfinished ({} stopped on a conflict). F: continue or abort",
+            state.branch,
+            state.way()
+        ),
+        Some(_) => format!("{} is unfinished (stopped on a conflict). F: continue or abort", state.heading()),
+    }
 }
 
 /// What ghh stashed for an operation goes back when it ends, whichever
@@ -122,8 +225,14 @@ fn short(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
 
+/// "Merge" of "merge".
+fn capital(word: &str) -> String {
+    let (first, rest) = word.split_at(1);
+    first.to_uppercase() + rest
+}
+
 /// "1 commit", "3 commits".
-fn commits(n: usize) -> String {
+pub(crate) fn commits(n: usize) -> String {
     format!("{n} commit{}", if n == 1 { "" } else { "s" })
 }
 
@@ -135,11 +244,8 @@ impl App {
     pub(crate) fn pull(&mut self) {
         let repo = self.repo_path.clone();
         // A pull that stopped on a conflict: F is how to go on with it.
-        if self.pull_state.is_none() {
-            self.pull_state = PullState::load(&repo);
-        }
-        if self.pull_state.is_some() {
-            return self.resume_pull();
+        if self.resume_unfinished_pull() {
+            return;
         }
         if let Some(operation) = git::operation_in_progress(&repo) {
             self.status_message = Some(format!(
@@ -165,6 +271,22 @@ impl App {
             },
             move |repo| git::fetch_remote(repo, &remote).map(|()| String::new()),
         );
+    }
+
+    /// An unfinished pull, merge or rebase, also one an earlier ghh left:
+    /// go on with it. `false`: there is none.
+    pub(crate) fn resume_unfinished_pull(&mut self) -> bool {
+        if self.pull_state.is_none() {
+            self.pull_state = PullState::load(&self.repo_path);
+        }
+        let unfinished = self.pull_state.is_some();
+        // While its git command runs there is nothing to ask yet.
+        if unfinished && let Some(job) = &self.net_job {
+            self.status_message = Some(format!("Still working: {}. Try again when it is done.", job.label));
+        } else if unfinished {
+            self.resume_pull();
+        }
+        unfinished
     }
 
     /// The branch tracks nothing: propose the branch of the same name on
@@ -264,7 +386,7 @@ impl App {
 
     /// Uncommitted files (staged, unstaged, untracked) that differ between
     /// the branch and what it would be moved to.
-    fn changed_files_touched(&self, from: &str, to: &str) -> Vec<String> {
+    pub(crate) fn changed_files_touched(&self, from: &str, to: &str) -> Vec<String> {
         let changed: std::collections::HashSet<String> = git::load_status(&self.repo_path)
             .unwrap_or_default()
             .into_iter()
@@ -349,6 +471,7 @@ impl App {
                 before,
                 after: after.clone(),
                 commits: count,
+                work: None,
             },
         );
         self.after_ref_change(format!(
@@ -368,11 +491,7 @@ impl App {
         let repo = self.repo_path.clone();
         let head = format!("refs/heads/{branch}");
         let upstream_ref = format!("refs/remotes/{upstream}");
-        let mine = format!("{upstream_ref}..{head}");
-        // Local commits that are a merge, or already on another remote branch.
-        let merges = git::count_commits(&repo, &["--merges", &mine]);
-        let unshared = git::count_commits(&repo, &[&head, "--not", "--remotes"]);
-        let shared = ahead.saturating_sub(unshared);
+        let mine = Mine::count(&repo, &head, &[&upstream_ref]);
         // What git's configuration says, with the key that says it: the
         // branch's own setting wins over `pull.rebase`.
         let configured = git::config_value(&repo, &format!("branch.{branch}.rebase"))
@@ -384,11 +503,19 @@ impl App {
             Some(mode @ ("rebase" | "merge")) if configured.is_none() => Some(mode),
             _ => None,
         };
+        let job = |step| Integrate {
+            branch: branch.clone(),
+            base: upstream.clone(),
+            base_ref: upstream_ref.clone(),
+            pull: true,
+            step,
+            rewrites: None,
+        };
         // Set to one way, and nothing to warn about: no question.
         match mode {
-            Some("merge") => return self.integrate_pull(branch, upstream, false, false),
-            Some("rebase") if merges == 0 && shared == 0 => {
-                return self.integrate_pull(branch, upstream, true, false);
+            Some("merge") => return self.integrate(job(Step::Merge { commit: false })),
+            Some("rebase") if mine.merges == 0 && mine.shared == 0 => {
+                return self.integrate(job(Step::Rebase { keep_merges: false, leave: None }));
             }
             _ => {}
         }
@@ -396,83 +523,34 @@ impl App {
         // configuration first, then ghh's setting, then what the local
         // commits are (a merge or shared commits speak for merging).
         let (rebase_first, why) = match &configured {
-            Some((value, key)) if value == "false" => {
-                (false, format!("Merge is preselected: {key} = false in git's config."))
-            }
-            Some((value, key)) => {
-                (true, format!("Rebase is preselected: {key} = {value} in git's config."))
-            }
+            Some((value, key)) => (value != "false", format!("Preselected: {key} = {value} in git's config.")),
             // Only "rebase" gets here: it is preselected as asked for, and
-            // the option itself says what speaks against it.
-            None if mode.is_some() => (
-                true,
-                "Rebase is preselected: pull_mode = rebase in ghh's settings.".into(),
-            ),
-            None if merges > 0 => (
-                false,
-                format!(
-                    "Merge is preselected: {} of your commits {} a merge.",
-                    merges,
-                    if merges == 1 { "is" } else { "are" }
-                ),
-            ),
-            None if shared > 0 => (
-                false,
-                format!(
-                    "Merge is preselected: {shared} of your commits {} already shared.",
-                    if shared == 1 { "is" } else { "are" }
-                ),
-            ),
-            None => (true, "Rebase is preselected: your commits are not shared yet.".into()),
+            // its explanation says what speaks against it.
+            None if mode.is_some() => (true, "Preselected: pull_mode = rebase in ghh's settings.".into()),
+            None => match mine.against_rebase() {
+                Some(why) => (false, why),
+                None => (true, NOT_SHARED.into()),
+            },
         };
-        // The first two incoming subjects, so the user sees what is coming.
-        let incoming: Vec<String> = git::subjects(&repo, &format!("{head}..{upstream_ref}"), 2)
-            .iter()
-            .map(|subject| format!("\"{}\"", crate::ui::helpers::truncate(subject, 22)))
-            .collect();
-        let mut lines = vec![
+        let lines = vec![
             format!("{branch} and {upstream} have diverged:"),
             format!("{ahead} only here, {behind} only on {upstream}."),
-            format!(
-                "Incoming: {}{}",
-                incoming.join(", "),
-                if behind > incoming.len() { ", \u{2026}" } else { "" }
-            ),
+            coming_in(&repo, &head, &upstream_ref, behind),
         ];
         let changed = git::load_status(&repo).map_or(0, |files| files.len());
-        if changed > 0 {
-            lines.push(format!(
-                "Your {changed} uncommitted change{} stashed first",
-                if changed == 1 { " is" } else { "s are" }
-            ));
-            lines.push("and put back afterwards.".into());
-        }
-        lines.push(why);
-        let rebase = option(
-            format!(
-                "Rebase my {} onto {upstream}{}",
-                commits(ahead),
-                match (shared, merges) {
-                    (0, 0) => String::new(),
-                    (0, _) => "   (flattens your merge)".to_string(),
-                    (n, _) => format!("   (rewrites {n} shared)"),
-                }
-            ),
-            ChoiceAction::PullIntegrate {
-                branch: branch.clone(),
-                upstream: upstream.clone(),
-                rebase: true,
-                keep_merges,
-            },
+        // The reason stands with the answer it is about.
+        let why = |first: bool| first.then(|| why.clone());
+        let rebase = explained(
+            job(Step::Rebase { keep_merges, leave: None }),
+            rebase_help(&mine, &upstream, keep_merges),
+            why(rebase_first),
+            changed,
         );
-        let merge = option(
-            format!("Merge {upstream} into {branch}   (one merge commit)"),
-            ChoiceAction::PullIntegrate {
-                branch: branch.clone(),
-                upstream,
-                rebase: false,
-                keep_merges: false,
-            },
+        let merge = explained(
+            job(Step::Merge { commit: false }),
+            merge_help(ahead, behind, &upstream),
+            why(!rebase_first),
+            changed,
         );
         self.open_choice(RefChoice {
             title: format!("Pull {branch}"),
@@ -489,46 +567,59 @@ impl App {
         });
     }
 
-    /// The rebase / merge answer: set uncommitted changes aside, then run
-    /// it in the background.
-    pub(crate) fn integrate_pull(&mut self, branch: String, upstream: String, rebase: bool, keep_merges: bool) {
+    /// The answer: set uncommitted changes aside, then run it in the
+    /// background.
+    pub(crate) fn integrate(&mut self, job: Integrate) {
         let repo = self.repo_path.clone();
-        if git::current_branch(&repo).as_deref() != Some(branch.as_str()) {
-            self.status_message = Some(format!("Not pulled: {branch} is no longer the checked-out branch."));
+        let Integrate { branch, base, .. } = &job;
+        let (not, what) = match job.pull {
+            true => ("Not pulled", "pull"),
+            false => ("Nothing changed", if matches!(job.step, Step::Rebase { .. }) { "rebase" } else { "merge" }),
+        };
+        // Before anything is set aside: the job would be refused after it.
+        if let Some(running) = &self.net_job {
+            self.status_message = Some(format!("{not}. Still working: {}.", running.label));
             return;
         }
-        let Some(before) = git::ref_hash(&repo, &format!("refs/heads/{branch}")) else {
+        if git::current_branch(&repo).as_deref() != Some(branch.as_str()) {
+            self.status_message = Some(format!("{not}: {branch} is no longer the checked-out branch."));
+            return;
+        }
+        let head = format!("refs/heads/{branch}");
+        let Some(before) = git::ref_hash(&repo, &head) else {
             return;
         };
         // Whatever is uncommitted is set aside first: git does not start a
-        // rebase over uncommitted changes.
-        let stash = match git::stash_all(&repo, &format!("ghh: before pull of {branch}")) {
-            Ok(stash) => stash,
-            Err(e) => {
-                self.status_message = Some(format!("Not pulled: the changes could not be stashed: {e}"));
-                return;
+        // rebase over uncommitted changes. A move forward takes them
+        // along, unless it has to write one of their files.
+        let stash = if job.step == Step::Forward && self.changed_files_touched(&head, &job.base_ref).is_empty() {
+            None
+        } else {
+            match git::stash_all(&repo, &format!("ghh: before {what} of {branch}")) {
+                Ok(stash) => stash,
+                Err(e) => {
+                    self.status_message = Some(format!("{not}: the changes could not be stashed: {e}"));
+                    return;
+                }
             }
         };
         let state = PullState {
             branch: branch.clone(),
-            upstream: upstream.clone(),
-            rebase,
+            upstream: base.clone(),
+            rebase: matches!(job.step, Step::Rebase { .. }),
             before,
             stash,
+            merged_ref: (!job.pull).then(|| job.base_ref.clone()),
         };
         // Saved before the job starts: if ghh dies in the middle, the next
         // one still knows about the stash and where the branch was.
         state.save(&repo);
         self.pull_state = Some(state);
-        let upstream_ref = format!("refs/remotes/{upstream}");
-        let label = match rebase {
-            true => format!("Pulling {branch}: rebasing onto {upstream}"),
-            false => format!("Pulling {branch}: merging {upstream}"),
+        let label = match job.pull {
+            true => format!("Pulling {branch}: {}", job.words("rebasing", "merging", "moving")),
+            false => job.words("Rebasing", "Merging", "Moving"),
         };
-        self.start_net_job(label, NetDone::PullStep, move |repo| match rebase {
-            true => git::rebase_onto(repo, &upstream_ref, keep_merges),
-            false => git::merge_from(repo, &upstream_ref),
-        });
+        self.start_net_job(label, NetDone::PullStep, move |repo| job.run(repo));
     }
 
     /// A step of the rebase / merge ended (`said` is what git printed).
@@ -540,10 +631,11 @@ impl App {
             return self.after_ref_change(said);
         };
         if git::operation_in_progress(&repo).is_some() {
-            self.after_ref_change(format!(
-                "Pull of {} stopped on a conflict. F: continue or abort",
-                state.branch
-            ));
+            let what = match state.merged_ref {
+                None => format!("Pull of {}", state.branch),
+                Some(_) => state.heading(),
+            };
+            self.after_ref_change(format!("{what}: stopped on a conflict. F: continue or abort"));
             return self.open_conflict_popup(None);
         }
         // No operation in progress: it is over. The branch moved: pulled.
@@ -554,31 +646,48 @@ impl App {
             Some(after) if after != state.before => {
                 // The commits that came in: those of the upstream the branch did
                 // not have before.
-                let behind = git::count_commits(
-                    &repo,
-                    &[&format!("{}..refs/remotes/{}", state.before, state.upstream)],
-                );
+                let base = state.base_ref();
+                let behind = git::count_commits(&repo, &[&format!("{}..{base}", state.before)]);
+                let moved = git::ref_hash(&repo, &base).as_ref() == Some(&after);
+                let work = state.merged_ref.is_some().then(|| match (state.rebase, moved) {
+                    (true, _) => Work::Rebased { base: state.upstream.clone() },
+                    (_, true) => Work::Moved { base: state.upstream.clone() },
+                    _ => Work::Merged { base: state.upstream.clone() },
+                });
+                let said = match &work {
+                    None => format!(
+                        "Pulled {} into {} from {} ({}, now {})",
+                        commits(behind),
+                        state.branch,
+                        state.upstream,
+                        if state.rebase { "your commits rebased on top" } else { "merged" },
+                        short(&after)
+                    ),
+                    // Of a rebase the commits that are new: mine.
+                    Some(work) => {
+                        let count = match state.rebase {
+                            true => git::count_commits(&repo, &[&format!("{base}..{after}")]),
+                            false => behind,
+                        };
+                        format!("{}: {} (now {})", work.title(&state.branch), commits(count), short(&after))
+                    }
+                };
                 self.undo.record(
                     &repo,
                     UndoAction::Pulled {
                         branch: state.branch.clone(),
                         before: state.before.clone(),
-                        after: after.clone(),
+                        after,
                         commits: behind,
+                        work,
                     },
                 );
-                self.after_ref_change(format!(
-                    "Pulled {} into {} from {} ({}, now {}).{back} U: undo",
-                    commits(behind),
-                    state.branch,
-                    state.upstream,
-                    if state.rebase { "your commits rebased on top" } else { "merged" },
-                    short(&after)
-                ));
+                self.after_ref_change(format!("{said}.{back} U: undo"));
             }
             _ => {
                 let said = said.lines().last().unwrap_or("git gave no reason").to_string();
-                self.after_ref_change(format!("Pull failed, nothing changed: {said}.{back}"));
+                let what = capital(state.asked());
+                self.after_ref_change(format!("{what} failed, nothing changed: {said}.{back}"));
             }
         }
     }
@@ -618,15 +727,24 @@ impl App {
         ));
         lines.extend(conflict_lines(&files));
         self.open_choice(RefChoice {
-            title: format!("Pull {}: conflict", state.branch),
+            title: format!("{}: conflict", state.heading()),
             lines,
             input: None,
             cursor: 0,
             error: None,
             options: vec![
                 option("Continue          (needs every conflict resolved)", ChoiceAction::PullContinue),
-                option("Abort the pull    (everything as it was before)", ChoiceAction::PullAbort),
-                option("Decide later      (F reopens this)", ChoiceAction::Cancel),
+                option(
+                    format!("{:<18}(everything as it was before)", format!("Abort the {}", state.asked())),
+                    ChoiceAction::PullAbort,
+                ),
+                option(
+                    match state.merged_ref {
+                        None => "Decide later      (F reopens this)",
+                        Some(_) => "Decide later      (F, or M in Branches, reopens this)",
+                    },
+                    ChoiceAction::Cancel,
+                ),
             ],
             // With conflicts open the safe answer is the one that waits.
             selected: if files.is_empty() { 0 } else { 2 },
@@ -649,7 +767,10 @@ impl App {
                 }
             )));
         }
-        let label = format!("Pulling {}: continuing the {}", state.branch, state.way());
+        let label = match state.merged_ref {
+            None => format!("Pulling {}: continuing the {}", state.branch, state.way()),
+            Some(_) => format!("{}: continuing", state.heading()),
+        };
         let rebase = state.rebase;
         self.start_net_job(label, NetDone::PullStep, move |repo| match rebase {
             true => git::continue_rebase(repo),
@@ -657,7 +778,7 @@ impl App {
         });
     }
 
-    /// "Abort the pull": the branch back where it was, the stash back.
+    /// "Abort the pull" (merge, rebase): the branch back where it was, the stash back.
     pub(crate) fn abort_pull(&mut self) {
         let repo = self.repo_path.clone();
         let Some(state) = self.pull_state.clone() else {
@@ -674,7 +795,8 @@ impl App {
         }
         let back = self.end_pull_state(&state);
         self.after_ref_change(format!(
-            "Pull aborted: {} is as it was before.{back}",
+            "{} aborted: {} is as it was before.{back}",
+            capital(state.asked()),
             state.branch
         ));
     }
@@ -830,7 +952,9 @@ mod tests {
     fn popup(app: &App) -> (String, String, Vec<String>, usize) {
         let choice = app.ref_choice.clone().unwrap_or_else(|| panic!("no popup: {}", status(app)));
         let labels = choice.options.iter().map(|o| o.label.clone()).collect();
-        (choice.title, choice.lines.join("\n"), labels, choice.selected)
+        let help = choice.options.iter().flat_map(|option| option.help.clone());
+        let text: Vec<String> = choice.lines.into_iter().chain(help).collect();
+        (choice.title, text.join("\n"), labels, choice.selected)
     }
 
     fn local_commit(dir: &Path, file: &str, content: &str, message: &str) {
@@ -857,11 +981,11 @@ mod tests {
         assert_eq!(title, "Pull main");
         assert!(text.contains("main and origin/main have diverged:"), "{text}");
         assert!(text.contains("1 only here, 1 only on origin/main."), "{text}");
-        assert!(text.contains("Incoming: \"remote: r.txt\""), "{text}");
-        assert!(text.contains("Rebase is preselected: your commits are not shared yet."), "{text}");
+        assert!(text.contains("Coming in: \"remote: r.txt\""), "{text}");
+        assert!(text.contains("Preselected: my commits are not on the remote yet."), "{text}");
         assert!(!text.contains("uncommitted"), "clean tree: nothing said about a stash");
         assert_eq!(selected, 0);
-        assert!(labels[0].starts_with("Rebase my 1 commit onto origin/main"), "{labels:?}");
+        assert!(labels[0].starts_with("Rebase main based on origin/main"), "{labels:?}");
         assert!(labels[1].starts_with("Merge origin/main into main"));
         assert_eq!(labels[2], "Cancel");
 
@@ -885,7 +1009,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "edited here\n").unwrap();
         pull(&mut app);
         let (_, text, _, _) = popup(&app);
-        assert!(text.contains("Your 1 uncommitted change is stashed first"), "{text}");
+        assert!(text.contains("My 1 uncommitted change is stashed first"), "{text}");
         choose(&mut app, 1);
         assert_eq!(git::count_commits(&dir, &["--merges", "HEAD"]), 1, "a merge commit");
         assert!(git::is_ancestor(&dir, &before, "HEAD"));
@@ -899,22 +1023,22 @@ mod tests {
         remote_commit(&dir, "main", "r2.txt", "more\n");
         pull(&mut app);
         let (_, text, labels, _) = popup(&app);
-        assert!(text.contains("Merge is preselected: 1 of your commits is a merge."), "{text}");
+        assert!(text.contains("Preselected: 1 of my commits is a merge."), "{text}");
         assert!(labels[0].starts_with("Merge origin/main into main"), "{labels:?}");
-        assert!(labels[1].starts_with("Rebase my"));
+        assert!(labels[1].starts_with("Rebase main based on"));
         press(&mut app, KeyCode::Esc);
 
         // git's own configuration comes first.
         run(&dir, &["config", "pull.rebase", "true"]);
         pull(&mut app);
         let (_, text, labels, _) = popup(&app);
-        assert!(text.contains("Rebase is preselected: pull.rebase = true in git's config."), "{text}");
-        assert!(labels[0].starts_with("Rebase my"));
+        assert!(text.contains("Preselected: pull.rebase = true in git's config."), "{text}");
+        assert!(labels[0].starts_with("Rebase main based on"));
         press(&mut app, KeyCode::Esc);
         run(&dir, &["config", "branch.main.rebase", "false"]);
         pull(&mut app);
         let (_, text, labels, _) = popup(&app);
-        assert!(text.contains("Merge is preselected: branch.main.rebase = false"), "{text}");
+        assert!(text.contains("Preselected: branch.main.rebase = false"), "{text}");
         assert!(labels[0].starts_with("Merge"));
         press(&mut app, KeyCode::Esc);
         cleanup(&dir);
@@ -931,9 +1055,9 @@ mod tests {
         remote_commit(&dir, "main", "r.txt", "theirs\n");
         pull(&mut app);
         let (_, text, labels, _) = popup(&app);
-        assert!(text.contains("Merge is preselected: 1 of your commits is already shared."), "{text}");
+        assert!(text.contains("Preselected: 1 of my commits is on the remote already."), "{text}");
         assert!(labels[0].starts_with("Merge"), "{labels:?}");
-        assert!(labels[1].contains("(rewrites 1 shared)"), "{labels:?}");
+        assert!(labels[1].starts_with("Rebase main"), "{labels:?}");
         press(&mut app, KeyCode::Esc);
 
         // pull_mode = rebase: asked all the same, because it would rewrite
@@ -942,7 +1066,7 @@ mod tests {
         pull(&mut app);
         let (_, text, labels, _) = popup(&app);
         assert!(text.contains("pull_mode = rebase in ghh's settings."), "{text}");
-        assert!(labels[0].starts_with("Rebase my 1 commit") && labels[0].contains("rewrites 1 shared"));
+        assert!(labels[0].starts_with("Rebase main") && text.contains("1 of them is on the remote already."));
         press(&mut app, KeyCode::Esc);
         // pull_mode = merge: nothing speaks against a merge, no question.
         app.settings.resolved.pull_mode = Some("merge".into());

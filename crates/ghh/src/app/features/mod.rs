@@ -13,6 +13,7 @@ pub mod edit;
 pub mod help;
 pub mod history_load;
 pub mod input_history;
+pub mod merge_branch;
 pub mod move_commit;
 pub mod options;
 pub mod pick;

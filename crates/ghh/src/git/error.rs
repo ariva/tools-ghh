@@ -112,6 +112,10 @@ pub enum Error {
         "Commit '{hash}' ({subject}) lies between selected commits but is not marked — only a contiguous range is supported"
     )]
     SquashGap { hash: String, subject: String },
+    #[error("The selected commits are on parallel branches — only commits that follow each other can be squashed")]
+    SquashParallel,
+    #[error("Commit '{hash}' ({subject}) starts a branch inside the selection — squash the commits above or below that point")]
+    SquashFork { hash: String, subject: String },
 
     // Moving a commit, stashes.
     #[error("Only commits above the newest merge on the current branch can be moved or deleted")]

@@ -10,6 +10,7 @@
 //! Each commit gets the content `git rebase --autosquash` would give it.
 
 use crate::git::error::{Error, Result};
+use crate::git::history::chain_above;
 use crate::git::raw_commit::RawCommit;
 use git2::build::TreeUpdateBuilder;
 use git2::{FileMode, Oid, Repository, Tree};
@@ -177,21 +178,6 @@ fn in_the_way(repo: &Repository, target: Oid, fitting: &[(Oid, Option<Files>)], 
         (format!("{} \"{subject}\"", &commit.id().to_string()[..7]), path)
     });
     Ok(Error::DoesNotFit { target: target.to_string()[..7].to_string(), path: path.display().to_string(), by })
-}
-
-/// `target` and the commits up to `head` that have it below them, newest
-/// first. A side branch merged in above that does not have it is not in
-/// it: it stays as it is. Asked of git: libgit2 would sort the whole
-/// history for it (29 s on linux, for a commit with one above it).
-fn chain_above(repo_path: &Path, target: Oid, head: Oid) -> Result<Vec<Oid>> {
-    let (target_hash, head_hash) = (target.to_string(), head.to_string());
-    if !super::is_ancestor(repo_path, &target_hash, &head_hash) {
-        return Err(Error::NotInBranchHistory(target_hash[..7].to_string()));
-    }
-    let range = format!("{target_hash}..{head_hash}");
-    let above = super::staging::cli(repo_path, &["rev-list", "--topo-order", "--ancestry-path", &range])?;
-    let above = above.lines().map(|hash| Ok(Oid::from_str(hash)?));
-    above.chain(std::iter::once(Ok(target))).collect()
 }
 
 /// The files that differ between HEAD and the index.

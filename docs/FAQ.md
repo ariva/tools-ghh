@@ -120,7 +120,7 @@ force-push afterwards. Each asks before doing anything.
 | 3.2 | How do I change the author or the date of a commit? | `e`, move to the field with `Tab`, type, `Enter` | |
 | 3.3 | How do I do that from a script? | `ghh --hash <hash> --mod-commit "text"` (also `--mod-author`, `--mod-email`, `--mod-date`); `-y` skips the question | |
 | 3.4 | How do I squash commits into one? | `C` on the commit to keep (marked `B` at the start of its row), `Space` on the ones to fold in (marked `S`), `Enter`; the combined message opens in view mode: `Enter` saves it, `i` edits it first (then `Ctrl+Shift+Enter` or `Ctrl+S` saves) | |
-| 3.5 | Why does squash refuse my selection? | the commits must be a contiguous range on the current branch and none may be a merge | [architecture](ARCHITECTURE.md#rewriting-history) |
+| 3.5 | Why does squash refuse my selection? | the commits must follow each other on the current branch, none may be a merge, and no branch that was merged may start inside the range (the message names its first commit): squash the commits above or below that point | [architecture](ARCHITECTURE.md#rewriting-history) |
 | 3.6 | How do I reorder commits? | `E`, slide the commit with `↑`/`↓`, `Enter` | [README](../README.md#move-a-commit-up-or-down-e) |
 | 3.7 | A move stopped on a conflict. Now what? | fix the files, stage them, press `E`: continue or abort. Plain `git rebase --continue` / `--abort` works too | [README](../README.md#move-a-commit-up-or-down-e) |
 | 3.8 | Why can't I move this commit? | only commits above the newest merge can move, and the working tree must be clean | |

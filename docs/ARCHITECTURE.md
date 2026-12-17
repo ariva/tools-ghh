@@ -307,7 +307,12 @@ Rules that hold for all of them:
   them; where git cannot, only the date can be edited.
 - Preconditions are checked first and reported as a `git::Error`
   variant: clean working tree for a move, no merge commits in a squash,
-  a contiguous range.
+  a contiguous range. Squash decides that by the parents of the commits,
+  not by their place in the list: a range with a parallel branch beside
+  it would lose changes. A branch that starts inside the range is
+  refused for the same reason.
+- The commits to recreate come from `git rev-list --ancestry-path`
+  (`chain_above`): libgit2 sorts the whole history first.
 - Stash pop and drop check that `stash@{n}` still points at the hash
   that was listed, because the index shifts when another terminal adds
   a stash.

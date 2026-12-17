@@ -1009,6 +1009,22 @@ pub fn populate_commit_parents(
 
 // ── history rewrites ─────────────────────────────────────────────────────────
 
+/// `target` and the commits up to `head` that have it below them, newest
+/// first. A side branch merged in above that does not have it is not in
+/// it: it stays as it is. Asked of git: libgit2 would sort the whole
+/// history for it (linux, for a commit with one above it: 1.3 s, and
+/// 20 s where there is no commit-graph).
+pub(super) fn chain_above(repo_path: &Path, target: Oid, head: Oid) -> Result<Vec<Oid>> {
+    let (target_hash, head_hash) = (target.to_string(), head.to_string());
+    if !crate::git::is_ancestor(repo_path, &target_hash, &head_hash) {
+        return Err(Error::NotInBranchHistory(target_hash[..7].to_string()));
+    }
+    let range = format!("{target_hash}..{head_hash}");
+    let above = super::staging::cli(repo_path, &["rev-list", "--topo-order", "--ancestry-path", &range])?;
+    let above = above.lines().map(|hash| Ok(Oid::from_str(hash)?));
+    above.chain(std::iter::once(Ok(target))).collect()
+}
+
 /// Rewrites one commit of the current branch: message, author name, author
 /// e-mail and date, each kept as it is when `None`. Every commit above it is
 /// recreated on top, byte for byte but for its parents and its signature,
@@ -1036,29 +1052,10 @@ pub fn modify_commit(
     let head = repo.head()?;
     let head_oid = head.target().ok_or(Error::HeadNotDirect)?;
 
-    let mut revwalk = repo.revwalk()?;
-    revwalk.push(head_oid)?;
-    revwalk.set_sorting(Sort::TOPOLOGICAL)?;
-
-    // Everything from HEAD down to the target gets a new hash: collect it,
-    // newest first.
-    let mut commits_to_rewrite: Vec<Oid> = Vec::new();
-    let mut found = false;
-    for oid_result in &mut revwalk {
-        let oid = oid_result?;
-        commits_to_rewrite.push(oid);
-        if oid == target_oid {
-            found = true;
-            break;
-        }
-    }
-
-    if !found {
-        return Err(Error::NotInBranchHistory(target_hash.to_string()));
-    }
-
-    // Oldest first: a commit can only be recreated after its parents.
-    // Index 0 is the target, the only commit whose fields change.
+    // Everything from HEAD down to the target gets a new hash. Oldest
+    // first: a commit can only be recreated after its parents. Index 0 is
+    // the target, the only commit whose fields change.
+    let mut commits_to_rewrite = chain_above(repo_path, target_oid, head_oid)?;
     commits_to_rewrite.reverse();
 
     // Old hash → the hash of its rewritten copy.
@@ -1066,7 +1063,7 @@ pub fn modify_commit(
 
     for (i, &old_oid) in commits_to_rewrite.iter().enumerate() {
         let mut commit = RawCommit::read(&repo, old_oid)?;
-        let moved = commit.move_onto(&oid_map);
+        commit.move_onto(&oid_map);
         if i == 0 {
             if new_message.is_some() || new_author_name.is_some() || new_author_email.is_some() {
                 commit.convert_to_utf8(repo_path, old_oid)?;
@@ -1092,9 +1089,6 @@ pub fn modify_commit(
                 commit.set_date(Role::Author, &time);
                 commit.set_date(Role::Committer, &time);
             }
-        } else if !moved {
-            // On a side branch that does not have the target: it stays.
-            continue;
         }
         commit.unsign();
         // No ref is moved here: the branch moves once, at the end, when
@@ -1159,8 +1153,9 @@ fn parse_date_to_git_time(date_str: &str, offset_minutes: i32, fill_seconds: u32
 /// the tip is the same as before, so the working tree is not touched.
 ///
 /// Refused: an empty selection, the base listed among `squash_hashes`, a
-/// commit not reachable from `HEAD`, a merge commit in the selection, and a
-/// selection with an unselected commit in the middle.
+/// commit not reachable from `HEAD`, a merge commit in the selection, a
+/// selection with an unselected commit in the middle or with commits of
+/// parallel branches, and a branch that starts inside the selection.
 pub fn squash_commits(
     repo_path: &Path,
     base_hash: &str,
@@ -1200,61 +1195,18 @@ pub fn squash_commits(
     let head = repo.head()?;
     let head_oid = head.target().ok_or(Error::HeadNotDirect)?;
 
-    let mut revwalk = repo.revwalk()?;
-    revwalk.push(head_oid)?;
-    revwalk.set_sorting(Sort::TOPOLOGICAL)?;
-
+    let (tip_oid, oldest_sel_oid) = ends_of_run(&repo, repo_path, &all_selected, head_oid)?;
     // HEAD down to the oldest selected commit, newest first: everything
     // that gets a new hash.
-    let mut chain: Vec<Oid> = Vec::new();
-    let mut seen = 0usize;
-    for oid_res in &mut revwalk {
-        let oid = oid_res?;
-        chain.push(oid);
-        if all_selected.contains(&oid) {
-            seen += 1;
-            if seen == all_selected.len() {
-                break;
-            }
+    let mut chain = chain_above(repo_path, oldest_sel_oid, head_oid)?;
+    // A branch that starts at a commit that vanishes has nowhere to start
+    // from: on the combined commit it would undo the commits it never had.
+    for &id in chain.iter().filter(|id| !all_selected.contains(id)) {
+        let commit = repo.find_commit(id)?;
+        if commit.parent_ids().any(|parent| parent != tip_oid && all_selected.contains(&parent)) {
+            return Err(Error::SquashFork { hash: id.to_string()[..7].to_string(), subject: subject_of(&commit) });
         }
     }
-    if seen < all_selected.len() {
-        return Err(Error::SquashNotInHistory {
-            found: seen,
-            selected: all_selected.len(),
-        });
-    }
-
-    for &oid in &all_selected {
-        if repo.find_commit(oid)?.parent_count() > 1 {
-            return Err(Error::SquashMerge(oid.to_string()[..7].to_string()));
-        }
-    }
-
-    let sel_positions: Vec<usize> = chain
-        .iter()
-        .enumerate()
-        .filter(|(_, id)| all_selected.contains(*id))
-        .map(|(i, _)| i)
-        .collect();
-
-    let newest_sel_pos = *sel_positions.iter().min().unwrap();
-    let oldest_sel_pos = *sel_positions.iter().max().unwrap();
-
-    // Only a run without holes can become one commit.
-    for id in &chain[(newest_sel_pos + 1)..oldest_sel_pos] {
-        if !all_selected.contains(id) {
-            let c = repo.find_commit(*id)?;
-            let msg = String::from_utf8_lossy(c.summary_bytes().unwrap_or(b""));
-            return Err(Error::SquashGap {
-                hash: id.to_string()[..7].to_string(),
-                subject: msg.to_string(),
-            });
-        }
-    }
-
-    let tip_oid = chain[newest_sel_pos];
-    let oldest_sel_oid = chain[oldest_sel_pos];
     // The newest selected commit already holds the changes of all of them.
     let tip_tree = repo.find_commit(tip_oid)?.tree_id();
 
@@ -1273,15 +1225,12 @@ pub fn squash_commits(
             continue;
         }
         let mut commit = RawCommit::read(&repo, old_oid)?;
-        let moved = commit.move_onto(&oid_map);
+        commit.move_onto(&oid_map);
         if old_oid == oldest_sel_oid {
             // The combined commit takes the place of the oldest selected one.
             let mut base = RawCommit::read(&repo, base_oid)?;
             base.convert_to_utf8(repo_path, base_oid)?;
             commit = base.combined(tip_tree, &commit, message);
-        } else if !moved {
-            // On a side branch that has none of them: it stays.
-            continue;
         }
         // Above the range: the same commit on its new parents.
         commit.unsign();
@@ -1302,6 +1251,48 @@ pub fn squash_commits(
     }
 
     Ok(())
+}
+
+/// The newest and the oldest of the commits `selected`, which have to be
+/// one run: each the parent of the next. Decided by the parents, not by
+/// the place in a sorted list, where a parallel branch can lie between
+/// them or next to them.
+fn ends_of_run(repo: &Repository, repo_path: &Path, selected: &HashSet<Oid>, head: Oid) -> Result<(Oid, Oid)> {
+    let on_branch = |id: &Oid| crate::git::is_ancestor(repo_path, &id.to_string(), &head.to_string());
+    let commits = selected.iter().map(|id| Ok(repo.find_commit(*id)?)).collect::<Result<Vec<_>>>()?;
+    let parents: HashSet<Oid> = commits.iter().flat_map(|commit| commit.parent_ids()).collect();
+    let merge = commits.iter().find(|commit| commit.parent_count() > 1);
+    let newest: Vec<Oid> = selected.iter().copied().filter(|id| !parents.contains(id)).collect();
+    let oldest: Vec<&git2::Commit> =
+        commits.iter().filter(|commit| !commit.parent_ids().any(|parent| selected.contains(&parent))).collect();
+    // One run: what is below its newest commit is on the branch with it.
+    if let (None, [tip], [first]) = (merge, &newest[..], &oldest[..])
+        && on_branch(tip)
+    {
+        return Ok((*tip, first.id()));
+    }
+    let found = selected.iter().filter(|id| on_branch(id)).count();
+    if found < selected.len() {
+        return Err(Error::SquashNotInHistory { found, selected: selected.len() });
+    }
+    if let Some(merge) = merge {
+        return Err(Error::SquashMerge(merge.id().to_string()[..7].to_string()));
+    }
+    // A hole: the newest part of the selection stands on a commit that is
+    // not selected, with all the other parts below.
+    let below = |id: Oid, top: Oid| id == top || crate::git::is_ancestor(repo_path, &id.to_string(), &top.to_string());
+    if let [tip] = newest.iter().copied().filter(|top| newest.iter().all(|id| below(*id, *top))).collect::<Vec<_>>()[..] {
+        let mut commit = repo.find_commit(tip)?;
+        while selected.contains(&commit.id()) {
+            commit = commit.parent(0)?;
+        }
+        return Err(Error::SquashGap { hash: commit.id().to_string()[..7].to_string(), subject: subject_of(&commit) });
+    }
+    Err(Error::SquashParallel)
+}
+
+fn subject_of(commit: &git2::Commit) -> String {
+    String::from_utf8_lossy(commit.summary_bytes().unwrap_or(b"")).into_owned()
 }
 
 /// The id behind a full hash, checked to be a commit of this repository.
@@ -1642,6 +1633,91 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         assert_eq!(super::load_ref_labels(&inside), labels);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `base` – A – B – C with S on `fork_at`, merged on top as M, then D.
+    fn with_side_branch(name: &str, fork_at: &str) -> std::path::PathBuf {
+        use crate::git::refs::testing::{commit, repo, run};
+        let dir = repo(name);
+        for subject in ["A", "B", "C"] {
+            commit(&dir, &format!("{subject}.txt"), subject);
+            run(&dir, &["tag", subject]);
+        }
+        run(&dir, &["checkout", "-q", "-b", "side", fork_at]);
+        commit(&dir, "S.txt", "S");
+        run(&dir, &["tag", "S"]);
+        run(&dir, &["checkout", "-q", "-"]);
+        run(&dir, &["merge", "-q", "--no-ff", "-m", "M", "side"]);
+        commit(&dir, "D.txt", "D");
+        dir
+    }
+
+    fn out(dir: &std::path::Path, args: &[&str]) -> String {
+        crate::git::staging::cli(dir, args).unwrap()
+    }
+
+    /// What a squash is allowed to fold is decided by the parents: a
+    /// parallel branch next to the range used to lose or undo changes.
+    #[test]
+    fn squash_next_to_a_side_branch_keeps_every_change_or_is_refused() {
+        use crate::git::refs::testing::run;
+        let id = |dir: &std::path::Path, rev: &str| out(dir, &["rev-parse", rev]).trim().to_string();
+        let squash = |dir: &std::path::Path, base: &str, others: &[&str]| {
+            let others: Vec<String> = others.iter().map(|rev| id(dir, rev)).collect();
+            super::squash_commits(dir, &id(dir, base), &others, "one").map_err(|e| e.to_string())
+        };
+        let files = |dir: &std::path::Path, rev: &str| out(dir, &["show", "--format=", "--name-only", rev]);
+
+        // The branch starts at A, inside A..C.
+        let dir = with_side_branch("squash-fork", "A");
+        let before = id(&dir, "HEAD");
+        for (base, others, why) in [
+            ("A", &["B"][..], "starts a branch inside the selection"),
+            ("A", &["B", "C"], "starts a branch inside the selection"),
+            ("A", &["S"], "starts a branch inside the selection"),
+            ("B", &["S"], "parallel branches"),
+            ("A", &["B", "S"], "parallel branches"),
+            ("A", &["C"], "(B) lies between selected commits"),
+            ("C", &["HEAD~1"], "merge"),
+            ("C", &["HEAD"], "(M) lies between selected commits"),
+        ] {
+            let refused = squash(&dir, base, others).unwrap_err();
+            assert!(refused.contains(why), "{base}+{others:?}: {refused}");
+            assert_eq!(id(&dir, "HEAD"), before, "nothing moved");
+        }
+        // Above that point: the side branch is not touched.
+        squash(&dir, "B", &["C"]).unwrap();
+        assert_eq!(files(&dir, "HEAD~2").split_whitespace().collect::<Vec<_>>(), ["B.txt", "C.txt"]);
+        assert_eq!(id(&dir, "HEAD~1^2"), id(&dir, "S"));
+        assert_eq!(id(&dir, "HEAD^{tree}"), id(&dir, &format!("{before}^{{tree}}")));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+
+        // The branch starts at the newest selected commit: it moves along.
+        let dir = with_side_branch("squash-below-fork", "B");
+        squash(&dir, "A", &["B"]).unwrap();
+        assert_eq!(files(&dir, "HEAD~1^2").trim(), "S.txt");
+        assert_eq!(id(&dir, "HEAD~1^2~1"), id(&dir, "HEAD~3"), "both stand on the combined commit");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+
+        // A commit of no branch in HEAD.
+        let dir = with_side_branch("squash-elsewhere", "B");
+        run(&dir, &["reset", "-q", "--hard", "C"]);
+        let refused = squash(&dir, "C", &["S"]).unwrap_err();
+        assert!(refused.contains('1') && refused.contains('2'), "{refused}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An edit moves what stands on the commit, and nothing beside it.
+    #[test]
+    fn an_edit_leaves_a_side_branch_below_it_alone() {
+        let dir = with_side_branch("edit-beside", "A");
+        let id = |rev: &str| out(&dir, &["rev-parse", rev]).trim().to_string();
+        let elsewhere = id("S");
+        super::modify_commit(&dir, &id("B"), Some("B, edited"), None, None, None).unwrap();
+        assert_eq!(id("HEAD~1^2"), elsewhere);
+        assert_eq!(out(&dir, &["log", "--first-parent", "--format=%s", "-5"]).lines().collect::<Vec<_>>(), ["D", "M", "C", "B, edited", "A"]);
+        assert!(super::modify_commit(&dir, &id("B"), Some("x"), None, None, None).is_err(), "no longer in the branch");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     /// Regression: an edited date must land on BOTH signatures — the old

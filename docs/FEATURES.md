@@ -146,6 +146,12 @@ Stage what you forgot and press `m`: it goes into the last commit, which keeps i
 
 <p><img src="assets/features/fixup-done.png" alt="Still one commit, with a new hash; U takes it back" width="860"></p>
 
+### Put a fix into the older commit it belongs to
+
+Keys: `A` in the commit list
+
+Stage the fix, select the commit it belongs to and press `A`: it goes into that commit, which keeps its message, author and dates; the commits above follow with new hashes. Your files and what is not staged are not touched. When the change does not fit there, ghh does nothing and names the commit in the way. A commit that is on the remote is a DANGER question. `U` gives the staged changes back.
+
 ### A message editor with vim keys and its own help
 
 Keys: `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?`

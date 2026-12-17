@@ -129,6 +129,10 @@ impl RawCommit {
         Ok(())
     }
 
+    pub fn set_tree(&mut self, tree: Oid) {
+        self.set("tree", tree.to_string().as_bytes());
+    }
+
     pub fn set_message(&mut self, message: &str) {
         self.message = message.as_bytes().to_vec();
     }

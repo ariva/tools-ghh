@@ -22,6 +22,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Uncommitted changes on top of the list](../../../../../docs/FEATURES.md#uncommitted-changes-on-top-of-the-list) | row 0, `v` |  |
 | [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `4`, `Space`, `a` `A`, `Enter`, `W`, `J` `K` `Shift+↓` in the diff | yes |
 | [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
+| [Put a fix into the older commit it belongs to](../../../../../docs/FEATURES.md#put-a-fix-into-the-older-commit-it-belongs-to) | `A` in the commit list |  |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `5`, `a` `p` `d` | yes |

@@ -71,6 +71,7 @@ layers, each knowing only the ones below it:
 | `git/graph.rs` | classic lane engine; `compute_merge_points` (which merge brought a commit in) |
 | `git/tree_layout.rs` | gitk-style layout for the focused view |
 | `git/graph_engine.rs` | `GraphEngine` trait; `ClassicEngine`, `TreeEngine` |
+| `git/put_into.rs` | what is staged put into any commit of the branch: the change made in the tree of that commit and of each one above it, the branch moved at the end |
 | `git/raw_commit.rs` | a commit as the bytes git stores: the fields a rewrite changes, the rest kept; messages and names in another encoding read through git |
 | `git/file_names.rs` | file names in patch text: the quotes and octal numbers git and libgit2 write for unusual names taken off, the path of a `diff --git` line |
 | `git/models.rs`, `git/error.rs` | plain types (`CommitInfo`, `FileStatus`, …); `git::Error` |
@@ -79,7 +80,7 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `line_origin`, `working_tree`, `repo_watch`, `refs`, `pins`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `views`, `stash`, `context_menu`, `shell`, `help` |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `put_into`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `line_origin`, `working_tree`, `repo_watch`, `refs`, `pins`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `views`, `stash`, `context_menu`, `shell`, `help` |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
 | `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `reflog`, `debugger` |
@@ -287,6 +288,7 @@ Three ways, chosen by what can go wrong:
 |---|---|---|
 | Edit message, author, date | libgit2: recreate the commit and every descendant with the same trees | no patch is re-applied, so it cannot conflict |
 | Squash | libgit2, same technique | a contiguous range, trees kept: cannot conflict |
+| Staged changes into an older commit | libgit2, same technique; the change is merged file by file into every tree from that commit up | index and files are not touched; a change that does not fit is refused before anything is written |
 | Move a commit | a real `git rebase -i` with a scripted todo | reordering re-applies patches and can conflict; git's own rebase leaves the standard state behind, so the user can finish with ghh or with plain git |
 
 Rules that hold for all of them:

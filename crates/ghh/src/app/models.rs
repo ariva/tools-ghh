@@ -494,6 +494,8 @@ pub enum ContextMenuAction {
     RevertCommit,
     EditCommit,
     SquashFromHere,
+    /// Put what is staged into this commit (`A`); asks first.
+    PutStagedInto,
     /// Delete this commit from the current branch (`D`); asks first.
     DeleteCommit,
     /// Soft reset of the current branch to this commit.
@@ -636,6 +638,7 @@ impl ContextMenuAction {
                 self,
                 Self::EditCommit
                     | Self::SquashFromHere
+                    | Self::PutStagedInto
                     | Self::DeleteCommit
                     | Self::ResetSoftHere
                     | Self::ReflogPutBack
@@ -696,6 +699,7 @@ impl ContextMenuAction {
             // The fence between "look" and "touch".
             Self::EditCommit
             | Self::SquashFromHere
+            | Self::PutStagedInto
             | Self::DeleteCommit
             | Self::ResetSoftHere => "rewrites history",
             Self::FindInDiff
@@ -827,6 +831,7 @@ impl ContextMenuAction {
             Self::PushUpToHere => "Push the branch up to here\u{2026} (w)",
             Self::EditCommit => "Edit commit\u{2026}",
             Self::SquashFromHere => "Squash from here\u{2026}",
+            Self::PutStagedInto => "Put the staged changes into this commit\u{2026}  A",
             Self::Pull => "Pull into the current branch  F",
             Self::RevertCommit => "Revert commit\u{2026}  R",
             Self::DeleteCommit => "Delete commit\u{2026}  D",
@@ -1255,6 +1260,7 @@ mod menu_and_view_tests {
             RevertCommit,
             EditCommit,
             SquashFromHere,
+            PutStagedInto,
             DeleteCommit,
             ResetSoftHere,
             PickCommit,

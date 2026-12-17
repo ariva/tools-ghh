@@ -21,6 +21,7 @@ pub mod pick;
 pub mod pictures;
 pub mod pins;
 pub mod pull;
+pub mod put_into;
 pub mod ref_actions;
 pub mod reflog;
 pub mod refs;

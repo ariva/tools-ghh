@@ -140,11 +140,16 @@ pub enum UndoAction {
         commits: usize,
     },
     /// Staged changes were put into the last commit of `branch` (a
-    /// fixup): `before` is that commit as it was, `after` as it is.
+    /// fixup): `before` is that commit as it was, `after` as it is. Or
+    /// into an older one, `into` as it is now: then `before` and `after`
+    /// are the last commits of the branch.
     Amended {
         branch: String,
         before: String,
         after: String,
+        /// Not in the files of older versions.
+        #[serde(default)]
+        into: Option<String>,
     },
     /// A rewrite of history — a squash, an edit of a commit, a move —
     /// took `branch` from `before` to `after`. `what`: "Squashed 3
@@ -323,8 +328,8 @@ impl UndoAction {
             Self::RemoteDeleted {
                 remote, full_ref, ..
             } => format!("Deleted {} on {remote}", ref_words(full_ref)),
-            Self::Amended { branch, after, .. } => {
-                format!("Put staged changes into {} on {branch}", short(after))
+            Self::Amended { branch, after, into, .. } => {
+                format!("Put staged changes into {} on {branch}", short(into.as_ref().unwrap_or(after)))
             }
             Self::Rewrote { branch, what, .. } => format!("{what} on {branch}"),
             Self::StashDropped { hash, message } => {
@@ -455,6 +460,9 @@ impl UndoAction {
             }
             Self::RemoteDeleted { remote, .. } => {
                 format!("Pushes it back to {remote} (needs the network).")
+            }
+            Self::Amended { branch, before, into: Some(_), .. } => {
+                format!("Moves {branch} back to {}; the changes are staged.", short(before))
             }
             Self::Amended { before, .. } => format!(
                 "The commit is {} again; the changes are staged.",
@@ -821,6 +829,9 @@ impl UndoAction {
                 format!("Was at {} on {remote}", commit(object))
             }
             Self::Pushed { remote, object, .. } => format!("{remote} got {}", commit(object)),
+            Self::Amended { branch, before, after, into: Some(_) } => {
+                format!("{branch} was at {}, is at {} now", commit(before), short(after))
+            }
             Self::Amended { before, after, .. } => {
                 format!("Was {}, is {} now", commit(before), short(after))
             }
@@ -1002,6 +1013,7 @@ impl UndoAction {
                 branch: name,
                 before,
                 after,
+                ..
             }
             | Self::Rewrote {
                 branch: name,
@@ -3409,7 +3421,7 @@ mod tests {
                 Some(Between(g.clone(), h.clone())),
             ),
             (
-                UndoAction::Amended { branch: "main".into(), before: h.clone(), after: g.clone() },
+                UndoAction::Amended { branch: "main".into(), before: h.clone(), after: g.clone(), into: None },
                 "Put staged changes into 9f8e7d6 on main",
                 "The commit is 7c1d2aa again; the changes are staged.",
                 false,
@@ -3573,7 +3585,7 @@ mod tests {
             ["move main forward again to 7c1d2aa; files and index stay | git reset --soft 7c1d2aa"]
         );
         assert!(reset.not_restored().unwrap().contains("stays in the stash list"));
-        let amended = moved(|branch, before, after| UndoAction::Amended { branch, before, after });
+        let amended = moved(|branch, before, after| UndoAction::Amended { branch, before, after, into: None });
         assert_eq!(
             steps(&amended),
             ["move main to the commit as it was; the changes stay, staged | git reset --soft 7c1d2aa"]
@@ -3717,7 +3729,7 @@ mod tests {
             format!("main went back from {at_main} to {}", &root[..7])
         );
         assert_eq!(
-            was(UndoAction::Amended { branch: "main".into(), before: root.clone(), after: main.clone() }),
+            was(UndoAction::Amended { branch: "main".into(), before: root.clone(), after: main.clone(), into: None }),
             format!("Was {at_root}, is {} now", &main[..7])
         );
         assert_eq!(
@@ -3849,7 +3861,7 @@ mod tests {
         let kinds: [Kind; 4] = [
             ("pull", |before, after| UndoAction::Pulled { branch: "main".into(), before, after, commits: 1, work: None }),
             ("reset", |before, after| UndoAction::ResetSoft { branch: "main".into(), before, after, commits: 1 }),
-            ("fixup", |before, after| UndoAction::Amended { branch: "main".into(), before, after }),
+            ("fixup", |before, after| UndoAction::Amended { branch: "main".into(), before, after, into: None }),
             ("rewrite", |before, after| UndoAction::Rewrote {
                 branch: "main".into(),
                 before,
@@ -4094,7 +4106,7 @@ mod tests {
                 },
                 Some(&root),
             ),
-            (UndoAction::Amended { branch: "main".into(), before: root.clone(), after: snapshot.clone() }, Some(&root)),
+            (UndoAction::Amended { branch: "main".into(), before: root.clone(), after: snapshot.clone(), into: None }, Some(&root)),
             (UndoAction::TagDeleted { name: "v1".into(), object: root.clone() }, Some(&root)),
             (
                 UndoAction::RemoteDeleted {

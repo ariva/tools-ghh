@@ -306,6 +306,29 @@ if already pushed).
 - Limits: only commits above the newest merge on the current branch; clean working
   tree required; not inside a drill view or search filter.
 
+## Put staged changes into an older commit (`A`)
+
+A fix that belongs to a commit further down: stage it, select that commit in the
+commit list and press `A` (Shift+a) — or `.` / a right click, "Put the staged
+changes into this commit…", there while something is staged.
+
+- ghh names the commit and how many commits above it get a new hash, with Yes
+  preselected. The commit keeps its message, author and dates. When the remote
+  already has it, the question is a **DANGER** one with No preselected: the next
+  push must be forced.
+- Your files are not touched, nor is what is not staged. The new commits are made
+  beside the old ones and the branch moves at the end, so nothing can stop
+  half-way; each commit has the content `git rebase --autosquash` gives it.
+- A change that does not fit there — a later commit changed the same lines, or
+  added the file — is refused before the question, and the commit in the way is
+  named: `Does not fit into 932da2b: 87093bc "tune limits" changed limits.rs after
+  it. Nothing done.` Often that is the commit it belongs to.
+- Merges above the commit are kept. A merge itself takes no changes.
+- `U` takes it back, with the changes staged again.
+- No git hook runs, and the rewritten commits lose their signatures, as with edit
+  and squash.
+- For the last commit `m` in staging does it too (with hooks and signing).
+
 ## Delete a commit (`D`)
 
 Press `D` (Shift+d) on a commit in the commit list — or `.` / a right click, "Delete

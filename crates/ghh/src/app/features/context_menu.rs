@@ -456,6 +456,10 @@ impl App {
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
         actions.push(ContextMenuAction::SquashFromHere);
+        // Only with something to put there.
+        if self.working_tree.counts().0 > 0 {
+            actions.push(ContextMenuAction::PutStagedInto);
+        }
         // Not offered when the setting `delete_commit` switches it off.
         if self.settings.resolved.delete_commit != Some(false) {
             actions.push(ContextMenuAction::DeleteCommit);
@@ -640,6 +644,7 @@ impl App {
             ContextMenuAction::Pull => self.pull(),
             ContextMenuAction::PickCommit => self.ask_pick(),
             ContextMenuAction::RevertCommit => self.ask_revert(),
+            ContextMenuAction::PutStagedInto => self.ask_put_into(),
             ContextMenuAction::DeleteCommit => self.ask_delete_commit(),
             ContextMenuAction::PaneCommitFilter => self.open_commit_filter(),
             ContextMenuAction::OptionCopyDescription => self.copy_option_description(),

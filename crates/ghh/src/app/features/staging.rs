@@ -2415,6 +2415,7 @@ impl App {
                     branch: branch.clone(),
                     before: before.clone(),
                     after: after.clone(),
+                    into: None,
                 },
                 None => UndoAction::DetachedMoved {
                     before: before.clone(),
@@ -4065,7 +4066,7 @@ mod tests {
         assert_eq!(git::last_commit(&dir).unwrap().subject, "local work");
         let entry = app.undo.last().unwrap().clone();
         assert!(
-            matches!(&entry.action, crate::app::features::undo::UndoAction::Amended { branch, before, after }
+            matches!(&entry.action, crate::app::features::undo::UndoAction::Amended { branch, before, after, .. }
                 if branch == "main" && *before == tip && *after == head(&dir)),
             "{:?}",
             entry.action

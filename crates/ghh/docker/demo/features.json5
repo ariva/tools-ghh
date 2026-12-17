@@ -209,6 +209,14 @@
           in_demo: true,
         },
         {
+          id: "put-into",
+          title: "Put a fix into the older commit it belongs to",
+          keys: "`A` in the commit list",
+          text: "Stage the fix, select the commit it belongs to and press `A`: it goes into that commit, which keeps its message, author and dates; the commits above follow with new hashes. Your files and what is not staged are not touched. When the change does not fit there, ghh does nothing and names the commit in the way. A commit that is on the remote is a DANGER question. `U` gives the staged changes back.",
+          stills: [],
+          scene: "fixup",
+        },
+        {
           id: "message-editor",
           title: "A message editor with vim keys and its own help",
           keys: "`Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?`",

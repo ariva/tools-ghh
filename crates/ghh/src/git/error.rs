@@ -39,6 +39,16 @@ pub enum Error {
     /// rewritten from here.
     #[error("Commit '{0}' not found in the current branch history")]
     NotInBranchHistory(String),
+    #[error("Nothing staged: choose the files in staging first (s, Space).")]
+    NothingStaged,
+    #[error("{0} is a merge: choose a commit with changes of its own.")]
+    PutIntoMerge(String),
+    /// The staged changes cannot be made in the commit `target` or in one
+    /// above it. `by`: hash and subject of the commit in the way.
+    #[error("Does not fit into {target}: {by} changed {path} after it. Nothing done.")]
+    DoesNotFit { target: String, path: String, by: String },
+    #[error("The branch moved since the question.")]
+    HeadMoved,
     /// The edit would mix two encodings in one commit.
     #[error("{hash} is in the encoding '{encoding}', which git cannot convert to UTF-8 here: only its date can be edited")]
     CommitEncoding { hash: String, encoding: String },

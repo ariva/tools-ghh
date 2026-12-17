@@ -101,6 +101,9 @@ impl App {
         if self.show_commit_diff || self.working_tree_selected() {
             hints.push("Tab: next pane".into());
         }
+        if self.working_tree.counts().0 > 0 && !self.working_tree_selected() {
+            hints.push("A: put staged into this commit".into());
+        }
         hints.extend([
             "e: edit".into(),
             "C: squash".into(),

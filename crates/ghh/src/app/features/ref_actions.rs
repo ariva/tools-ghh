@@ -145,6 +145,12 @@ pub enum RefOp {
         hash: String,
         todo: Vec<String>,
     },
+    /// Put what is staged into the commit `hash`; `head` was the last
+    /// commit when the question was asked.
+    PutInto {
+        hash: String,
+        head: String,
+    },
     /// Cherry-pick the commit `hash` into `branch`, the checked-out one
     /// when the question was asked — or revert it there.
     Pick {
@@ -1020,6 +1026,7 @@ impl App {
                 label,
             } => self.execute_force_push(remote, full_ref, source, expect, label),
             RefOp::Fixup { expect } => self.execute_fixup(expect),
+            RefOp::PutInto { hash, head } => self.execute_put_into(hash, head),
             RefOp::Integrate(job) => self.integrate(job),
             RefOp::TrackAndPull { branch, upstream } => self.track_and_pull(branch, upstream),
             RefOp::Pick { operation, branch, hash } => self.execute_pick(operation, branch, hash),

@@ -759,6 +759,8 @@ impl App {
             KeyCode::Char('W') => self.request_stash(false),
             // R reverts the selected commit: a new commit on top, asked first.
             KeyCode::Char('R') => self.ask_revert(),
+            // A puts what is staged into the selected commit, asked first.
+            KeyCode::Char('A') => self.ask_put_into(),
             // D deletes the selected commit from the branch, asked first.
             KeyCode::Char('D') if self.commit_list_focus == CommitListFocus::List => {
                 self.ask_delete_commit()

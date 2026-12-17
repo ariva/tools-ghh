@@ -14,6 +14,7 @@ mod line_origin;
 pub mod models;
 pub mod pick;
 pub mod pull;
+mod put_into;
 mod raw_commit;
 pub mod reflog;
 pub mod refs;
@@ -47,6 +48,7 @@ pub use pull::{
     abort_merge, abort_rebase, conclude_merge, config_value, conflict_files, continue_rebase,
     commit_lines, merge_commit_from, merge_from, rebase_onto, subjects,
 };
+pub use put_into::{put_staged_into, staged_fits};
 pub use reflog::{REFLOG_LIMIT, ReflogEntry, lost_commits, reflog_entries};
 pub use refs::{
     ahead_behind, count_commits, fast_forward, files_between, have_common_commit, is_ancestor, reset_keep, short_ref_name,

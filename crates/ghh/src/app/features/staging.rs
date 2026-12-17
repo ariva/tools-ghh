@@ -1064,6 +1064,9 @@ impl App {
 
     /// Keys of the staging screen. `true`: quit ghh.
     pub(crate) fn handle_staging(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::Esc && self.stop_line_origin() {
+            return false;
+        }
         let repo_path = self.repo_path.clone();
         // One page = the rows a pane shows; 10 when the size is unknown.
         let (files_page, diff_page) =

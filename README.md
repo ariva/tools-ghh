@@ -230,8 +230,8 @@ answers it for ALL commits at once):
    lazily on first use, cached until reload.
 
 `M` goes back to the commit `m` jumped from, so you can look at the
-merge and return. It is one step, not a history: after returning, `M` has
-nothing to go back to until the next `m`.
+merge and return. Each press goes one jump back, also over the jumps from
+a line to [the commit that wrote it](#where-a-line-comes-from-enter-on-a-line).
 
 `m` works from any view: drill scopes are exited, an active filter is dropped,
 and collapsed branches are expanded when the merge lives outside them (the
@@ -250,6 +250,46 @@ does). Inside a merge view both keys look in the view first:
 So `\` goes down a level with each press and `Backspace` comes back up;
 `m` climbs a level with each press and `M` returns. Outside a merge
 view both mean the merge on the mainline, as before.
+
+## Where a line comes from (`Enter` on a line)
+
+In the diff pane of the commit list, mark a line and press `Enter`: ghh
+goes to the commit that wrote this line before, picks the file there and
+marks the line. `Enter` again goes further back, `M` returns a step a
+press, to the same line.
+
+```text
+┌ Commits ───────────────────────────┐┌ Diff: 87093bc ───────────────────┐
+│        2 ● 932da2b search: fi…     ││   4   4  let line_4 = 4;         │
+│>       3 ● 87093bc tune limits     ││▌  5     -let limit = 50;         │
+│        4 ● f94d1ff add parser      ││       5 +let limit = 100;        │
+└────────────────────────────────────┘└──────────────────────────────────┘
+ ghh  |  f94d1ff wrote this line. Enter: further back  M: back
+```
+
+| Key (focus in the diff pane) | What it does |
+|---|---|
+| `Shift+↓` / `Shift+↑`, or a click on a line | marks a line (`▌`) |
+| `↑` / `↓`, `k` / `j` | while a line is marked: mark another one. Without a mark they scroll |
+| `Enter` | to the commit that wrote the marked line before. Without a mark `Enter` opens the merge view, as in the list |
+| `M` | back to where the last jump started |
+| `Esc` | stops the search while git works, else takes the mark off, else the focus goes back to the list |
+
+- An added line that took the place of a removed one leads to the commit of
+  the removed one. A line that has nothing before it says so: `This line is
+  new in f94d1ff: nothing before it.`
+- The menu of a diff (right click) has "Show where this line comes from"
+  for the line under the mouse: in the commit list, on the "Uncommitted
+  changes" row and in staging. From staging it goes to the commit list.
+- A commit that the view does not show is shown all the same, as with `m`:
+  merge views are left, a filter is taken off, and the status line says so.
+- git looks for the commit (`git blame` of the one line) while you go on. It
+  takes 0.1 to 6 seconds on the Linux kernel. When you have moved to another
+  commit by then, the status line names the commit and the cursor stays.
+- A renamed file is followed, and the status line gives its old name. Only a
+  line that was changed in the same commit that renamed its file counts as
+  new there: the diff shows such a file as deleted and added.
+- A file whose name has other than ASCII characters cannot be followed yet.
 
 ## Move a commit up or down (`E`)
 
@@ -373,6 +413,7 @@ the diff:
   and a diff folded with `z`. Switched off and on in the menu of the diff
   (right click, or `.` in its pane) and in the Options view; setting
   `diff_changed_words`.
+- Where a line comes from: see [the section below](#where-a-line-comes-from-enter-on-a-line).
 - Find a text inside the diff, in the same five views:
 
   | Key | What it does |
@@ -418,7 +459,7 @@ the diff:
   | Menu | Entries |
   |---|---|
   | a file | Copy relative path (from the root of the repository), Copy full path, Copy file name; Copy diff of this file (its part of the diff that is shown; in staging the diff of that row, also when the pane shows another file) and Copy all diff changes (all files; also on "All files"), each only while there is a diff to copy; in staging instead Copy all staged changes / Copy all unstaged changes (`git diff --cached` / `git diff`: a binary file is one line, "Binary files … differ", and untracked files are not in them). A copied diff has the words ghh shows for a binary file (size, date) and never the picture of an image; Find this file in history (the commit list, searched for the commits that changed the file); Show only this file / Show all files (Files column); Stage / unstage, Discard changes, Delete (staging; the second only on a file with changes that are not staged, the third only on an untracked file or folder); Open in editor (`$VISUAL`, then `$EDITOR`, with the file of the working tree: ghh gives the terminal to the editor and takes it back when the editor ends); then the search of the files |
-  | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the first line shown, and with wrapped lines too); Copy diff of this file when the diff has several files; Copy all diff changes, the whole diff of the selected stash, entry or commit (not only the lines a search with `z` leaves, and without the line numbers); in the commit list the copy entries of the commit, "Copy diff/patch" among them |
+  | a diff | the search of the diff; Copy path:line for the line under the mouse (`src/app.rs:120`; with `.` the marked line, or the first one shown); Show where this line comes from, for the same line (commit list and staging); Copy diff of this file when the diff has several files; Copy all diff changes, the whole diff of the selected stash, entry or commit (not only the lines a search with `z` leaves, and without the line numbers); in the commit list the copy entries of the commit, "Copy diff/patch" among them |
   | a commit in the list | as before, and the search of the commits |
 
   Each search block has "Find…" and, while a search is kept, next,

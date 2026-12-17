@@ -194,6 +194,17 @@ impl App {
             .map(String::from)
             .collect();
         }
+        // A line is marked in the commit list: the keys about it.
+        let jumped = view == 1 && !self.jumps.is_empty();
+        if view == 1 && pane == HintPane::Diff && self.marked_line().is_some() {
+            return [("h/?: help", true), ("Enter: who wrote this line before", true), ("M: back", jumped),
+                ("\u{2191}/\u{2193}: another line", true), ("Esc: drop the mark", true), (".: menu", true),
+                ("Tab: next pane", true), ("q: quit", true)]
+            .into_iter()
+            .filter(|(_, shown)| *shown)
+            .map(|(hint, _)| hint.to_string())
+            .collect();
+        }
         let own: &[(&str, bool)] = match pane {
             // Repositories view: a commit of another repository is not
             // cherry-picked; the other panes have the keys of every view.
@@ -228,6 +239,8 @@ impl App {
                 ("x: discard hunk", hunks.is_some() && !staged && !new),
                 ("J/K: next / previous hunk", hunks.is_some() && !new),
                 ("Shift+\u{2193}: pick lines", hunks.is_some()),
+                ("Shift+\u{2193}: mark a line", view == 1),
+                ("M: back", jumped),
                 ("/: find in the diff", true),
                 ("n/N: next / previous match", in_diff),
                 ("z: only the matching lines", in_diff),

@@ -9,6 +9,7 @@ pub mod graph;
 pub mod graph_engine;
 pub mod history;
 mod hunks;
+mod line_origin;
 pub mod models;
 pub mod pick;
 pub mod pull;
@@ -36,6 +37,7 @@ pub use history::{
     load_commits_progressive, load_ref_labels, matching_commit_hashes_for_file, FileSearch, modify_commit,
     populate_commit_parents, squash_commits,
 };
+pub use line_origin::{Before, LineOrigin, LineOriginSearch};
 pub use models::{CommitInfo, CommitStats, FileStatus, RefKind, RefLabel, StageState};
 pub use pick::{Operation, abort_pick, cherry_pick, continue_pick, is_merge, pick_is_empty};
 pub use pull::{

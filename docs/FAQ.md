@@ -23,7 +23,7 @@ file, and `just check` fails on a number out of order.
 | 1.4 | How do I change how the graph is drawn? | `l` cycles focused (gitk-style), graph and simple; `L` goes the other way | [architecture](ARCHITECTURE.md#the-commit-graph) |
 | 1.5 | How do I hide the commits of a merged branch? | `Space` on the merge collapses and expands it | |
 | 1.6 | How do I see only what one merge brought in? | `Enter` on the merge drills in; `Esc` or `Backspace` goes back (the first line of the screen says so while you are inside) | |
-| 1.7 | Which pull request did this commit come in with? | `m` jumps to the merge that brought it to the main line; `M` goes back to the commit you came from | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
+| 1.7 | Which pull request did this commit come in with? | `m` jumps to the merge that brought it to the main line; `M` goes back to the commit you came from, a jump a press | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
 | 1.8 | How do I jump between branch tips and tags? | `{` and `}`: previous and next labelled commit | |
 | 1.9 | How do I go to a commit's parent or child? | `[` first parent, `]` nearest child | |
 | 1.10 | How do I list commits strictly by date? | `O` switches between topological order and date order | |
@@ -89,6 +89,7 @@ file, and `just check` fails on a number out of order.
 | 1.70 | How do I bring my work branch up to date with main, or merge it into main? | `2` (branches), the cursor on the other branch, `M`: rebase yours based on it, or merge it in. To merge a finished branch into main, switch to main first (`Enter`), then `M` on the branch. The popup says what each answer does and its git command; `U` undoes it | [merge and rebase](BRANCHES-AND-TAGS.md#merge-and-rebase) |
 | 1.71 | Can I keep some branches or tags at the top of the list? | yes: `Space` on a branch or tag pins it, `Space` again unpins it. The main branch is always the first row and cannot be unpinned. Pins are kept per repository, in `.git/ghh/pins.json` | [pin](BRANCHES-AND-TAGS.md#pin) |
 | 1.72 | What are the darker pieces in the red and green lines of a diff, and can I switch them off? | the words that changed: the first removed line of a block is compared with the first added one, the second with the second, and so on. No marks where a line has no partner or the two have little in common. Right click in the diff (or `.` in its pane), `Do not mark changed words`; setting `diff_changed_words`, on by default | [README](../README.md#changed-files-beside-the-diff) |
+| 1.73 | Who wrote this line before, and why? | in the commit list, focus in the diff (`Tab`), mark the line with `Shift+↓` or a click and press `Enter`: ghh goes to the commit that wrote it before, with the line marked there. `Enter` again goes further back, `M` returns step by step. From staging: right click on the line, "Show where this line comes from" | [README](../README.md#where-a-line-comes-from-enter-on-a-line) |
 
 ## 2. Finding commits
 

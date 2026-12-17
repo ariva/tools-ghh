@@ -11,6 +11,7 @@ pub mod go;
 pub mod diff_preload;
 pub mod edit;
 pub mod help;
+pub mod line_origin;
 pub mod history_load;
 pub mod input_history;
 pub mod merge_branch;

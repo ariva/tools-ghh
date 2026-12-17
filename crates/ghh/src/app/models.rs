@@ -372,7 +372,8 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
         // `+++ b/<path>` is the exact new path; the header line is only
         // split at " b/", which a path with " b/" in it gets wrong.
         if let Some(path) = line.strip_prefix("+++ b/") {
-            file.path = path.to_string();
+            // git puts a tab after a path with blanks in it.
+            file.path = path.trim_end_matches('\t').to_string();
         } else if line.starts_with("new file mode") {
             file.status = 'A';
         } else if line.starts_with("deleted file mode") {
@@ -545,6 +546,9 @@ pub enum ContextMenuAction {
     CopyFileName,
     /// `path:line` of the diff line the menu was opened on.
     CopyFilePathLine,
+    /// The line of a diff under the menu: go to the commit that wrote it
+    /// before (`features::line_origin`).
+    ShowLineOrigin,
     /// Search the commit list for the commits that changed the file.
     FindFileInHistory,
     /// Narrow the patch to the file; `ShowAllFiles` shows all again.
@@ -691,6 +695,7 @@ impl ContextMenuAction {
             Self::ViewDetails
             | Self::HideDetails
             | Self::ShowRefsHere
+            | Self::ShowLineOrigin
             | Self::MarkDiffWords
             | Self::HideDiffWords => "view",
             Self::NewBranchHere | Self::NewTagHere => "create",
@@ -748,6 +753,7 @@ impl ContextMenuAction {
         match self {
             Self::CopySelection => "Copy selection  Ctrl+C",
             Self::FindInDiff => "Find in diff\u{2026}  /",
+            Self::ShowLineOrigin => "Show where this line comes from",
             Self::MarkDiffWords => "Mark changed words",
             Self::HideDiffWords => "Do not mark changed words",
             Self::GoToLine => "Go to line\u{2026}  :",
@@ -1118,6 +1124,12 @@ mod tests {
     /// Each `diff --git` starts a file at its line; `+` / `-` lines are
     /// counted, the `+++` / `---` name lines are not.
     #[test]
+    fn a_path_with_blanks_has_no_tab_at_its_end() {
+        let lines = ["diff --git a/my dir/a b.txt b/my dir/a b.txt", "--- a/my dir/a b.txt\t", "+++ b/my dir/a b.txt\t"].map(String::from);
+        assert_eq!(parse_diff_files(&lines)[0].path, "my dir/a b.txt");
+    }
+
+    #[test]
     fn parses_file_sections_and_line_counts() {
         let lines = vec![
             "diff --git a/src/a.rs b/src/a.rs".to_string(),
@@ -1267,6 +1279,7 @@ mod menu_and_view_tests {
             OptionCopyDescription,
             CopyDetails,
             CopyDiff,
+            ShowLineOrigin,
             MarkDiffWords,
             HideDiffWords,
             CopyFileDiff,

@@ -608,7 +608,7 @@ impl App {
                 self.click_in_staging_diff(mouse.row, true);
             }
             let row = usize::from(mouse.row.saturating_sub(pane.y + 1));
-            self.open_diff_menu(mouse.column, mouse.row, row);
+            self.open_diff_menu(mouse.column, mouse.row, row, None);
             return Some(false);
         }
 
@@ -1602,6 +1602,7 @@ impl App {
                     self.commit_list_focus = CommitListFocus::DiffInfo;
                 } else if Self::rect_contains(diff_rect, mouse.column, mouse.row) {
                     self.commit_list_focus = CommitListFocus::Diff;
+                    self.click_in_commit_diff(mouse.row);
                 }
             }
             // A click on a row of the list selects it.
@@ -3263,7 +3264,7 @@ mod tests {
         press(&mut app, KeyCode::Char('#'));
         assert_eq!(app.settings.resolved.diff_line_numbers, Some(false));
         let rows = screen(&mut app, 100, 30).join("\n");
-        assert!(rows.contains("\u{2502}+line of one.rs"), "no numbers: {rows}");
+        assert!(rows.contains("\u{2502} +line of one.rs"), "no numbers: {rows}");
         press(&mut app, KeyCode::Char('#'));
         assert_eq!(app.settings.resolved.diff_line_numbers, Some(true));
 

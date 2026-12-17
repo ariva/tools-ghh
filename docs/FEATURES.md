@@ -52,6 +52,12 @@ On any commit, `m` jumps to the merge that brought it into the main line — the
 
 <p><img src="assets/features/merge-jump.png" alt="After m: the cursor is on the merge commit of the pull request" width="860"></p>
 
+### Who wrote this line before
+
+Keys: `Shift+↓`, `Enter`, `M`
+
+Mark a line of a diff and press `Enter`: ghh goes to the commit that wrote it before, with the line marked there. `Enter` again goes further back, also through a rename of the file, and `M` returns step by step. From staging the menu of the diff does the same for the line under the mouse.
+
 ### Only what one merge brought in
 
 Keys: `Enter` on a merge, `Backspace`

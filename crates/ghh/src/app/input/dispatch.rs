@@ -420,7 +420,7 @@ impl App {
             .map_or(1, crate::app::layout::pane_page_step) as isize;
         // The keys every numbered view shares (view switch, fetch, pull,
         // undo) come first.
-        if self.handle_view_key(key) {
+        if self.handle_view_key(key) || self.handle_line_mark_key(key) {
             return false;
         }
         match key.code {
@@ -578,7 +578,7 @@ impl App {
             // `M`: back from `m`. (It was `b`, and `M` the merge view: that
             // is `\` now, so `b` and `t` could make a branch and a tag; those are `B` and `T` now.)
             KeyCode::Char('M') if self.commit_list_focus == CommitListFocus::List => {
-                self.jump_back_from_merge_point();
+                self.jump_back();
                 self.mark_perf_action("commit_list.action.jump_back_from_merge_point");
             }
             // A branch / a tag at the selected commit, as in the `.` menu.
@@ -1894,6 +1894,10 @@ mod commit_list_tests {
             let mut app = merges(3, "keys-focus-gate");
             app.show_commit_diff = true;
             for code in ['m', 'M', '{', '}', '[', ']', 'E', 'B', 'T'] {
+                // In the diff it goes back from a jump to a line.
+                if code == 'M' && focus == CommitListFocus::Diff {
+                    continue;
+                }
                 app.commit_list_focus = focus;
                 app.status_message = None;
                 press(&mut app, KeyCode::Char(code));
@@ -2380,7 +2384,7 @@ mod commit_list_tests {
         assert_eq!(status(&app), "Back to hash3 subject-3");
         press(&mut app, KeyCode::Char('M'));
         assert_eq!(app.selected_commit_index(), Some(3));
-        assert_eq!(status(&app), "Nothing to return to: m jumps to a merge first.");
+        assert_eq!(status(&app), "Nothing to return to: m jumps to a merge, Enter on a marked line of a diff to the commit before.");
 
         app.select_commit_idx(4);
         press(&mut app, KeyCode::Char('m'));

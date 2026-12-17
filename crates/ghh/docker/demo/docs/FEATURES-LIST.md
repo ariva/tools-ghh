@@ -12,6 +12,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [See which words of a line changed](../../../../../docs/FEATURES.md#see-which-words-of-a-line-changed) |  |  |
 | [Fast on huge repositories](../../../../../docs/FEATURES.md#fast-on-huge-repositories) |  |  |
 | [Which pull request brought this commit in](../../../../../docs/FEATURES.md#which-pull-request-brought-this-commit-in) | `m`, `M` | yes |
+| [Who wrote this line before](../../../../../docs/FEATURES.md#who-wrote-this-line-before) | `Shift+↓`, `Enter`, `M` |  |
 | [Only what one merge brought in](../../../../../docs/FEATURES.md#only-what-one-merge-brought-in) | `Enter` on a merge, `Backspace` | yes |
 | [Fold a merged branch away](../../../../../docs/FEATURES.md#fold-a-merged-branch-away) | `Space` | yes |
 | [Search by text, hash, author, date, file, branch or tag](../../../../../docs/FEATURES.md#search-by-text-hash-author-date-file-branch-or-tag) | `/`, `Enter`, `n` `N` | yes |

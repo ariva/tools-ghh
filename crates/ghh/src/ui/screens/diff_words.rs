@@ -18,15 +18,40 @@ const MOST_PAIRS: usize = 40_000;
 
 /// The changed words of each of `lines[start..end]`; empty for a line
 /// that has none to show.
-///
-/// In a block the first removed line is compared with the first added
-/// one, the second with the second, and so on.
 pub(super) fn changed_words(lines: &[String], start: usize, end: usize) -> Vec<Words> {
     let end = end.min(lines.len());
     let mut words = vec![Words::new(); end.saturating_sub(start)];
+    for (old, new) in pairs(lines, start, end) {
+        let Some((in_old, in_new)) = compare(&lines[old], &lines[new]) else {
+            continue;
+        };
+        if (start..end).contains(&old) {
+            words[old - start] = in_old;
+        }
+        if (start..end).contains(&new) {
+            words[new - start] = in_new;
+        }
+    }
+    words
+}
+
+/// The removed line the added line `at` took the place of. `None` when
+/// it has no partner, or one with too little in common.
+pub(crate) fn replaced_line(lines: &[String], at: usize) -> Option<usize> {
+    let (old, new) = pairs(lines, at, at + 1).into_iter().find(|pair| pair.1 == at)?;
+    compare(&lines[old], &lines[new]).map(|_| old)
+}
+
+/// The removed and the added lines that are compared, as pairs of their
+/// places, where one of the two is in `lines[start..end]`. In a block the
+/// first removed line goes with the first added one, the second with the
+/// second, and so on.
+fn pairs(lines: &[String], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let end = end.min(lines.len());
+    let mut pairs = Vec::new();
     let changed = |line: &String| line.starts_with(['+', '-']);
     if start >= end || !lines[start..end].iter().any(changed) {
-        return words;
+        return pairs;
     }
     // A block on screen can start above it and end under it. One that is
     // not whole in `from..to` is longer than `MOST_LINES`.
@@ -55,26 +80,17 @@ pub(super) fn changed_words(lines: &[String], start: usize, end: usize) -> Vec<W
         if at - first > MOST_LINES {
             continue;
         }
-        for (&old, &new) in removed.iter().zip(&added) {
-            let shown = |line: usize| (start..end).contains(&line);
-            if !shown(old) && !shown(new) || lines[old].len().max(lines[new].len()) > MOST_BYTES {
-                continue;
-            }
-            let (in_old, in_new) = compare(&lines[old], &lines[new]);
-            if shown(old) {
-                words[old - start] = in_old;
-            }
-            if shown(new) {
-                words[new - start] = in_new;
-            }
-        }
+        let shown = |line: &usize| (start..end).contains(line);
+        pairs.extend(removed.into_iter().zip(added).filter(|(old, new)| {
+            (shown(old) || shown(new)) && lines[*old].len().max(lines[*new].len()) <= MOST_BYTES
+        }));
     }
-    words
+    pairs
 }
 
 /// What differs between a removed and an added line, both with their
-/// sign. Nothing when they share too little: marks would cover them.
-fn compare(old: &str, new: &str) -> (Words, Words) {
+/// sign. `None` when they share too little to be versions of one line.
+fn compare(old: &str, new: &str) -> Option<(Words, Words)> {
     let (old, new): (Vec<char>, Vec<char>) =
         (sanitize_diff_line(old).chars().collect(), sanitize_diff_line(new).chars().collect());
     let (a, b) = (pieces(&old), pieces(&new));
@@ -98,9 +114,9 @@ fn compare(old: &str, new: &str) -> (Words, Words) {
     let common: usize = a_text.iter().zip(&a_same).filter(|(_, same)| **same).map(|(piece, _)| weight(piece)).sum();
     // Less than two fifths of the two lines are common.
     if 5 * common < all {
-        return (Words::new(), Words::new());
+        return None;
     }
-    (marks(&old, &a, &a_same), marks(&new, &b, &b_same))
+    Some((marks(&old, &a, &a_same), marks(&new, &b, &b_same)))
 }
 
 /// The pieces a line is compared by, its sign left out: a word, a run of
@@ -166,7 +182,7 @@ fn marks(line: &[char], pieces: &[(usize, usize)], same: &[bool]) -> Words {
 
 #[cfg(test)]
 mod tests {
-    use super::{MOST_BYTES, MOST_LINES, changed_words, compare};
+    use super::{MOST_BYTES, MOST_LINES, changed_words, compare, replaced_line};
 
     /// The two lines with their changed words in `‹ ›`.
     fn marked(old: &str, new: &str) -> [String; 2] {
@@ -183,7 +199,7 @@ mod tests {
             }
             shown.trim_end_matches('\n').to_string()
         };
-        let (in_old, in_new) = compare(old, new);
+        let (in_old, in_new) = compare(old, new).unwrap_or_default();
         [show(old, &in_old), show(new, &in_new)]
     }
 
@@ -210,7 +226,7 @@ mod tests {
     /// columns there, a wide or an accented character is one character.
     #[test]
     fn marks_are_places_in_the_line_as_drawn() {
-        assert_eq!(compare("-\tone(a)", "+\tone(b)"), (vec![(9, 10)], vec![(9, 10)]));
+        assert_eq!(compare("-\tone(a)", "+\tone(b)"), Some((vec![(9, 10)], vec![(9, 10)])));
         assert_eq!(marked("-日本 = žodis(1)", "+日本 = žodis(2)"), ["-日本 = žodis(‹1›)", "+日本 = žodis(‹2›)"]);
         // Indentation alone.
         assert_eq!(marked("-  call();", "+    call();"), ["-‹  ›call();", "+‹    ›call();"]);
@@ -225,7 +241,7 @@ mod tests {
             ("-same", "+same"),
             ("-", "+"),
         ] {
-            assert_eq!(compare(old, new), (vec![], vec![]), "{old} {new}");
+            assert_eq!(compare(old, new).unwrap_or_default(), (vec![], vec![]), "{old} {new}");
         }
     }
 
@@ -263,6 +279,10 @@ mod tests {
             }
         }
         assert!(changed_words(&lines, 50, 60).is_empty());
+        // The removed line an added one took the place of.
+        let before: Vec<Option<usize>> = (6..=12).map(|at| replaced_line(&lines, at)).collect();
+        assert_eq!(before, [Some(4), Some(5), None, None, None, None, Some(10)]);
+        assert_eq!(replaced_line(&diff(&["@@ -1 +1 @@", "-return None;", "+tracing::warn!(x)"]), 2), None);
     }
 
     /// Long lines and long blocks are left alone, whatever part of the

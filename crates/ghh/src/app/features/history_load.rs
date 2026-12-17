@@ -267,6 +267,7 @@ impl App {
         self.maybe_finish_details();
         // Last: the patches read above are what the picks wait for.
         self.restore_picked_files();
+        self.maybe_finish_line_origin();
     }
 
     /// Switch between topological and strict-date ordering (gitk's "Strictly
@@ -1974,12 +1975,12 @@ mod tests {
         app.jump_to_merge_point();
         assert_eq!(app.list_state.selected(), Some(1));
 
-        app.jump_back_from_merge_point();
+        app.jump_back();
         assert_eq!(app.list_state.selected(), origin_row, "back on the origin");
 
         // The origin is used up: a second M stays put and says why.
         app.select_commit_idx(4);
-        app.jump_back_from_merge_point();
+        app.jump_back();
         assert_eq!(app.list_state.selected(), Some(4), "selection unchanged");
         assert!(
             app.status_message
@@ -1999,7 +2000,7 @@ mod tests {
         app.rebuild_visible();
         app.list_state.select(Some(0));
         app.jump_to_merge_point();
-        app.jump_back_from_merge_point();
+        app.jump_back();
         assert_eq!(app.selected_commit_index(), Some(5));
     }
 
@@ -2009,7 +2010,7 @@ mod tests {
         let mut app = test_app_with(nested_merge_chain(), "mp-back-mainline");
         app.select_commit_idx(4);
         app.jump_to_merge_point();
-        assert!(app.merge_jump_origin.is_none());
+        assert!(app.jumps.is_empty());
     }
 
     /// m on a mainline commit: no movement, explanatory status.

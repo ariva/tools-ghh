@@ -1,6 +1,7 @@
 //! Commit-list behaviour: selection movement, lazy per-commit stats/diff
 //! loading, merge-branch collapsing, and graph-prefix computation.
 
+use crate::app::features::line_origin::JumpFrom;
 use crate::app::App;
 use crate::app::features::diff_preload::READ_AHEAD_REST;
 use crate::app::models::{CommitListFocus, CommitListView, VisibleRow, parse_diff_files};
@@ -733,7 +734,7 @@ impl App {
     /// Jump to the mainline merge that brought the selected commit in (m).
     /// Works from any view: leaves drill/filter/collapse scopes when the
     /// merge lives outside them. Remembers where it came from for
-    /// `jump_back_from_merge_point`.
+    /// `jump_back`.
     pub(crate) fn jump_to_merge_point(&mut self) {
         if self.full_history_required("finding the merge point") {
             return;
@@ -753,7 +754,7 @@ impl App {
             && let Some(row) = self.visible_row_of(merge_idx)
         {
             self.list_state.select(Some(row));
-            self.merge_jump_origin = Some(self.commits[commit_idx].hash.clone());
+            self.jumps.push(JumpFrom { key: self.commits[commit_idx].hash.clone(), line: None });
             self.schedule_selected_stats_load();
             let c = &self.commits[merge_idx];
             self.status_message =
@@ -763,7 +764,7 @@ impl App {
         match self.merge_point_of(commit_idx) {
             Some(merge_idx) => match self.reveal_and_select_commit(merge_idx) {
                 Ok(note) => {
-                    self.merge_jump_origin = Some(self.commits[commit_idx].hash.clone());
+                    self.jumps.push(JumpFrom { key: self.commits[commit_idx].hash.clone(), line: None });
                     self.schedule_selected_stats_load();
                     let c = &self.commits[merge_idx];
                     let suffix = note.map(|n| format!(" ({n})")).unwrap_or_default();
@@ -785,34 +786,6 @@ impl App {
             None => {
                 self.status_message =
                     Some("On the mainline — committed directly (no PR merge).".into());
-            }
-        }
-    }
-
-    /// Return to the commit the last `m` jump started from (`M`). One step
-    /// back, not a history: the origin is forgotten once used. Scopes that
-    /// `m` left (drill, filter) stay left; the commit is selected in the
-    /// view as it is now.
-    pub(crate) fn jump_back_from_merge_point(&mut self) {
-        let Some(hash) = self.merge_jump_origin.take() else {
-            self.status_message = Some("Nothing to return to: m jumps to a merge first.".into());
-            return;
-        };
-        let Some(commit_idx) = self.commit_position(&hash) else {
-            self.status_message = Some("The commit m jumped from is no longer in the list.".into());
-            return;
-        };
-        match self.reveal_and_select_commit(commit_idx) {
-            Ok(note) => {
-                self.schedule_selected_stats_load();
-                let c = &self.commits[commit_idx];
-                let suffix = note.map(|n| format!(" ({n})")).unwrap_or_default();
-                self.status_message =
-                    Some(format!("Back to {} {}{suffix}", c.short_hash(), c.message));
-            }
-            Err(()) => {
-                self.status_message =
-                    Some("The commit m jumped from is not in the current view.".into());
             }
         }
     }
@@ -1866,6 +1839,7 @@ mod repo_tests {
 mod feature_tests {
     use super::testing::{app_with, commit, dirty_files, linear, merge_chain};
     use crate::app::App;
+    use crate::app::features::line_origin::JumpFrom;
     use crate::app::models::{CommitListFocus, VisibleRow};
     use crate::git::CommitInfo;
 
@@ -1964,7 +1938,7 @@ mod feature_tests {
             app.status_message.as_deref(),
             Some("Merged via hash5 subject-5 (inside this view). M: back")
         );
-        app.jump_back_from_merge_point();
+        app.jump_back();
         assert_eq!((app.selected_commit_index(), app.drill_stack.len()), (Some(6), 1));
         // On the line of the view: the header, which is the merge of the view.
         app.select_commit_idx(5);
@@ -2110,14 +2084,14 @@ mod feature_tests {
     fn jump_back_says_when_the_commit_is_gone() {
         let mut app = app_with(merge_chain(), "feat-jump-back-gone");
         app.select_commit_idx(1);
-        app.merge_jump_origin = Some("no-longer-there".into());
-        app.jump_back_from_merge_point();
+        app.jumps.push(JumpFrom { key: "no-longer-there".into(), line: None });
+        app.jump_back();
         assert_eq!(
             app.status_message.as_deref(),
-            Some("The commit m jumped from is no longer in the list.")
+            Some("The commit the jump started from is no longer in the list.")
         );
         assert_eq!(app.selected_commit_index(), Some(1));
-        assert_eq!(app.merge_jump_origin, None, "forgotten");
+        assert!(app.jumps.is_empty(), "forgotten");
     }
 
     /// The view decides which graph is computed; the simple view has none.

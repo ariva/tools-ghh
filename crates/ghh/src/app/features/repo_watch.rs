@@ -288,6 +288,7 @@ impl App {
             && self.net_job.is_none()
             && self.staging_job.is_none()
             && self.file_search_job.is_none()
+            && self.line_origin_job.is_none()
     }
 
     /// `r` in the commit list: load the history again, in the background.

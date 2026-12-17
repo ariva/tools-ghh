@@ -89,6 +89,14 @@
           in_demo: true,
         },
         {
+          id: "line-origin",
+          title: "Who wrote this line before",
+          keys: "`Shift+↓`, `Enter`, `M`",
+          text: "Mark a line of a diff and press `Enter`: ghh goes to the commit that wrote it before, with the line marked there. `Enter` again goes further back, also through a rename of the file, and `M` returns step by step. From staging the menu of the diff does the same for the line under the mouse.",
+          stills: [],
+          scene: "commit-list",
+        },
+        {
           id: "merge-view",
           title: "Only what one merge brought in",
           keys: "`Enter` on a merge, `Backspace`",

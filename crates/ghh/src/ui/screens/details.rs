@@ -2,7 +2,7 @@
 //! uncommitted changes) and the status row at the bottom of every view.
 
 use crate::app::state::{count_text, grouped};
-use crate::app::{App, VisibleRow};
+use crate::app::{App, Mode, VisibleRow};
 use crate::git::{CommitInfo, CommitStats};
 use ratatui::{
     Frame,
@@ -295,6 +295,24 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
                 Style::default()
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
+            ),
+        );
+    }
+    if let Some(job) = &app.line_origin_job {
+        if !line.spans.is_empty() {
+            line.spans.insert(0, Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)));
+        }
+        line.spans.insert(
+            0,
+            Span::styled(
+                format!(
+                    "Looking for the origin of {}\u{2026} ({} s){}",
+                    job.what,
+                    job.started.elapsed().as_secs(),
+                    // Only there the key does so.
+                    if matches!(app.mode(), Mode::Normal | Mode::Staging) { ", Esc stops it" } else { "" },
+                ),
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
             ),
         );
     }

@@ -64,9 +64,16 @@ pub struct App {
     /// mainline). Computed lazily from in-memory topology; see
     /// `git::compute_merge_points`.
     pub(crate) merge_points: Option<Vec<u32>>,
-    /// Hash of the commit the last `m` jump started from; `M` returns to
-    /// it. A hash, not an index: it survives a reload of the list.
-    pub(crate) merge_jump_origin: Option<String>,
+    /// Where the jumps (`m`, `Enter` on a marked line) started, the last
+    /// one last; `M` returns to it. Hashes, not indices: they survive a
+    /// reload of the list.
+    pub(crate) jumps: Vec<crate::app::features::line_origin::JumpFrom>,
+    /// The marked line of the diff pane of the commit list.
+    pub(crate) line_mark: Option<crate::app::features::line_origin::LineMark>,
+    /// A jump to a line whose diff is still read.
+    pub(crate) landing: Option<crate::app::features::line_origin::Landing>,
+    /// The search for where a line comes from, while git works on it.
+    pub line_origin_job: Option<crate::app::features::line_origin::LineOriginJob>,
     /// Incremental lane engine for the Graph view.
     pub(crate) classic_engine: git::ClassicEngine,
     /// gitk-style engine for the Focused view.
@@ -247,6 +254,9 @@ pub struct App {
     pub context_menu: Option<ContextMenuState>,
     /// The file the open menu is about (`features::context_menu`).
     pub(crate) menu_file: Option<crate::app::features::context_menu::MenuFile>,
+    /// The line of the whole diff the open menu is about, where its
+    /// origin can be looked for.
+    pub(crate) menu_line: Option<usize>,
     /// Asked for by "Open in editor": the editor's command line and the
     /// file. The main loop takes it and hands the terminal over.
     pub editor_request: Option<(String, std::path::PathBuf)>,
@@ -441,7 +451,10 @@ impl App {
             breadcrumb_start: None,
             branch_commit_cache: HashMap::new(),
             merge_points: None,
-            merge_jump_origin: None,
+            jumps: Vec::new(),
+            line_mark: None,
+            landing: None,
+            line_origin_job: None,
             classic_engine: git::ClassicEngine::default(),
             tree_engine: git::TreeEngine::default(),
             prefix_writer: None,
@@ -527,6 +540,7 @@ impl App {
             help_scroll: 0,
             context_menu: None,
             menu_file: None,
+            menu_line: None,
             editor_request: None,
             shell: Default::default(),
             text_selection: None,

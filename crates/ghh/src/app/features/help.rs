@@ -155,7 +155,8 @@ impl App {
                     "m          jump to the merge (PR) that brought commit to mainline;".into(),
                     "           in a merge view: to the merge inside the view (or its".into(),
                     "           header row), a level up with each press".into(),
-                    "M          back to the commit m jumped from".into(),
+                    "M          back to where a jump (m, or Enter on a line of a".into(),
+                    "           diff) started, one step a press".into(),
                     "\\, S-Enter drill into containing merge (PR), commit stays selected;".into(),
                     "           in a merge view: one level down, into the merge inside".into(),
                     "           the view that brought the commit in".into(),
@@ -195,6 +196,10 @@ impl App {
                     lines.push("           a file or in the diff: its menu (copy the path, the file's".into());
                     lines.push("           history, copy the diff, open in $EDITOR, the search)".into());
                     lines.push(":          in the diff pane: go to a line of the file shown".into());
+                    lines.push("Shift+↑/↓  in the diff pane: mark a line (a click does too), then".into());
+                    lines.push("           ↑ / ↓ mark another, Enter goes to the commit that wrote".into());
+                    lines.push("           it before, again further back; Esc drops the mark.".into());
+                    lines.push("           The menu of a diff has it for the line under the mouse".into());
                     lines.push("~          diff: wrap long lines, or cut them at the border".into());
                     lines.push("#          diff: hide / show the line numbers (before, after)".into());
                     lines.push("           A darker ground in a red and a green line: the words".into());
@@ -1338,7 +1343,7 @@ mod content_tests {
             ("{ / }", "labeled commit"),
             ("[ / ]", "first parent / nearest child"),
             ("m", "jump to the merge"),
-            ("M", "back to the commit m jumped from"),
+            ("M", "back to where a jump"),
             ("\\, S-Enter", "containing merge"),
             ("B / T", "new branch / new tag"),
             ("Enter", "drill into merge"),
@@ -1428,8 +1433,9 @@ mod content_tests {
         let with = app.help_lines();
         // Five lines about the panes, nine about finding a text in the
         // diff, a file in the files and their menus, one about going
-        // to a line, six about how the diff is shown.
-        assert_eq!(with.len(), without.len() + 21);
+        // to a line, four about where a line comes from, six about how the
+        // diff is shown.
+        assert_eq!(with.len(), without.len() + 25);
         assert!(with.iter().any(|line| line.contains("find a text in the diff (Ctrl+F")));
         assert!(line_of(&with, "Tab").contains("switch focus"));
         assert!(line_of(&with, "~").contains("wrap long lines"));

@@ -368,12 +368,17 @@ impl App {
 
     /// Open the menu of the diff pane on screen at cell (`x`, `y`): its
     /// search, "copy path:line" for the diff line `row` rows under the
-    /// first one shown, and in the commit list the copy entries of the
-    /// commit.
-    pub(crate) fn open_diff_menu(&mut self, x: u16, y: u16, row: usize) {
+    /// first one shown, where that line comes from, and in the commit list
+    /// the copy entries of the commit. `marked`: the menu is about this
+    /// line of the whole diff, not about the row.
+    pub(crate) fn open_diff_menu(&mut self, x: u16, y: u16, row: usize, marked: Option<usize>) {
         let mut actions = self.hunk_menu_entries();
         actions.extend(self.diff_search_actions());
-        self.menu_file = self.diff_menu_file(row);
+        let line = marked
+            .and_then(|line| line.checked_sub(self.shown_diff_range()?.start))
+            .or_else(|| self.diff_line_at_row(row));
+        self.menu_file = line.and_then(|line| self.diff_menu_file(line));
+        self.menu_line = line.and_then(|line| self.origin_line_at(line));
         if self.menu_file.as_ref().is_some_and(|file| file.line.is_some()) {
             actions.push(ContextMenuAction::CopyFilePathLine);
         }
@@ -388,6 +393,9 @@ impl App {
             // The commit list has "Copy diff/patch" among those.
             actions.extend(self.copy_diff_entry());
         }
+        if self.menu_line.is_some() {
+            actions.push(ContextMenuAction::ShowLineOrigin);
+        }
         actions.push(match self.settings.resolved.diff_changed_words {
             Some(false) => ContextMenuAction::MarkDiffWords,
             _ => ContextMenuAction::HideDiffWords,
@@ -395,16 +403,24 @@ impl App {
         self.open_context_menu(x, y, actions);
     }
 
-    /// The file, and the line in it, of the diff line `row` rows under
-    /// the first one the diff pane shows. No line on a header.
-    fn diff_menu_file(&mut self, row: usize) -> Option<MenuFile> {
-        // ponytail: with wrapped lines a row is not a line; the first
-        // line shown is taken then. Count rows as `ui::screens::diff`
-        // does if the wrong line is copied too often.
-        let row = if self.diff_look.wrap { 0 } else { row };
+    /// The line of the diff on screen drawn `row` rows under the top of
+    /// its pane, the last one when the text ends above. Counted in the
+    /// text that is not folded.
+    fn diff_line_at_row(&mut self, row: usize) -> Option<usize> {
         let scroll = *self.diff_on_screen_scroll()?;
+        let pane = self.diff_pane_rect()?;
         let lines = self.diff_on_screen_lines()?;
-        let at = self.diff_look.find.origin_line(scroll + row).min(lines.len().checked_sub(1)?);
+        let find = &self.diff_look.find;
+        let drawn = find.folded(lines).map_or(lines, |fold| &fold.lines[..]);
+        let last = drawn.len().checked_sub(1)?;
+        let line = crate::ui::screens::diff::line_at(drawn, scroll, pane, &self.diff_look, row as u16).unwrap_or(last);
+        Some(find.origin_line(line).min(lines.len().checked_sub(1)?))
+    }
+
+    /// The file, and the line in it, of the line `at` of the diff on
+    /// screen. No line on a header.
+    fn diff_menu_file(&self, at: usize) -> Option<MenuFile> {
+        let lines = self.diff_on_screen_lines()?;
         let path = match parse_diff_files(&lines[..=at]).pop() {
             Some(file) => file.path,
             // A diff of one file without its header: the file picked.
@@ -469,7 +485,8 @@ impl App {
             // The patch can be searched; the info above it not.
             CommitListFocus::Diff if self.show_commit_diff => {
                 if let Some((_, diff)) = self.commit_diff_regions() {
-                    self.open_diff_menu(diff.x.saturating_add(1), diff.y.saturating_add(1), 0);
+                    let marked = self.marked_line();
+                    self.open_diff_menu(diff.x.saturating_add(1), diff.y.saturating_add(1), 0, marked);
                 }
                 return;
             }
@@ -552,6 +569,11 @@ impl App {
             ContextMenuAction::CopySelection => self.copy_selected_text(),
             ContextMenuAction::FindInDiff => self.open_diff_find(),
             ContextMenuAction::GoToLine => self.open_go_to_line(),
+            ContextMenuAction::ShowLineOrigin => {
+                if let Some(line) = self.menu_line.take() {
+                    self.find_line_origin(line);
+                }
+            }
             ContextMenuAction::MarkDiffWords | ContextMenuAction::HideDiffWords => self.flip_option("diff_changed_words"),
             ContextMenuAction::GoTo => {
                 // The menu of a commit row, whichever pane has the keys.

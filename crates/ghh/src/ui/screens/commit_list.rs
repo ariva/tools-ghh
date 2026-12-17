@@ -440,6 +440,8 @@ fn render_diff_panels(
     stats: Option<&crate::git::CommitStats>,
 ) {
     app.refresh_diff_look();
+    // Before anything is measured: the column takes room.
+    app.diff_look.mark = app.line_mark_column();
     // Geometry comes from app::layout so mouse hit-testing always agrees.
     if let Some((info_rect, patch_rect)) =
         crate::app::layout::commit_diff_regions_in(area, app.show_commit_diff, app.splits)

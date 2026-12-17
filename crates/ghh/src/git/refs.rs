@@ -921,9 +921,11 @@ pub enum ChangesOf {
 /// is gone.
 pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
     use super::binary::{BinarySides, describe_files};
+    // File names without quotes, text that is not UTF-8 as far as it goes.
+    use super::staging::cli;
     let (patch, sides) = match what {
         ChangesOf::Commit(rev) => (
-            git(
+            cli(
                 repo_path,
                 &[
                     "show",
@@ -948,7 +950,7 @@ pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
         // Described there already.
         ChangesOf::Stash(hash) => return super::stash_patch(repo_path, hash),
         ChangesOf::Between(from, to) => (
-            git(repo_path, &["diff", "--stat", "--patch", from, to, "--"])?,
+            cli(repo_path, &["diff", "--stat", "--patch", from, to, "--"])?,
             BinarySides::Revs {
                 before: Some(from.clone()),
                 after: to.clone(),
@@ -965,7 +967,7 @@ pub fn changes_text(repo_path: &Path, what: &ChangesOf) -> Result<String> {
                 args.extend(paths.iter().map(String::as_str));
             }
             (
-                git(&root, &args)?,
+                cli(&root, &args)?,
                 BinarySides::Revs {
                     before: Some(from.clone()),
                     after: to.clone(),

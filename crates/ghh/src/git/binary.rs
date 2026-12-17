@@ -11,6 +11,7 @@
 //! works in every terminal. (Real pictures through a terminal's graphics
 //! protocol: ticket G-0020, phase 2.)
 
+use super::{diff_header_path, plain_name};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -484,9 +485,8 @@ pub fn add_sizes_in(repo: &git2::Repository, patch: String, after_on_disk: bool,
         }
         out.push_str(line);
         out.push('\n');
-        if let Some(names) = line.strip_prefix("diff --git a/") {
-            // "x b/x": no renames in these patches, both names are one.
-            path = names.get(..names.len().saturating_sub(3) / 2).unwrap_or("").to_string();
+        if let Some(name) = diff_header_path(line) {
+            path = name;
         } else if let Some(ids) = line.strip_prefix("index ") {
             let ids = ids.split(' ').next().unwrap_or("");
             let Some((old, new)) = ids.split_once("..") else {
@@ -587,6 +587,7 @@ pub(super) fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides)
             continue;
         };
         let (old_name, new_name) = names.rsplit_once(" and ").unwrap_or((names, names));
+        let (old_name, new_name) = (&*plain_name(old_name), &*plain_name(new_name));
         // `/dev/null` on a side: the file is not there on that side.
         let (added, deleted) = (old_name == "/dev/null", new_name == "/dev/null");
         let path = match deleted {

@@ -352,7 +352,7 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
 
     for (line_index, line) in lines.iter().enumerate() {
         // A `diff --git` line ends the file before it and starts the next.
-        if let Some(path) = diff_header_path(line) {
+        if let Some(path) = crate::git::diff_header_path(line) {
             if let Some(file) = current.take() {
                 files.push(file);
             }
@@ -369,8 +369,8 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
         let Some(file) = current.as_mut() else {
             continue;
         };
-        // `+++ b/<path>` is the exact new path; the header line is only
-        // split at " b/", which a path with " b/" in it gets wrong.
+        // `+++ b/<path>` is the exact new path; the header line of a
+        // renamed file is split at " b/", wrong for a path that has it.
         if let Some(path) = line.strip_prefix("+++ b/") {
             // git puts a tab after a path with blanks in it.
             file.path = path.trim_end_matches('\t').to_string();
@@ -392,13 +392,6 @@ pub fn parse_diff_files(lines: &[String]) -> Vec<CommitDiffFile> {
         files.push(file);
     }
     files
-}
-
-/// The new path from a `diff --git a/<old> b/<new>` line; `None` for any
-/// other line.
-fn diff_header_path(line: &str) -> Option<String> {
-    let header = line.strip_prefix("diff --git a/")?;
-    header.split_once(" b/").map(|(_, path)| path.to_string())
 }
 
 /// Which pane border a mouse drag is resizing.

@@ -16,7 +16,7 @@ use std::process::Command;
 ///
 /// `--no-optional-locks`: a reading never takes `index.lock`, so a `git`
 /// command running next to ghh is not disturbed.
-fn cli(repo_path: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn cli(repo_path: &Path, args: &[&str]) -> Result<String> {
     cli_with(repo_path, args, &[])
 }
 
@@ -1252,10 +1252,14 @@ fn patch_text(diff: &git2::Diff) -> Result<String> {
         if let Ok(content) = std::str::from_utf8(line.content()) {
             let content = content.trim_end_matches('\n').trim_end_matches('\r');
             // Header lines (file, hunk) carry no marker of their own.
-            if matches!(origin, '+' | '-' | ' ') {
-                output.push(origin);
+            match origin {
+                'F' | 'B' => output.push_str(&super::file_names::readable_names(content)),
+                '+' | '-' | ' ' => {
+                    output.push(origin);
+                    output.push_str(content);
+                }
+                _ => output.push_str(content),
             }
-            output.push_str(content);
             output.push('\n');
         }
         true

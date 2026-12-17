@@ -5,6 +5,7 @@
 pub mod binary;
 pub mod commit_reader;
 pub mod error;
+mod file_names;
 pub mod graph;
 pub mod graph_engine;
 pub mod history;
@@ -24,6 +25,7 @@ pub mod tree_layout;
 pub mod watch;
 
 pub use error::{Error, Result};
+pub use file_names::{diff_header_path, plain_name};
 pub use hunks::discard_hunk;
 pub use graph::{compute_merge_points, find_branch_commit_indices};
 pub use graph_engine::{ClassicEngine, GraphEngine, GraphEngineKind, TreeEngine};

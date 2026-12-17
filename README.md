@@ -289,7 +289,6 @@ press, to the same line.
 - A renamed file is followed, and the status line gives its old name. Only a
   line that was changed in the same commit that renamed its file counts as
   new there: the diff shows such a file as deleted and added.
-- A file whose name has other than ASCII characters cannot be followed yet.
 
 ## Move a commit up or down (`E`)
 

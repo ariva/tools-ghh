@@ -122,7 +122,7 @@ fn parse(text: &str) -> Option<LineOrigin> {
     let hash = first.next().filter(|hash| hash.bytes().any(|digit| digit != b'0'))?;
     let line = first.next()?.parse().ok()?;
     let path = lines.find_map(|line| line.strip_prefix("filename "))?;
-    Some(LineOrigin { hash: hash.to_string(), path: path.to_string(), line })
+    Some(LineOrigin { hash: hash.to_string(), path: super::plain_name(path).into_owned(), line })
 }
 
 #[cfg(test)]
@@ -168,6 +168,12 @@ mod tests {
         assert_eq!(origin(&dir, Before::Head, "new name.rs", 4).unwrap(), at(&first, "old.rs", 3));
         // The commit that renamed it, asked about itself.
         assert_eq!(origin(&dir, Before::Renamed(third.clone()), "new name.rs", 4).unwrap(), at(&first, "old.rs", 3));
+        // Names git has in quotes, with or without `core.quotePath`.
+        #[cfg(unix)]
+        for name in ["ąžuolas.rs", "q\"uote.rs"] {
+            let hash = commit(&dir, name, "a line\n");
+            assert_eq!(origin(&dir, Before::Head, name, 1).unwrap(), at(&hash, name, 1));
+        }
         // The root commit has nothing before it; a file that is not there.
         assert!(origin(&dir, Before::Commit(first), "old.rs", 1).is_err());
         assert!(origin(&dir, Before::Head, "nothing.rs", 1).is_err());

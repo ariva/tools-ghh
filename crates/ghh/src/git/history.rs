@@ -1542,6 +1542,10 @@ fn patch_text(
                     output.push('\n');
                 }
                 // File and hunk headers carry no +/- marker.
+                'F' | 'B' => {
+                    output.push_str(&super::file_names::readable_names(content));
+                    output.push('\n');
+                }
                 _ => {
                     output.push_str(content);
                     output.push('\n');

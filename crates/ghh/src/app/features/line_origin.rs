@@ -107,22 +107,16 @@ fn line_before(lines: &[String], at: usize) -> Option<Asked> {
     let header = lines[..at].iter().rposition(|line| line.starts_with("diff --git "))?;
     let header = || lines[header..at].iter().take_while(|line| !line.starts_with("@@"));
     // git puts a tab after a path with blanks in it.
-    let path = |start: &str| header().find_map(|line| Some(line.strip_prefix(start)?.trim_end_matches('\t').to_string()));
+    let path = |sign: &str, side: &str| {
+        let name = header().find_map(|line| line.strip_prefix(sign))?.trim_end_matches('\t');
+        crate::git::plain_name(name).strip_prefix(side).map(String::from)
+    };
     let (old, new) = numbers(at);
     if let Some(line) = old.or_else(|| numbers(replaced_line(lines, at)?).0) {
-        return Some(Asked { path: path("--- a/")?, line, new_file: false });
+        return Some(Asked { path: path("--- ", "a/")?, line, new_file: false });
     }
     let new_file = header().any(|line| line.starts_with("new file mode"));
-    Some(Asked { path: path("+++ b/").filter(|_| new_file)?, line: new?, new_file })
-}
-
-/// git writes a file name with other than ASCII characters in quotes,
-/// the characters as octal numbers.
-// ponytail: such a name is not read, here as in `parse_diff_files`; a
-// reader of these names belongs there, and this check goes with it.
-fn name_in_quotes(lines: &[String], at: usize) -> bool {
-    let header = lines[..at].iter().rfind(|line| line.starts_with("diff --git "));
-    header.is_some_and(|line| line.starts_with("diff --git \"") || line.ends_with('"'))
+    Some(Asked { path: path("+++ ", "b/").filter(|_| new_file)?, line: new?, new_file })
 }
 
 fn short(hash: &str) -> &str {
@@ -276,9 +270,6 @@ impl App {
         let Some(found) = self.diff_whole_lines().map(|lines| line_before(lines, line)) else {
             return;
         };
-        if found.is_none() && self.diff_whole_lines().is_some_and(|lines| name_in_quotes(lines, line)) {
-            return self.say_in_staging("The name of this file is in quotes in the diff: ghh cannot follow its lines.".into());
-        }
         // A new file can be a renamed one: git knows, for a commit.
         let (asked, before) = match (found, before) {
             (Some(asked), Before::Commit(hash)) if asked.new_file => (asked, Before::Renamed(hash)),
@@ -736,10 +727,9 @@ mod tests {
         assert_eq!(line_before(&added, 6), Some(Asked { path: "n.rs".into(), line: 2, new_file: true }));
         assert_eq!(file_line(&lines, 0, true), Some(7));
         assert_eq!(file_line(&lines, 7, false), None);
-        let quoted: Vec<String> = ["diff --git \"a/\\305\\276.txt\" \"b/\\305\\276.txt\"", "--- \"a/\\305\\276.txt\"", "@@ -1 +1 @@", "-a"]
+        let quoted: Vec<String> = ["diff --git \"a/q\\\"\" \"b/q\\\"\"", "--- \"a/q\\\"\"", "@@ -1 +1 @@", "-a"]
             .map(String::from)
             .to_vec();
-        assert_eq!(line_before(&quoted, 3), None);
-        assert!(name_in_quotes(&quoted, 3) && !name_in_quotes(&lines, 7));
+        assert_eq!(line_before(&quoted, 3), Some(Asked { path: "q\"".into(), line: 1, new_file: false }));
     }
 }

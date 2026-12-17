@@ -69,7 +69,7 @@ pub fn list_stashes(repo_path: &Path) -> Result<Vec<StashEntry>> {
 pub fn stash_patch(repo_path: &Path, hash: &str) -> Result<String> {
     let patch = run(
         repo_path,
-        &["stash", "show", "-p", "--include-untracked", hash],
+        &["-c", "core.quotePath=false", "stash", "show", "-p", "--include-untracked", hash],
     )?;
     Ok(super::binary::describe_files(
         repo_path,
@@ -85,7 +85,7 @@ pub fn stash_patch(repo_path: &Path, hash: &str) -> Result<String> {
 pub fn stash_stat(repo_path: &Path, hash: &str) -> Result<String> {
     run(
         repo_path,
-        &["stash", "show", "--stat", "--include-untracked", hash],
+        &["-c", "core.quotePath=false", "stash", "show", "--stat", "--include-untracked", hash],
     )
 }
 

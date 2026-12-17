@@ -71,6 +71,7 @@ layers, each knowing only the ones below it:
 | `git/graph.rs` | classic lane engine; `compute_merge_points` (which merge brought a commit in) |
 | `git/tree_layout.rs` | gitk-style layout for the focused view |
 | `git/graph_engine.rs` | `GraphEngine` trait; `ClassicEngine`, `TreeEngine` |
+| `git/file_names.rs` | file names in patch text: the quotes and octal numbers git and libgit2 write for unusual names taken off, the path of a `diff --git` line |
 | `git/models.rs`, `git/error.rs` | plain types (`CommitInfo`, `FileStatus`, …); `git::Error` |
 | `app/state.rs` | the `App` struct, construction, cross-cutting helpers |
 | `app/nav.rs` | `Navigator`: the stack of modes |

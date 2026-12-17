@@ -187,11 +187,10 @@ fn parse_commit(oid: Oid, object: &[u8]) -> Option<(CommitInfo, Vec<Oid>)> {
 }
 
 /// Bytes as the text ghh shows: libgit2 hands out C strings, which end at
-/// a zero byte, and git2 gives no text at all when the bytes are not
-/// UTF-8 — ghh then shows nothing.
+/// a zero byte. What is not UTF-8 becomes replacement characters.
 fn text(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
-    std::str::from_utf8(&bytes[..end]).unwrap_or("").to_string()
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
 /// Name, seconds and offset in minutes of `Name <e-mail> 1700000000 +0200`

@@ -196,6 +196,12 @@ impl App {
                 }
             }
         }
+        // The list has replacement characters for a name that is not UTF-8.
+        if self.commits[commit_idx].author_name.contains(char::REPLACEMENT_CHARACTER)
+            && let Ok(name) = git::get_commit_author_name(&self.repo_path, &self.commits[commit_idx].hash)
+        {
+            self.commits[commit_idx].author_name = name;
+        }
         self.edit = Some(EditState::from_commit(&self.commits[commit_idx]));
         self.nav.push(Mode::Edit);
         self.status_message = None;
@@ -251,21 +257,21 @@ impl App {
             return;
         };
 
-        // The date is passed only when it was changed: an untouched date
-        // must stay exactly as it is in the commit.
+        // Only what was changed is passed: the rest must stay exactly as
+        // it is in the commit, also text the form cannot show.
         let commit_hash = self.commits[commit_idx].hash.clone();
-        let orig_date = self.commits[commit_idx].date_edit_text().into_owned();
-        let new_date = (edit.date != orig_date).then(|| edit.date.clone());
+        let shown = EditState::from_commit(&self.commits[commit_idx]);
+        let changed = |new: &String, shown: &String| (new != shown).then(|| new.clone());
 
         // Tip before the rewrite: what `U` (undo) goes back to.
         let before = git::head_commit_hash(&self.repo_path);
         match git::modify_commit(
             &self.repo_path,
             &commit_hash,
-            Some(&edit.message),
-            Some(&edit.author_name),
-            Some(&edit.author_email),
-            new_date.as_deref(),
+            changed(&edit.message, &shown.message).as_deref(),
+            changed(&edit.author_name, &shown.author_name).as_deref(),
+            changed(&edit.author_email, &shown.author_email).as_deref(),
+            changed(&edit.date, &shown.date).as_deref(),
         ) {
             Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {
                 Ok(commits) => {

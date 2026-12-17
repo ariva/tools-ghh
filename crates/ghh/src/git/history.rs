@@ -4,6 +4,7 @@
 //! squashing a range.
 
 use crate::git::error::{Error, Result};
+use crate::git::raw_commit::{RawCommit, Role, message_text};
 use crate::git::models::{CommitDetails, CommitInfo, CommitStats, RefKind, RefLabel};
 use chrono::{NaiveDate, NaiveDateTime};
 use git2::{Oid, Repository, Signature, Sort, Time};
@@ -289,9 +290,9 @@ pub(crate) fn read_commit_info(repo: &Repository, oid: Oid) -> Result<(CommitInf
     Ok((
         CommitInfo {
             hash: oid.to_string(),
-            message: commit.summary().unwrap_or("").to_string(),
+            message: String::from_utf8_lossy(commit.summary_bytes().unwrap_or(b"")).into_owned(),
             full_message: None,
-            author_name: author.name().unwrap_or("").to_string(),
+            author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
             author_email: String::new(),
             timestamp: time.seconds(),
             offset_minutes: time.offset_minutes(),
@@ -534,7 +535,7 @@ fn load_commits_limit_via_libgit2(
         let time = author.when();
 
         let hash = oid.to_string();
-        let message = commit.summary().unwrap_or("").to_string();
+        let message = String::from_utf8_lossy(commit.summary_bytes().unwrap_or(b"")).into_owned();
         let is_merge = commit.parent_count() > 1;
         let commit_parent_oids: Vec<Oid> = commit.parent_ids().collect();
 
@@ -542,7 +543,7 @@ fn load_commits_limit_via_libgit2(
             hash,
             message,
             full_message: None,
-            author_name: author.name().unwrap_or("").to_string(),
+            author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
             author_email: String::new(),
             timestamp: time.seconds(),
             offset_minutes: time.offset_minutes(),
@@ -690,7 +691,14 @@ pub fn get_commit_author_email(repo_path: &Path, hash: &str) -> Result<String> {
         .revparse_single(hash)
         .map_err(|_| Error::CommitNotFound(hash.to_string()))?;
     let commit = oid.peel_to_commit()?;
-    Ok(commit.author().email().unwrap_or("").to_string())
+    Ok(String::from_utf8_lossy(commit.author().email_bytes()).into_owned())
+}
+
+/// The name of the author, readable also when the commit is not UTF-8.
+pub fn get_commit_author_name(repo_path: &Path, hash: &str) -> Result<String> {
+    let repo = Repository::discover(repo_path)?;
+    let commit = repo.revparse_single(hash).map_err(|_| Error::CommitNotFound(hash.to_string()))?.peel_to_commit()?;
+    Ok(super::raw_commit::author_text(repo_path, &commit))
 }
 
 /// The whole commit message, subject and body. The list only carries the
@@ -701,7 +709,7 @@ pub fn get_commit_full_message(repo_path: &Path, hash: &str) -> Result<String> {
         .revparse_single(hash)
         .map_err(|_| Error::CommitNotFound(hash.to_string()))?;
     let commit = oid.peel_to_commit()?;
-    Ok(commit.message().unwrap_or("").to_string())
+    Ok(message_text(repo_path, &commit))
 }
 
 /// Hashes of the commits that touched a file matching `patterns` — the
@@ -1003,8 +1011,8 @@ pub fn populate_commit_parents(
 
 /// Rewrites one commit of the current branch: message, author name, author
 /// e-mail and date, each kept as it is when `None`. Every commit above it is
-/// recreated on top with its own content and dates, so all their hashes
-/// change; then the branch (or a detached `HEAD`) is moved to the new tip.
+/// recreated on top, byte for byte but for its parents and its signature,
+/// so all their hashes change; then the branch (or a detached `HEAD`) is moved to the new tip.
 /// No tree changes, so the index and the working tree are not touched. The
 /// old commits stay in the object store, which is what undo goes back to.
 ///
@@ -1057,84 +1065,41 @@ pub fn modify_commit(
     let mut oid_map: HashMap<Oid, Oid> = HashMap::new();
 
     for (i, &old_oid) in commits_to_rewrite.iter().enumerate() {
-        let old_commit = repo.find_commit(old_oid)?;
-        let old_tree = old_commit.tree()?;
-
-        // A parent that was rewritten is replaced by its copy; one below the
-        // target stays.
-        let new_parent_oids: Vec<Oid> = old_commit
-            .parent_ids()
-            .map(|p| oid_map.get(&p).copied().unwrap_or(p))
-            .collect();
-        let new_parents: Vec<git2::Commit<'_>> = new_parent_oids
-            .iter()
-            .map(|&oid| repo.find_commit(oid))
-            .collect::<std::result::Result<_, git2::Error>>()?;
-        let new_parents_refs: Vec<&git2::Commit<'_>> = new_parents.iter().collect();
-
-        let old_author = old_commit.author();
-        let old_committer = old_commit.committer();
-
-        let (author_name, author_email, author_time) = if i == 0 {
-            let name = new_author_name
-                .unwrap_or_else(|| old_author.name().unwrap_or(""))
-                .to_string();
-            let email = new_author_email
-                .unwrap_or_else(|| old_author.email().unwrap_or(""))
-                .to_string();
-            let time = if let Some(date_str) = new_date {
-                parse_date_to_git_time(
-                    date_str,
-                    old_author.when().offset_minutes(),
-                    chrono::Utc::now().timestamp().rem_euclid(60) as u32,
-                )?
-            } else {
-                old_author.when()
-            };
-            (name, email, time)
-        } else {
-            (
-                old_author.name().unwrap_or("").to_string(),
-                old_author.email().unwrap_or("").to_string(),
-                old_author.when(),
-            )
-        };
-
-        let message = if i == 0 {
-            new_message
-                .unwrap_or_else(|| old_commit.message().unwrap_or(""))
-                .to_string()
-        } else {
-            old_commit.message().unwrap_or("").to_string()
-        };
-
-        let new_author = Signature::new(&author_name, &author_email, &author_time)?;
-        // An edited date applies to BOTH dates: tools sorting by committer
-        // date (git log --date-order, GitHub) would otherwise still show
-        // the old one.
-        let committer_time = if i == 0 && new_date.is_some() {
-            author_time
-        } else {
-            old_committer.when()
-        };
-        let committer_sig = Signature::new(
-            old_committer.name().unwrap_or(""),
-            old_committer.email().unwrap_or(""),
-            &committer_time,
-        )?;
-
+        let mut commit = RawCommit::read(&repo, old_oid)?;
+        let moved = commit.move_onto(&oid_map);
+        if i == 0 {
+            if new_message.is_some() || new_author_name.is_some() || new_author_email.is_some() {
+                commit.convert_to_utf8(repo_path, old_oid)?;
+            }
+            if let Some(message) = new_message {
+                commit.set_message(message);
+            }
+            let old_commit = repo.find_commit(old_oid)?;
+            let when = old_commit.author().when();
+            if new_author_name.is_some() || new_author_email.is_some() {
+                // libgit2 says what is a name and an e-mail, and trims them.
+                let checked = Signature::new(new_author_name.unwrap_or("-"), new_author_email.unwrap_or("-"), &when)?;
+                let name = new_author_name.and(checked.name());
+                let email = new_author_email.and(checked.email());
+                commit.set_who(Role::Author, name, email);
+            }
+            if let Some(date) = new_date {
+                let seconds = chrono::Utc::now().timestamp().rem_euclid(60) as u32;
+                let time = parse_date_to_git_time(date, when.offset_minutes(), seconds)?;
+                // An edited date applies to BOTH dates: tools sorting by
+                // committer date (git log --date-order, GitHub) would
+                // otherwise still show the old one.
+                commit.set_date(Role::Author, &time);
+                commit.set_date(Role::Committer, &time);
+            }
+        } else if !moved {
+            // On a side branch that does not have the target: it stays.
+            continue;
+        }
+        commit.unsign();
         // No ref is moved here: the branch moves once, at the end, when
         // every commit exists.
-        let new_oid = repo.commit(
-            None,
-            &new_author,
-            &committer_sig,
-            &message,
-            &old_tree,
-            &new_parents_refs,
-        )?;
-
-        oid_map.insert(old_oid, new_oid);
+        oid_map.insert(old_oid, commit.write(&repo)?);
     }
 
     let new_head_oid = oid_map[&head_oid];
@@ -1280,7 +1245,7 @@ pub fn squash_commits(
     for id in &chain[(newest_sel_pos + 1)..oldest_sel_pos] {
         if !all_selected.contains(id) {
             let c = repo.find_commit(*id)?;
-            let msg = c.message().unwrap_or("").lines().next().unwrap_or("");
+            let msg = String::from_utf8_lossy(c.summary_bytes().unwrap_or(b""));
             return Err(Error::SquashGap {
                 hash: id.to_string()[..7].to_string(),
                 subject: msg.to_string(),
@@ -1291,7 +1256,7 @@ pub fn squash_commits(
     let tip_oid = chain[newest_sel_pos];
     let oldest_sel_oid = chain[oldest_sel_pos];
     // The newest selected commit already holds the changes of all of them.
-    let tip_tree = repo.find_commit(tip_oid)?.tree()?;
+    let tip_tree = repo.find_commit(tip_oid)?.tree_id();
 
     // Oldest first: a commit can only be recreated after its parents.
     chain.reverse();
@@ -1301,72 +1266,29 @@ pub fn squash_commits(
     let mut new_combined: Option<Oid> = None;
 
     for &old_oid in &chain {
-        let old_commit = repo.find_commit(old_oid)?;
-
-        let new_parent_oids: Vec<Oid> = old_commit
-            .parent_ids()
-            .map(|p| oid_map.get(&p).copied().unwrap_or(p))
-            .collect();
-        let new_parents: Vec<git2::Commit<'_>> = new_parent_oids
-            .iter()
-            .map(|&oid| repo.find_commit(oid))
-            .collect::<std::result::Result<_, git2::Error>>()?;
-        let new_parents_refs: Vec<&git2::Commit<'_>> = new_parents.iter().collect();
-
-        if old_oid == oldest_sel_oid {
-            // The combined commit takes the place of the oldest selected one.
-            let base_commit = repo.find_commit(base_oid)?;
-            let ba = base_commit.author();
-            let bc = base_commit.committer();
-            let author = Signature::new(
-                ba.name().unwrap_or(""),
-                ba.email().unwrap_or(""),
-                &ba.when(),
-            )?;
-            let committer = Signature::new(
-                bc.name().unwrap_or(""),
-                bc.email().unwrap_or(""),
-                &bc.when(),
-            )?;
-            let new_oid = repo.commit(
-                None,
-                &author,
-                &committer,
-                message,
-                &tip_tree,
-                &new_parents_refs,
-            )?;
-            oid_map.insert(old_oid, new_oid);
-            new_combined = Some(new_oid);
-        } else if all_selected.contains(&old_oid) {
+        if old_oid != oldest_sel_oid && all_selected.contains(&old_oid) {
             // The other selected commits vanish into the combined one. It
             // exists by now: the oldest selected commit came first.
             oid_map.insert(old_oid, new_combined.unwrap());
-        } else {
-            // A commit above the range: the same commit on its new parents.
-            let old_author = old_commit.author();
-            let old_committer = old_commit.committer();
-            let msg = old_commit.message().unwrap_or("").to_string();
-            let author = Signature::new(
-                old_author.name().unwrap_or(""),
-                old_author.email().unwrap_or(""),
-                &old_author.when(),
-            )?;
-            let committer = Signature::new(
-                old_committer.name().unwrap_or(""),
-                old_committer.email().unwrap_or(""),
-                &old_committer.when(),
-            )?;
-            let old_tree = old_commit.tree()?;
-            let new_oid = repo.commit(
-                None,
-                &author,
-                &committer,
-                &msg,
-                &old_tree,
-                &new_parents_refs,
-            )?;
-            oid_map.insert(old_oid, new_oid);
+            continue;
+        }
+        let mut commit = RawCommit::read(&repo, old_oid)?;
+        let moved = commit.move_onto(&oid_map);
+        if old_oid == oldest_sel_oid {
+            // The combined commit takes the place of the oldest selected one.
+            let mut base = RawCommit::read(&repo, base_oid)?;
+            base.convert_to_utf8(repo_path, base_oid)?;
+            commit = base.combined(tip_tree, &commit, message);
+        } else if !moved {
+            // On a side branch that has none of them: it stays.
+            continue;
+        }
+        // Above the range: the same commit on its new parents.
+        commit.unsign();
+        let new_oid = commit.write(&repo)?;
+        oid_map.insert(old_oid, new_oid);
+        if old_oid == oldest_sel_oid {
+            new_combined = Some(new_oid);
         }
     }
 
@@ -1473,8 +1395,8 @@ pub fn get_commit_details(
     };
     Ok(CommitDetails {
         stats,
-        author_email: commit.author().email().unwrap_or("").to_string(),
-        full_message: commit.message().unwrap_or("").to_string(),
+        author_email: String::from_utf8_lossy(commit.author().email_bytes()).into_owned(),
+        full_message: message_text(repo_path, &commit),
         diff: patch.text,
         binaries_pending: patch.binaries_pending,
     })

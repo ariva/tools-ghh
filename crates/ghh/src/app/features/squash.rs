@@ -200,11 +200,19 @@ impl App {
         base_idx: usize,
         squash_hashes: &[String],
     ) -> Vec<String> {
-        let mut lines = vec![self.commits[base_idx].message.clone()];
+        // The list has replacement characters for a subject that is not
+        // UTF-8; the whole message is read as far as anyone can.
+        let subject = |commit: &git::CommitInfo| {
+            let whole = (commit.message.contains(char::REPLACEMENT_CHARACTER))
+                .then(|| git::get_commit_full_message(&self.repo_path, &commit.hash).ok());
+            let first = whole.flatten().and_then(|text| text.trim_start().lines().next().map(String::from));
+            first.unwrap_or_else(|| commit.message.clone())
+        };
+        let mut lines = vec![subject(&self.commits[base_idx])];
         for hash in squash_hashes {
             if let Some(c) = self.commit_by_hash(hash) {
                 lines.push(format!("# --- {} ---", c.short_hash()));
-                lines.push(c.message.clone());
+                lines.push(subject(c));
             }
         }
         lines

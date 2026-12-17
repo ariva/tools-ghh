@@ -39,6 +39,9 @@ pub enum Error {
     /// rewritten from here.
     #[error("Commit '{0}' not found in the current branch history")]
     NotInBranchHistory(String),
+    /// The edit would mix two encodings in one commit.
+    #[error("{hash} is in the encoding '{encoding}', which git cannot convert to UTF-8 here: only its date can be edited")]
+    CommitEncoding { hash: String, encoding: String },
     /// Not a hex object id.
     #[error("invalid commit hash '{hash}': {source}")]
     InvalidHash { hash: String, source: git2::Error },

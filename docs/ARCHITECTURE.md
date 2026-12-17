@@ -71,6 +71,7 @@ layers, each knowing only the ones below it:
 | `git/graph.rs` | classic lane engine; `compute_merge_points` (which merge brought a commit in) |
 | `git/tree_layout.rs` | gitk-style layout for the focused view |
 | `git/graph_engine.rs` | `GraphEngine` trait; `ClassicEngine`, `TreeEngine` |
+| `git/raw_commit.rs` | a commit as the bytes git stores: the fields a rewrite changes, the rest kept; messages and names in another encoding read through git |
 | `git/file_names.rs` | file names in patch text: the quotes and octal numbers git and libgit2 write for unusual names taken off, the path of a `diff --git` line |
 | `git/models.rs`, `git/error.rs` | plain types (`CommitInfo`, `FileStatus`, …); `git::Error` |
 | `app/state.rs` | the `App` struct, construction, cross-cutting helpers |
@@ -294,6 +295,14 @@ Rules that hold for all of them:
   something (`ConfirmAction::is_dangerous`) show DANGER and default to
   No. `--yes` skips the prompts and exists for scripts and tests.
 - The branch ref is moved last, after every new commit exists.
+- Edit and squash copy a commit above the changed one byte for byte, also
+  a message that is not UTF-8 and header lines of other tools
+  (`git/raw_commit.rs`). Only its parents are new, and its signature is
+  left out: it would not be valid. A commit on a side branch that does
+  not have the changed one keeps its hash.
+- The edited commit gets only the fields that were changed. When it names
+  another encoding than UTF-8, git converts the rest of its text with
+  them; where git cannot, only the date can be edited.
 - Preconditions are checked first and reported as a `git::Error`
   variant: clean working tree for a move, no merge commits in a squash,
   a contiguous range.

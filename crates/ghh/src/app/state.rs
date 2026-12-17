@@ -185,9 +185,8 @@ pub struct App {
     /// The add popup of the Repositories view: the path it was found
     /// for and what stands under the input for it (`refresh_path_offer`).
     pub add_offer: Option<(String, crate::app::features::input_history::Offer)>,
-    /// A move of a commit that is under way: the branch's tip before it
-    /// and what is done, for the undo entry when the rebase has ended.
-    pub move_before: Option<(String, String)>,
+    /// A move or a deletion of a commit that is under way.
+    pub(crate) move_before: Option<crate::app::features::move_commit::RebaseRun>,
     /// `Tab` on the subject line of a message: what was typed and which
     /// earlier subject is shown, between two Tabs.
     pub subject_tab: Option<(String, usize)>,
@@ -911,77 +910,27 @@ impl App {
             .collect();
     }
 
-    /// Replace the full commit list after a history-rewriting operation
-    /// (commit, squash, edit) and rebuild all derived state. Merge views,
-    /// collapsed merges and searches are put back as far as their commits
-    /// are still there; the result ends a status line (`restore_views`).
-    pub(crate) fn replace_commits(&mut self, commits: Vec<git::CommitInfo>) -> String {
-        self.replace_commits_moved(commits, None)
-    }
-
-    /// `replace_commits` after a rewrite that gave commits new hashes
-    /// and kept the order of the list. `moved`: the index in the new
-    /// list of the commit at an index of the old one. The merge of a
-    /// view is found again by it: an edit inside a merge view rewrites
-    /// that merge too, so its old hash is in no list any more.
-    pub(crate) fn replace_commits_moved(
-        &mut self,
-        commits: Vec<git::CommitInfo>,
-        moved: Option<&dyn Fn(usize) -> usize>,
-    ) -> String {
-        // Nothing to put back: the list is left as a rewrite always left
-        // it. During a load a search cannot run, and a start may wait.
-        let mut views = (!self.history_loading && self.session_pending.is_none())
-            .then(|| self.capture_session())
-            .filter(|views| views.has_views());
-        let moved_to: HashMap<String, usize> = match (views.as_mut(), moved) {
-            (Some(views), Some(moved)) => (views.list_hashes_mut())
-                .filter_map(|hash| Some((hash.clone(), moved(self.commit_position(hash)?))))
-                .collect(),
-            _ => HashMap::new(),
-        };
-        // The commits a rewrite did not touch keep their hash, and with
-        // it what was read for them.
+    /// For tests: put `commits` into the list as a finished load would.
+    #[cfg(test)]
+    pub(crate) fn replace_commits(&mut self, commits: Vec<git::CommitInfo>) {
         self.keep_commit_details();
         self.commits = commits;
         self.head_hash = git::head_commit_hash(&self.repo_path);
         self.ref_labels = git::load_ref_labels(&self.repo_path);
         self.reindex_commits();
         self.restore_commit_details();
-        self.details_kept.clear(); // the rewritten ones are gone
-        // Collapses, drill levels and search matches name commits of the
-        // old list.
+        self.details_kept.clear();
         self.collapsed_merges.clear();
         self.drill_stack.clear();
         self.search.clear_matches();
         self.search.filter_active = false;
         self.reset_graph_cache();
         self.visible = (0..self.commits.len())
-            .map(|idx| VisibleRow::Commit {
-                idx,
-                prefix_override: None,
-                depth: 0,
-            })
+            .map(|idx| VisibleRow::Commit { idx, prefix_override: None, depth: 0 })
             .collect();
         self.ensure_working_tree_row();
         self.refresh_working_tree();
-        let lost = match views {
-            Some(mut views) => {
-                for hash in views.list_hashes_mut() {
-                    let now = moved_to.get(hash.as_str()).and_then(|idx| self.commits.get(*idx));
-                    if let Some(commit) = now {
-                        hash.clone_from(&commit.hash);
-                    }
-                }
-                self.restore_views(&views, true)
-            }
-            None => String::new(),
-        };
-        // The rewrite changed hashes, so the selected commit's stats/diff
-        // caches no longer match — reload them or the details pane stays on
-        // its "Loading commit data..." placeholder forever.
         self.schedule_selected_stats_load();
-        lost
     }
 
     // ── App impl: performance statistics ────────────────

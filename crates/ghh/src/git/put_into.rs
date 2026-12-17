@@ -10,7 +10,7 @@
 //! Each commit gets the content `git rebase --autosquash` would give it.
 
 use crate::git::error::{Error, Result};
-use crate::git::history::chain_above;
+use crate::git::history::{Rewritten, chain_above, rewritten};
 use crate::git::raw_commit::RawCommit;
 use git2::build::TreeUpdateBuilder;
 use git2::{FileMode, Oid, Repository, Tree};
@@ -33,6 +33,7 @@ pub struct PutInto {
     pub commit: String,
     /// `HEAD` now.
     pub head: String,
+    pub rewritten: Rewritten,
 }
 
 /// A file of a tree: mode and blob.
@@ -98,7 +99,7 @@ pub fn put_staged_into(repo_path: &Path, target: &str, head: &str) -> Result<Put
     } else {
         repo.set_head_detached(new_head)?;
     }
-    Ok(PutInto { commit: commit.to_string(), head: new_head.to_string() })
+    Ok(PutInto { commit: commit.to_string(), head: new_head.to_string(), rewritten: rewritten(&copies) })
 }
 
 fn plan(repo: &Repository, repo_path: &Path, target: &str) -> Result<Plan> {

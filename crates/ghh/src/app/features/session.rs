@@ -2435,6 +2435,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// An edit of a commit below a collapsed merge, in a filtered list: the
+    /// merge has a new hash, is still collapsed, and the filter is on.
+    #[test]
+    fn an_edit_keeps_collapsed_merges_and_the_filter() {
+        let (mut app, dir) = fixture("edit-collapsed");
+        select(&mut app, "merge topic");
+        app.toggle_collapse();
+        let merge = hash_of(&app, "merge topic");
+        search(&mut app, "main");
+        app.toggle_search_filter();
+        select(&mut app, "main two");
+        let rows = app.visible.len();
+        app.enter_edit();
+        app.edit.as_mut().unwrap().message = "main two, edited".into();
+        app.execute_save_edit();
+        let now = hash_of(&app, "merge topic");
+        assert_ne!(now, merge);
+        assert_eq!(app.collapsed_merges.iter().collect::<Vec<_>>(), [&now]);
+        assert!(app.filter_applies());
+        assert_eq!(app.visible.len(), rows);
+        assert_eq!(app.selected_commit().map(|c| c.message.as_str()), Some("main two, edited"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// A squash inside a merge view: the commits below the range move
     /// up in the list, the merge of the view has a new hash, and the
     /// view is still the one of that merge.
@@ -2482,25 +2506,12 @@ mod tests {
         search(&mut app, "main");
         let before = found(&app);
         crate::git::refs::testing::commit(&dir, "n.txt", "newest");
-        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
-        assert_eq!(app.replace_commits(commits), "");
+        app.reload_after_rewrite("Committed.".into(), &Default::default(), None);
+        assert_eq!(app.status_message.as_deref(), Some("Committed."));
         assert!(app.collapsed_merges.contains(&merge));
         assert_eq!(found(&app), before);
         // The matches are those of the new list, one row further down.
         assert!(app.search.matches.iter().all(|idx| app.commits[*idx].message.contains("main")));
-
-        // The merge of a view is gone: the whole list, and it is said.
-        select(&mut app, "merge topic");
-        app.toggle_collapse();
-        app.drill_into_selected();
-        assert_eq!(app.drill_stack.len(), 1, "{:?}", app.status_message);
-        let commits: Vec<_> = (app.commits.iter())
-            .filter(|c| c.hash != merge)
-            .cloned()
-            .collect();
-        let lost = app.replace_commits(commits);
-        assert!(lost.contains("No longer there: the merge view"), "{lost}");
-        assert!(app.drill_stack.is_empty());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

@@ -7,7 +7,7 @@ use crate::git::error::{Error, Result};
 use crate::git::raw_commit::{RawCommit, Role, message_text};
 use crate::git::models::{CommitDetails, CommitInfo, CommitStats, RefKind, RefLabel};
 use chrono::{NaiveDate, NaiveDateTime};
-use git2::{Oid, Repository, Signature, Sort, Time};
+use git2::{Oid, Repository, Signature, Time};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
@@ -209,14 +209,6 @@ pub enum CommitSort {
 }
 
 impl CommitSort {
-    /// The same order for the libgit2 walk used when `git rev-list` fails.
-    fn libgit2_sorting(self) -> Sort {
-        match self {
-            Self::Topo => Sort::TOPOLOGICAL,
-            Self::Date => Sort::TOPOLOGICAL | Sort::TIME,
-        }
-    }
-
     /// The `git rev-list` flag that gives this order.
     fn rev_list_arg(self) -> &'static str {
         match self {
@@ -259,24 +251,17 @@ pub fn head_commit_hash(repo_path: &Path) -> Option<String> {
 
 // ── loading the commit list ──────────────────────────────────────────────────
 
-/// The whole history of `HEAD` in one blocking call, parents resolved. Used
-/// to reload the list after an action; startup uses
-/// [`load_commits_progressive`] directly. Empty on a branch without commits.
+/// The whole history of `HEAD` in one blocking call, parents resolved, for
+/// tests; ghh uses [`load_commits_progressive`] on a thread. Empty on a
+/// branch without commits.
+#[cfg(test)]
 pub fn load_commits(repo_path: &Path, sort: CommitSort) -> Result<Vec<CommitInfo>> {
-    let mut full_history = None;
-    if load_commits_progressive(repo_path, sort, &[], |commits, complete, _| {
-        if complete {
-            full_history = Some(commits);
-        }
+    let mut full_history = Vec::new();
+    load_commits_progressive(repo_path, sort, &[], |commits, _, _| {
+        full_history = commits;
         true
-    })
-    .is_ok()
-    {
-        return Ok(full_history.unwrap_or_default());
-    }
-    // The hybrid walk failed (no `git` to run, for one): walk with libgit2
-    // alone.
-    load_commits_limit_via_libgit2(repo_path, sort, None).map(|(commits, _)| commits)
+    })?;
+    Ok(full_history)
 }
 
 /// The list row of one commit plus the ids of its parents. Cheap fields
@@ -504,74 +489,6 @@ pub(crate) fn has_stable_commit_prefix(current: &[CommitInfo], next: &[CommitInf
             .iter()
             .zip(next)
             .all(|(current, next)| current.hash == next.hash)
-}
-
-/// Fallback loader: the same list from a libgit2 walk alone, no `git`
-/// process. Stops after `limit` commits when one is given; the flag says
-/// whether history went on past the limit. Parents outside the loaded part
-/// are left out of `parent_indices`.
-fn load_commits_limit_via_libgit2(
-    repo_path: &Path,
-    sort: CommitSort,
-    limit: Option<usize>,
-) -> Result<(Vec<CommitInfo>, bool)> {
-    let repo = Repository::discover(repo_path)?;
-    let mut revwalk = repo.revwalk()?;
-    revwalk.push_head()?;
-    revwalk.set_sorting(sort.libgit2_sorting())?;
-
-    let mut commits = Vec::new();
-    let mut commit_oids: Vec<Oid> = Vec::new();
-    let mut parent_oids: Vec<Vec<Oid>> = Vec::new();
-    let mut has_more = false;
-    for oid_result in revwalk {
-        if limit.is_some_and(|limit| commits.len() >= limit) {
-            has_more = true;
-            break;
-        }
-        let oid = oid_result?;
-        let commit = repo.find_commit(oid)?;
-        let author = commit.author();
-        let time = author.when();
-
-        let hash = oid.to_string();
-        let message = String::from_utf8_lossy(commit.summary_bytes().unwrap_or(b"")).into_owned();
-        let is_merge = commit.parent_count() > 1;
-        let commit_parent_oids: Vec<Oid> = commit.parent_ids().collect();
-
-        commits.push(CommitInfo {
-            hash,
-            message,
-            full_message: None,
-            author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
-            author_email: String::new(),
-            timestamp: time.seconds(),
-            offset_minutes: time.offset_minutes(),
-            parent_indices: Some(Vec::new()),
-            is_merge,
-            graph_prefix: String::new(),
-            graph_prefix_lanes: Vec::new(),
-        });
-        commit_oids.push(oid);
-        parent_oids.push(commit_parent_oids);
-    }
-
-    // Parents come after their children in the walk, so they can only be
-    // resolved once every row is known.
-    let oid_to_index: HashMap<Oid, usize> = commit_oids
-        .iter()
-        .enumerate()
-        .map(|(idx, oid)| (*oid, idx))
-        .collect();
-    for (idx, commit) in commits.iter_mut().enumerate() {
-        commit.parent_indices = Some(
-            parent_oids[idx]
-                .iter()
-                .filter_map(|oid| oid_to_index.get(oid).copied())
-                .collect(),
-        );
-    }
-    Ok((commits, has_more))
 }
 
 // ── one commit: details, file search ─────────────────────────────────────────
@@ -1025,6 +942,14 @@ pub(super) fn chain_above(repo_path: &Path, target: Oid, head: Oid) -> Result<Ve
     above.chain(std::iter::once(Ok(target))).collect()
 }
 
+/// What a rewrite made of the commits: old hash → the hash of the commit
+/// in its place now. Commits that are not in it are as they were.
+pub type Rewritten = HashMap<String, String>;
+
+pub(super) fn rewritten(copies: &HashMap<Oid, Oid>) -> Rewritten {
+    copies.iter().map(|(old, new)| (old.to_string(), new.to_string())).collect()
+}
+
 /// Rewrites one commit of the current branch: message, author name, author
 /// e-mail and date, each kept as it is when `None`. Every commit above it is
 /// recreated on top, byte for byte but for its parents and its signature,
@@ -1040,7 +965,7 @@ pub fn modify_commit(
     new_author_name: Option<&str>,
     new_author_email: Option<&str>,
     new_date: Option<&str>,
-) -> Result<()> {
+) -> Result<Rewritten> {
     let repo = Repository::discover(repo_path)?;
 
     let target_oid = repo
@@ -1105,7 +1030,7 @@ pub fn modify_commit(
         repo.set_head_detached(new_head_oid)?;
     }
 
-    Ok(())
+    Ok(rewritten(&oid_map))
 }
 
 /// Parse an edited date. Inputs without an explicit seconds part (HH:MM or
@@ -1161,7 +1086,7 @@ pub fn squash_commits(
     base_hash: &str,
     squash_hashes: &[String],
     message: &str,
-) -> Result<()> {
+) -> Result<Rewritten> {
     if squash_hashes.is_empty() {
         return Err(Error::NothingToSquash);
     }
@@ -1250,7 +1175,7 @@ pub fn squash_commits(
         repo.set_head_detached(new_head_oid)?;
     }
 
-    Ok(())
+    Ok(rewritten(&oid_map))
 }
 
 /// The newest and the oldest of the commits `selected`, which have to be
@@ -1534,7 +1459,7 @@ pub fn get_commit_patch(repo_path: &Path, hash: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CommitSort, Sort, has_stable_commit_prefix, parse_date_to_git_time};
+    use super::{CommitSort, has_stable_commit_prefix, parse_date_to_git_time};
 
     /// A commit-graph is usable when it is there and not switched off.
     /// The newest commits are read without one, newest first.
@@ -1917,11 +1842,8 @@ mod tests {
         // gitk passes no ordering flag and reorders git log itself; the result
         // matches --topo-order, so that is the default here.
         assert_eq!(CommitSort::default(), CommitSort::Topo);
-        assert_eq!(CommitSort::Topo.libgit2_sorting(), Sort::TOPOLOGICAL);
-        assert_eq!(
-            CommitSort::Date.libgit2_sorting(),
-            Sort::TOPOLOGICAL | Sort::TIME
-        );
+        assert_eq!(CommitSort::Topo.rev_list_arg(), "--topo-order");
+        assert_eq!(CommitSort::Date.rev_list_arg(), "--date-order");
     }
 
     /// Entered wall-clock time is interpreted in the commit's timezone, so

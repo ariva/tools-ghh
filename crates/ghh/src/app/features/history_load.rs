@@ -19,6 +19,9 @@ const INITIAL_PAGE_BATCH: usize = 500;
 /// Rows shown in date order while git cannot give the ordered list yet
 /// (`HistoryBatch::Provisional`).
 const PROVISIONAL_ROWS: usize = 500;
+/// How long an action waits for the list it made ghh load again. Tests
+/// wait for all of it.
+const SHORT_LOAD: Duration = if cfg!(test) { Duration::from_secs(30) } else { Duration::from_millis(100) };
 /// How the status line begins when a load ends. The session restore that
 /// follows in the same turn finds that message by it and says it again.
 pub(crate) const LOADED_PREFIX: &str = "Full history loaded in ";
@@ -133,6 +136,23 @@ impl App {
         self.maybe_finish_net_job();
         // What the load and the session say below is the commit list's.
         let (view_before, said_before) = (self.current_view(), self.status_message.clone());
+        self.take_history_batch();
+        self.maybe_finish_history_count_load();
+        self.maybe_finish_commit_graph_warmup();
+        self.maybe_restore_session_late();
+        self.maybe_finish_file_search();
+        self.keep_list_status_for_the_list(view_before, said_before);
+        // After it: what a job says is said in the view the user is in,
+        // not kept for the commit list.
+        self.maybe_finish_staging_job();
+        self.maybe_finish_details();
+        // Last: the patches read above are what the picks wait for.
+        self.restore_picked_files();
+        self.maybe_finish_line_origin();
+    }
+
+    /// Put the next batch of the loader into the list, if one is there.
+    fn take_history_batch(&mut self) {
         // The receiver is taken out and put back while the load goes on;
         // leaving it out (full batch, error) is what ends the polling.
         if let Some(rx) = self.initial_history_loader_rx.take() {
@@ -154,10 +174,10 @@ impl App {
                         commits,
                         "startup.history.chunk.provisional.ui_apply",
                     );
-                    self.status_message = Some(format!(
+                    self.status_message = Some(self.loading_status(format!(
                         "No commit-graph yet: git is ordering the whole history. Meanwhile the newest {} commits, by date.",
                         count_text(self.commits.len())
-                    ));
+                    )));
                     // How many commits git has to order, for the status line.
                     self.spawn_history_count_loader();
                     self.preload_details();
@@ -169,10 +189,10 @@ impl App {
                         commits,
                         "startup.history.chunk.first_page.ui_apply",
                     );
-                    self.status_message = Some(format!(
+                    self.status_message = Some(self.loading_status(format!(
                         "Loaded {} commits, loading more...",
                         count_text(self.commits.len())
-                    ));
+                    )));
                     // Count the whole history on the side while the rest loads.
                     self.spawn_history_count_loader();
                     // The first rows are on screen: read what is behind them.
@@ -185,10 +205,10 @@ impl App {
                         commits,
                         "startup.history.chunk.initial_5000.ui_apply",
                     );
-                    self.status_message = Some(format!(
+                    self.status_message = Some(self.loading_status(format!(
                         "Loaded {} commits, loading more...",
                         count_text(self.commits.len())
-                    ));
+                    )));
                     self.initial_history_loader_rx = Some(rx);
                 }
                 Ok(Ok(HistoryBatch::Full(
@@ -243,7 +263,9 @@ impl App {
                 Ok(Err(err)) => {
                     self.history_loading = false;
                     tracing::warn!("history load failed: {err}");
-                    self.status_message = Some(format!("Error loading history: {err}"));
+                    // Said once: not again after the next load.
+                    let result = self.result_after_reload.take().map_or(String::new(), |result| format!("{result}  |  "));
+                    self.status_message = Some(format!("{result}Error loading history: {err}"));
                 }
                 // Nothing new yet: keep waiting.
                 Err(TryRecvError::Empty) => {
@@ -256,18 +278,12 @@ impl App {
                 }
             }
         }
-        self.maybe_finish_history_count_load();
-        self.maybe_finish_commit_graph_warmup();
-        self.maybe_restore_session_late();
-        self.maybe_finish_file_search();
-        self.keep_list_status_for_the_list(view_before, said_before);
-        // After it: what a job says is said in the view the user is in,
-        // not kept for the commit list.
-        self.maybe_finish_staging_job();
-        self.maybe_finish_details();
-        // Last: the patches read above are what the picks wait for.
-        self.restore_picked_files();
-        self.maybe_finish_line_origin();
+    }
+
+    /// The status message while the rest loads: what the action that
+    /// caused the reload did stays; the status bar adds the progress.
+    fn loading_status(&self, progress: String) -> String {
+        self.result_after_reload.clone().unwrap_or(progress)
     }
 
     /// Switch between topological and strict-date ordering (gitk's "Strictly
@@ -294,9 +310,13 @@ impl App {
         self.keep_commit_details();
         // Drop the whole list: the new one may share no prefix with the old
         // one, so `apply_progressive_commits` must start from empty.
-        self.commits.clear();
-        self.reindex_commits();
-        self.visible.clear();
+        // Freeing over a million entries takes a while: not on this thread.
+        let old = (
+            std::mem::take(&mut self.commits),
+            std::mem::take(&mut self.commit_index),
+            std::mem::take(&mut self.visible),
+        );
+        thread::spawn(move || drop(old));
         self.collapsed_merges.clear();
         self.collapsed_hidden_flags.clear();
         self.drill_stack.clear();
@@ -319,6 +339,55 @@ impl App {
         ));
         self.refresh_working_tree();
         self.status_message = Some(status);
+    }
+
+    /// Load the list again after ghh changed the history (edit, squash,
+    /// move, commit ...); `result` is what the status line says about it.
+    /// `rewritten`: old hash → new hash, so that merge views, collapsed
+    /// merges and the cursor are found again. `cursor`: the commit to go
+    /// to in the new list; `None`: the one selected now. Last step of an
+    /// action: it has left its mode, and the status line is set here.
+    pub(crate) fn reload_after_rewrite(
+        &mut self,
+        result: String,
+        rewritten: &git::Rewritten,
+        cursor: Option<String>,
+    ) {
+        self.start_reload_after_rewrite(result, rewritten, cursor);
+        // A short history is in before the next frame: no empty list
+        // flashes up. On a long one the first rows are.
+        let deadline = Instant::now() + SHORT_LOAD;
+        while self.history_loading && Instant::now() < deadline {
+            self.take_history_batch();
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.maybe_restore_session_late();
+    }
+
+    fn start_reload_after_rewrite(
+        &mut self,
+        result: String,
+        rewritten: &git::Rewritten,
+        cursor: Option<String>,
+    ) {
+        self.result_after_reload = Some(result.clone());
+        self.reload_history(result);
+        // The places kept for the new list, by the hashes it has.
+        let kept = (self.session_pending.iter_mut().flat_map(|session| session.list_hashes_mut()))
+            .chain(self.pending_reselect_hash.iter_mut())
+            .chain(self.session_cursor_home.iter_mut());
+        for hash in kept {
+            if let Some(now) = rewritten.get(hash.as_str()) {
+                hash.clone_from(now);
+            }
+        }
+        if cursor.is_some() {
+            if let Some(session) = self.session_pending.as_mut() {
+                session.selected_commit.clone_from(&cursor);
+            }
+            self.session_cursor_home.clone_from(&cursor);
+            self.pending_reselect_hash = cursor;
+        }
     }
 
     /// The rows of `HistoryBatch::Provisional` leave the list, so that the
@@ -353,6 +422,16 @@ impl App {
             // Row space, not commit index: the two differ under a mask or
             // with the working tree row on top.
             self.select_commit_idx(idx);
+            // Scrolled as it was, when the rows are the plain list; the
+            // others get theirs with the views.
+            if let Some(session) = self.session_pending.as_ref()
+                && self.session_from_reload
+                && session.merge_views.is_empty()
+                && session.collapsed_merges.is_empty()
+                && !session.search.filter
+            {
+                *self.list_state.offset_mut() = session.list_offset.min(self.visible.len().saturating_sub(1));
+            }
             self.pending_reselect_hash = None;
             self.schedule_selected_stats_load();
         } else if !self.history_loading {
@@ -424,10 +503,13 @@ impl App {
         match rx.try_recv() {
             Ok(Ok(Some(duration))) => {
                 self.push_perf_metric("startup.history.commit_graph_warmup", duration);
-                self.status_message = Some(format!(
-                    "Future history startup optimized in {:.1}s.",
-                    crate::app::state::shown(duration).as_secs_f64()
-                ));
+                // In place of the load time only, not of what an action said.
+                if self.status_message.as_ref().is_none_or(|said| said.starts_with(LOADED_PREFIX)) {
+                    self.status_message = Some(format!(
+                        "Future history startup optimized in {:.1}s.",
+                        crate::app::state::shown(duration).as_secs_f64()
+                    ));
+                }
             }
             Ok(Ok(None)) | Ok(Err(_)) | Err(TryRecvError::Disconnected) => {}
             Err(TryRecvError::Empty) => self.commit_graph_warmup_rx = Some(rx),
@@ -3679,6 +3761,74 @@ mod reload_tests {
             assert_eq!(subjects(&app), ["main two", "root"]);
             assert_eq!(app.selected_commit().unwrap().message, "root");
         }
+        cleanup(&mut app, &dir);
+    }
+
+    /// The reload after a rewrite of a long history: what was done can be
+    /// read while the rest loads, the cursor is on the new commit with the
+    /// first rows, and the next rewrite waits.
+    #[test]
+    fn a_rewrite_is_said_and_shown_while_the_rest_loads() {
+        use super::HistoryBatch;
+        let dir = repo("rewrite-long");
+        commit(&dir, "new.txt", "newest");
+        let mut app = open(&dir);
+        app.select_commit_idx(1);
+        let old = app.selected_hash().unwrap();
+        let rewritten = git::modify_commit(&dir, &old, Some("edited"), None, None, None).unwrap();
+        assert_eq!(rewritten.len(), 2, "the commit and the one above it");
+        app.start_reload_after_rewrite("Edited.".into(), &rewritten, None);
+        assert!(app.history_loading);
+        assert_eq!(app.status_message.as_deref(), Some("Edited."));
+
+        // The loader by hand: the first rows, then all.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.initial_history_loader_rx = Some(rx);
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        tx.send(Ok(HistoryBatch::FirstPage(commits.clone(), Duration::ZERO, Default::default()))).unwrap();
+        app.maybe_finish_history_load();
+        assert_eq!(app.status_message.as_deref(), Some("Edited."));
+        assert_eq!(app.selected_hash().as_ref(), rewritten.get(&old));
+        assert_eq!(app.selected_commit().unwrap().message, "edited");
+        press(&mut app, KeyCode::Char('e'));
+        assert_eq!(app.status_message.as_deref(), Some("History still loading. Wait before editing commits."));
+
+        tx.send(Ok(HistoryBatch::Full(commits, Duration::ZERO, Duration::ZERO, Default::default(), None))).unwrap();
+        app.maybe_finish_history_load();
+        assert!(!app.history_loading && app.session_pending.is_none());
+        assert_eq!(app.status_message.as_deref(), Some("Edited."));
+        assert_eq!(app.selected_hash().as_ref(), rewritten.get(&old));
+
+        // A load that fails: what was done is said with it, once.
+        app.start_reload_after_rewrite("Edited again.".into(), &Default::default(), None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.initial_history_loader_rx = Some(rx);
+        tx.send(Err("no luck".into())).unwrap();
+        app.take_history_batch();
+        assert_eq!(app.status_message.as_deref(), Some("Edited again.  |  Error loading history: no luck"));
+        assert_eq!(app.result_after_reload, None);
+        cleanup(&mut app, &dir);
+    }
+
+    /// `U` while the list still loads after the rewrite: the old history
+    /// is back, in git and in the list.
+    #[test]
+    fn a_rewrite_is_undone_while_the_list_still_loads() {
+        let dir = repo("rewrite-undo-loading");
+        let mut app = open(&dir);
+        let before = git::head_commit_hash(&dir);
+        let old = app.commits[1].hash.clone();
+        let rewritten = git::modify_commit(&dir, &old, Some("edited"), None, None, None).unwrap();
+        app.record_rewrite(before.clone(), "Edited commit".into());
+        app.start_reload_after_rewrite("Edited.".into(), &rewritten, None);
+        assert!(app.history_loading);
+        press(&mut app, KeyCode::Char('U'));
+        press(&mut app, KeyCode::Char('y'));
+        finish_loading(&mut app);
+        assert_eq!(git::head_commit_hash(&dir), before, "{:?}", app.status_message);
+        assert_eq!(subjects(&app), ["main two", "root"]);
+        let said = app.status_message.clone().unwrap_or_default();
+        assert!(said.starts_with("Undone"), "{said}");
         cleanup(&mut app, &dir);
     }
 

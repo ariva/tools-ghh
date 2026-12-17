@@ -130,6 +130,14 @@ once, even on a repository with hundreds of thousands of commits
    (`rev-list --count`) so the total is known early, one writes git's
    commit-graph file so the next start is faster.
 
+A reload runs the same loader (`reload_history`). After a rewrite made in
+ghh (edit, squash, move, delete, `A`, `m`, commit) it is
+`reload_after_rewrite`: merge views, collapsed merges and the cursor are
+kept by hash, so they are first translated with the map old hash → new
+hash the rewrite returns (`git::Rewritten`; for a rebase `git::replayed`
+pairs them by order). It then waits up to 100 ms for the load, so a short
+history is complete in the next frame and no empty list flashes up.
+
 The ordered walk (`rev-list --topo-order`) prints its first line at once
 only when the repository has a commit-graph. Without one git walks the
 whole history first: ten seconds on the Linux kernel (1.5 million

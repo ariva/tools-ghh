@@ -333,47 +333,19 @@ impl App {
         // Tip before the rewrite: what `U` (undo) goes back to.
         let before = git::head_commit_hash(&self.repo_path);
         match git::squash_commits(&self.repo_path, &base_hash, &squash_hashes, &message) {
-            Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {
-                Ok(commits) => {
-                    self.record_rewrite(before, format!("Squashed {} commits", n + 1));
-                    // The squashed commit sits where the newest commit of
-                    // the range was: n commits above the oldest one.
-                    let oldest = (self.squash.as_ref()).map(|sq| {
-                        (sq.squash_set.iter().copied())
-                            .chain(std::iter::once(sq.base_idx))
-                            .max()
-                            .unwrap_or(sq.base_idx)
-                    });
-                    let squashed_idx = oldest.map_or(0, |oldest| oldest.saturating_sub(n));
-                    // Where a commit of the old list is now: the range
-                    // is one commit, what is below it moved up by n.
-                    let moved = move |idx: usize| match oldest {
-                        Some(oldest) if idx > oldest => idx - n,
-                        _ => idx.min(squashed_idx),
-                    };
-                    let as_expected = oldest.is_some() && commits.len() + n == self.commits.len();
-                    let lost = self.replace_commits_moved(
-                        commits,
-                        as_expected.then_some(&moved as &dyn Fn(usize) -> usize),
-                    );
-                    // A commit index, not a row: the "Uncommitted changes"
-                    // row and a collapsed merge shift the rows.
-                    self.select_commit_idx(squashed_idx.min(self.commits.len().saturating_sub(1)));
-                    self.status_message = Some(format!(
-                        "Squashed {} commit{} successfully.{lost}",
-                        n,
-                        if n == 1 { "" } else { "s" }
-                    ));
-                    self.event_bus.emit(AppEvent::Action {
-                        kind: ActionKind::CommitSquashed { count: n },
-                        screen: self.current_screen(),
-                        at: EventTime::now(),
-                    });
-                }
-                Err(e) => {
-                    self.status_message = Some(format!("Squashed but reload failed: {e}"));
-                }
-            },
+            Ok(rewritten) => {
+                self.record_rewrite(before, format!("Squashed {} commits", n + 1));
+                self.squash = None;
+                self.nav.reset(Mode::Normal);
+                let said = format!("Squashed {n} commit{} successfully.", if n == 1 { "" } else { "s" });
+                let cursor = rewritten.get(&base_hash).cloned();
+                self.reload_after_rewrite(said, &rewritten, cursor);
+                self.event_bus.emit(AppEvent::Action {
+                    kind: ActionKind::CommitSquashed { count: n },
+                    screen: self.current_screen(),
+                    at: EventTime::now(),
+                });
+            }
             Err(e) => {
                 self.status_message = Some(format!("Squash error: {e}"));
             }

@@ -128,22 +128,12 @@ impl App {
             .and_then(|branch| git::upstream_of(&repo, branch))
             .filter(|name| git::is_ancestor(&repo, &hash, &format!("refs/remotes/{name}")))
             .map_or(String::new(), |name| format!(" {name} still has the old one: w pushes."));
-        let lost = match git::load_commits(&repo, self.commit_sort) {
-            Ok(commits) => {
-                // The order of the list stays: every commit is where it was.
-                let same_order = commits.len() == self.commits.len();
-                self.replace_commits_moved(commits, same_order.then_some(&|idx: usize| idx))
-            }
-            Err(error) => format!(" Reload failed: {error}"),
-        };
-        if let Some(idx) = self.commit_position(&done.commit) {
-            self.select_commit_idx(idx);
-        }
-        self.status_message = Some(format!(
-            "Staged changes put into {}: it is {} now.{differs} U: undo{lost}",
+        let said = format!(
+            "Staged changes put into {}: it is {} now.{differs} U: undo",
             short(&hash),
             short(&done.commit),
-        ));
+        );
+        self.reload_after_rewrite(said, &done.rewritten, Some(done.commit));
         self.event_bus.emit(AppEvent::Action {
             kind: ActionKind::CommitModified,
             screen: self.current_screen(),

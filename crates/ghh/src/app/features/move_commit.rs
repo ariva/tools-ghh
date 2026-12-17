@@ -9,6 +9,20 @@ use crate::app::models::{ConfirmAction, Mode, MoveState, VisibleRow};
 use crate::git::{self, RebaseOutcome};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+const CONFLICT_SAID: &str = "Rebase in progress — fix conflicts, stage them, then E: continue / abort.";
+
+/// A rebase of ghh, kept until it has ended: it may stop on a conflict first.
+pub(crate) struct RebaseRun {
+    /// The branch's tip before it, and what is done: for the undo entry.
+    before: String,
+    what: String,
+    /// The commit below the run, and what is picked on it, oldest first.
+    base: Option<String>,
+    todo: Vec<String>,
+    /// The commit moved or deleted: where the cursor was.
+    commit: String,
+}
+
 impl App {
     /// Row content while a move is previewed (identity otherwise).
     pub(crate) fn display_idx(&self, idx: usize) -> usize {
@@ -161,21 +175,19 @@ impl App {
     /// HEAD, picking `todo` (oldest first). Ends move mode whatever
     /// happens; a conflict leaves the rebase open and asks what to do.
     pub(crate) fn execute_move(&mut self, lowest_hash: String, todo: Vec<String>) {
-        // The moved commit sits on the selected row in the preview: the
-        // same row holds it after the reload.
-        let row = self.list_state.selected();
-        // For the undo: where the branch is now, and what is done. Kept
-        // until the rebase ends — it may stop on a conflict first.
-        self.move_before = git::head_commit_hash(&self.repo_path)
-            .map(|before| (before, format!("Moved {}", self.move_summary())));
+        let commit = (self.move_state.as_ref())
+            .map_or_else(|| lowest_hash.clone(), |m| self.commits[m.chain[m.from]].hash.clone());
+        self.move_before = git::head_commit_hash(&self.repo_path).map(|before| RebaseRun {
+            before,
+            what: format!("Moved {}", self.move_summary()),
+            base: git::parent_of(&self.repo_path, &lowest_hash),
+            todo: todo.clone(),
+            commit,
+        });
         self.move_state = None;
         self.nav.reset(Mode::Normal);
         let result = git::move_commit(&self.repo_path, &lowest_hash, &todo);
         self.after_rebase_step(result, "Commit moved.", "Move");
-        if row.is_some() && !self.visible.is_empty() {
-            self.list_state
-                .select(row.map(|r| r.min(self.visible.len() - 1)));
-        }
     }
 
     // ── App impl: delete a commit ────────────────────────────────────────
@@ -270,18 +282,17 @@ impl App {
     /// the commit, picking only `todo` (the commits above it, oldest
     /// first). A conflict leaves the rebase open and asks, as a move.
     pub(crate) fn execute_delete_commit(&mut self, hash: String, todo: Vec<String>) {
-        // The row keeps the cursor: the commit below moves up into it.
-        let row = self.list_state.selected();
         let what = git::commit_summary(&self.repo_path, &hash)
             .unwrap_or_else(|| hash[..hash.len().min(7)].to_string());
-        self.move_before =
-            git::head_commit_hash(&self.repo_path).map(|before| (before, format!("Deleted {what}")));
+        self.move_before = git::head_commit_hash(&self.repo_path).map(|before| RebaseRun {
+            before,
+            what: format!("Deleted {what}"),
+            base: git::parent_of(&self.repo_path, &hash),
+            todo: todo.clone(),
+            commit: hash.clone(),
+        });
         let result = git::move_commit(&self.repo_path, &hash, &todo);
         self.after_rebase_step(result, "Commit deleted.", "Delete");
-        if row.is_some() && !self.visible.is_empty() {
-            self.list_state
-                .select(row.map(|r| r.min(self.visible.len() - 1)));
-        }
     }
 
     /// Yes/No from the conflict popup.
@@ -290,14 +301,13 @@ impl App {
             let result = git::rebase_continue(&self.repo_path);
             self.after_rebase_step(result, "Rebase completed.", "Rebase");
         } else {
-            // Nothing was rewritten: nothing to undo.
-            self.move_before = None;
+            // Nothing was rewritten: nothing to undo, the cursor goes back.
+            let cursor = self.move_before.take().map(|run| run.commit);
             let message = match git::rebase_abort(&self.repo_path) {
                 Ok(()) => "Rebase aborted — original history restored.".to_string(),
                 Err(e) => format!("Abort failed: {e}"),
             };
-            self.reload_after_rebase();
-            self.status_message = Some(message);
+            self.reload_after_rewrite(message, &Default::default(), cursor);
         }
     }
 
@@ -308,14 +318,27 @@ impl App {
     fn after_rebase_step(&mut self, result: git::Result<RebaseOutcome>, done: &str, failed: &str) {
         match result {
             Ok(RebaseOutcome::Done) => {
-                if let Some((before, what)) = self.move_before.take() {
-                    self.record_rewrite(Some(before), what);
+                let mut rewritten = git::Rewritten::default();
+                let mut cursor = None;
+                if let Some(run) = self.move_before.take() {
+                    rewritten = git::replayed(&self.repo_path, run.base.as_deref(), &run.todo);
+                    // A deleted commit: the one below it moves up into
+                    // its row; below the first commit there is none.
+                    let deleted = !run.todo.contains(&run.commit);
+                    cursor = match (deleted, run.base) {
+                        (true, Some(below)) => Some(below),
+                        (true, None) => run.todo.first().and_then(|oldest| rewritten.get(oldest).cloned()),
+                        (false, _) => rewritten.get(&run.commit).cloned(),
+                    };
+                    self.record_rewrite(Some(run.before), run.what);
                 }
-                self.reload_after_rebase();
-                self.status_message = Some(format!("{done} U: undo"));
+                // Nothing known about the new commits: the newest one.
+                let cursor = cursor.or_else(|| git::head_commit_hash(&self.repo_path));
+                self.reload_after_rewrite(format!("{done} U: undo"), &rewritten, cursor);
             }
             Ok(RebaseOutcome::Conflict(stopped_at)) => {
-                self.reload_after_rebase();
+                let head = git::head_commit_hash(&self.repo_path);
+                self.reload_after_rewrite(CONFLICT_SAID.into(), &Default::default(), head);
                 self.open_move_conflict(stopped_at);
             }
             Err(e) => {
@@ -328,25 +351,11 @@ impl App {
     /// The conflict question: continue the rebase or abort it. `stopped_at`
     /// names where it stopped, for the popup text.
     fn open_move_conflict(&mut self, stopped_at: String) {
-        self.status_message = Some(
-            "Rebase in progress — fix conflicts, stage them, then E: continue / abort.".into(),
-        );
+        self.status_message = Some(CONFLICT_SAID.into());
         self.nav.push(Mode::Confirm(
             ConfirmAction::MoveConflict { stopped_at },
             true,
         ));
-    }
-
-    /// Load the list again after the rebase changed (or restored) history.
-    fn reload_after_rebase(&mut self) {
-        match git::load_commits(&self.repo_path, self.commit_sort) {
-            Ok(commits) => {
-                // Nothing to say: a move leaves every merge as it is, so
-                // no view or collapsed merge is lost by it.
-                self.replace_commits(commits);
-            }
-            Err(e) => self.status_message = Some(format!("Reload failed: {e}")),
-        }
     }
 }
 
@@ -533,6 +542,50 @@ mod tests {
         press(&mut app, KeyCode::Char('E'));
         assert!(matches!(app.mode(), Mode::Normal));
         assert_eq!(app.status_message, None);
+        cleanup(&dir);
+    }
+
+    /// The cursor is on the moved commit, which has a new hash; after a
+    /// deletion on the commit that moved up into the row. A collapsed
+    /// merge below stays collapsed.
+    #[test]
+    fn the_cursor_finds_its_commit_after_a_move_and_a_deletion() {
+        let dir = repo_with_merge("move-cursor", 4);
+        let mut app = open(&dir);
+        select(&mut app, "merge topic");
+        app.toggle_collapse();
+        let collapsed = app.collapsed_merges.clone();
+        assert_eq!(collapsed.len(), 1);
+        select(&mut app, "work 3");
+        for code in [KeyCode::Char('E'), KeyCode::Down, KeyCode::Enter, KeyCode::Char('y')] {
+            press(&mut app, code);
+        }
+        assert_eq!(log(&dir)[..4], ["work 4", "work 2", "work 3", "work 1"]);
+        assert_eq!(status(&app), "Commit moved. U: undo");
+        assert_eq!((selected_subject(&app).as_ref(), app.selected_commit_index()), ("work 3", Some(2)));
+        assert_eq!(app.collapsed_merges, collapsed);
+
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(log(&dir)[..3], ["work 4", "work 2", "work 1"]);
+        assert_eq!(status(&app), "Commit deleted. U: undo");
+        assert_eq!((selected_subject(&app).as_ref(), app.selected_commit_index()), ("work 1", Some(2)));
+        assert_eq!(app.collapsed_merges, collapsed);
+        cleanup(&dir);
+    }
+
+    /// Which commit became which is known only when git picked them all.
+    #[test]
+    fn a_commit_git_left_out_leaves_no_wrong_pairs() {
+        let dir = repo_with_merge("move-replayed", 2);
+        let head = git::head_commit_hash(&dir).unwrap();
+        let below = git::parent_of(&dir, &head).unwrap();
+        let base = git::parent_of(&dir, &below).unwrap();
+        let todo = vec![below, head];
+        let same = git::replayed(&dir, Some(&base), &todo);
+        assert_eq!(same, todo.iter().map(|h| (h.clone(), h.clone())).collect());
+        let three = [vec!["gone".to_string()], todo].concat();
+        assert!(git::replayed(&dir, Some(&base), &three).is_empty());
         cleanup(&dir);
     }
 

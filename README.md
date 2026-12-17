@@ -841,6 +841,11 @@ for it.
   view.`). The same after another order (`O`), a pull or a branch switch,
   and after an edit, a squash, a move or a commit made in ghh. Moved in the
   list while it loaded: your place is kept instead.
+- After an edit, a squash, a move, `D`, `A`, `m` or a commit the list is
+  loaded again in the background too. In a very large repository the first
+  rows and what was done are there at once and the rest follows; the next
+  change of the history waits for it (`History still loading. Wait before
+  ...`), everything else works.
 - The list is not replaced under you: with a rebase running in another
   terminal HEAD moves many times, and you decide when to look.
 - `watch_reload: true` in the settings (Options view: "Reload the list when

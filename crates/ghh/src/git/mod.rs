@@ -32,13 +32,15 @@ pub use hunks::discard_hunk;
 pub use graph::{compute_merge_points, find_branch_commit_indices};
 pub use graph_engine::{ClassicEngine, GraphEngine, GraphEngineKind, TreeEngine};
 pub use commit_reader::set_history_reader_libgit2;
+#[cfg(test)]
+pub use history::load_commits;
 pub use history::{
     CommitSort, ProgressiveLoadTimings, commit_graph_usable, count_head_commits,
     ensure_commit_graph, load_newest_commits,
     file_status_in_commit, first_matching_path, get_commit_author_email, get_commit_author_name, get_commit_details, get_commit_diff,
     get_commit_full_message,
-    get_commit_patch, get_commit_stats, head_commit_hash, list_repo_files, load_commits,
-    load_commits_progressive, load_ref_labels, matching_commit_hashes_for_file, FileSearch, modify_commit,
+    get_commit_patch, get_commit_stats, head_commit_hash, list_repo_files,
+    load_commits_progressive, load_ref_labels, matching_commit_hashes_for_file, FileSearch, Rewritten, modify_commit,
     populate_commit_parents, squash_commits,
 };
 pub use line_origin::{Before, LineOrigin, LineOriginSearch};
@@ -68,7 +70,8 @@ pub use remote::{
     RemoteTagHashes, remote_object, remote_tags, split_remote_branch,
 };
 pub use reorder::{
-    RebaseOutcome, movable_chain, move_commit, rebase_abort, rebase_continue, rebase_in_progress,
+    RebaseOutcome, movable_chain, move_commit, parent_of, rebase_abort, rebase_continue,
+    rebase_in_progress, replayed,
 };
 pub use staging::{
     amend_staged, last_commit,

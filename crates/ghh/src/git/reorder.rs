@@ -108,6 +108,28 @@ pub fn move_commit(repo_path: &Path, lowest_hash: &str, todo: &[String]) -> Resu
     outcome(repo_path, output?)
 }
 
+/// The parent of a commit; `None`: it is the first of its history.
+pub fn parent_of(repo_path: &Path, hash: &str) -> Option<String> {
+    let repo = Repository::discover(repo_path).ok()?;
+    let commit = repo.revparse_single(hash).ok()?.peel_to_commit().ok()?;
+    commit.parent_id(0).ok().map(|id| id.to_string())
+}
+
+/// What a finished rebase made of `todo` (oldest first), picked on `base`.
+/// Empty when git left one out, because its change was there already:
+/// which one is which is not known then.
+pub fn replayed(repo_path: &Path, base: Option<&str>, todo: &[String]) -> super::Rewritten {
+    let count = format!("--max-count={}", todo.len() + 1);
+    let Ok(now) = super::staging::cli(repo_path, &["rev-list", &count, "HEAD"]) else {
+        return Default::default();
+    };
+    let now: Vec<&str> = now.lines().collect();
+    if now.get(todo.len()).copied() != base {
+        return Default::default();
+    }
+    todo.iter().rev().cloned().zip(now.iter().map(|hash| hash.to_string())).collect()
+}
+
 /// Go on with a stopped rebase after the conflict was resolved and
 /// staged. Still unresolved, or the next commit conflicts too: `Conflict`
 /// again.

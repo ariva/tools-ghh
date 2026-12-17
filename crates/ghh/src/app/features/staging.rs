@@ -2430,17 +2430,14 @@ impl App {
             .and_then(|branch| git::upstream_of(&repo, branch))
             .filter(|name| git::is_ancestor(&repo, &before, &format!("refs/remotes/{name}")))
             .map_or(String::new(), |name| format!(" {name} still has the old one: w pushes."));
-        let lost = match git::load_commits(&repo, self.commit_sort) {
-            Ok(commits) => self.replace_commits(commits),
-            Err(_) => String::new(),
-        };
         self.staging = None;
         self.nav.reset(Mode::Normal);
-        self.status_message = Some(format!(
-            "Staged changes put into the last commit: {} is {} now.{differs} U: undo{lost}",
+        let said = format!(
+            "Staged changes put into the last commit: {} is {} now.{differs} U: undo",
             short(&before),
             short(&after),
-        ));
+        );
+        self.reload_after_rewrite(said, &git::Rewritten::from([(before, after)]), None);
         self.event_bus.emit(AppEvent::Action {
             kind: ActionKind::CommitCreated,
             screen: self.current_screen(),
@@ -2468,15 +2465,14 @@ impl App {
         let before = git::head_commit_hash(&self.repo_path);
         match git::commit_staged(&self.repo_path, &msg) {
             Ok(()) => {
+                // From the newest commit the cursor goes to the new one.
+                let on_newest = self.drill_stack.is_empty() && self.selected_commit().map(|c| &c.hash) == before.as_ref();
                 let undo = if self.record_commit(before) { " U: undo" } else { "" };
                 self.remember_message(&msg);
-                let lost = match git::load_commits(&self.repo_path, self.commit_sort) {
-                    Ok(commits) => self.replace_commits(commits),
-                    Err(_) => String::new(),
-                };
                 self.staging = None;
                 self.nav.reset(Mode::Normal);
-                self.status_message = Some(format!("Committed successfully.{undo}{lost}"));
+                let cursor = on_newest.then(|| git::head_commit_hash(&self.repo_path)).flatten();
+                self.reload_after_rewrite(format!("Committed successfully.{undo}"), &Default::default(), cursor);
                 self.event_bus.emit(AppEvent::Action {
                     kind: ActionKind::CommitCreated,
                     screen: self.current_screen(),

@@ -273,30 +273,18 @@ impl App {
             changed(&edit.author_email, &shown.author_email).as_deref(),
             changed(&edit.date, &shown.date).as_deref(),
         ) {
-            Ok(()) => match git::load_commits(&self.repo_path, self.commit_sort) {
-                Ok(commits) => {
-                    let edited = &commit_hash[..7.min(commit_hash.len())];
-                    self.record_rewrite(before, format!("Edited commit {edited}"));
-                    // An edit keeps the order of the list: same commit
-                    // index, for the edited commit and for the merge of
-                    // a view it is in.
-                    let same_order = commits.len() == self.commits.len();
-                    let lost = self
-                        .replace_commits_moved(commits, same_order.then_some(&|idx: usize| idx));
-                    // Not the same row: a collapsed merge or a merge
-                    // view that is gone shifts the rows.
-                    self.select_commit_idx(commit_idx.min(self.commits.len().saturating_sub(1)));
-                    self.status_message = Some(format!("Commit modified successfully.{lost}"));
-                    self.event_bus.emit(AppEvent::Action {
-                        kind: ActionKind::CommitModified,
-                        screen: self.current_screen(),
-                        at: EventTime::now(),
-                    });
-                }
-                Err(e) => {
-                    self.status_message = Some(format!("Modified but reload failed: {e}"));
-                }
-            },
+            Ok(rewritten) => {
+                let edited = &commit_hash[..7.min(commit_hash.len())];
+                self.record_rewrite(before, format!("Edited commit {edited}"));
+                self.nav.reset(Mode::Normal);
+                let cursor = rewritten.get(&commit_hash).cloned();
+                self.reload_after_rewrite("Commit modified successfully.".into(), &rewritten, cursor);
+                self.event_bus.emit(AppEvent::Action {
+                    kind: ActionKind::CommitModified,
+                    screen: self.current_screen(),
+                    at: EventTime::now(),
+                });
+            }
             Err(e) => {
                 self.status_message = Some(format!("Error: {e}"));
             }

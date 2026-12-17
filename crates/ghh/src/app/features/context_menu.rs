@@ -388,6 +388,10 @@ impl App {
             // The commit list has "Copy diff/patch" among those.
             actions.extend(self.copy_diff_entry());
         }
+        actions.push(match self.settings.resolved.diff_changed_words {
+            Some(false) => ContextMenuAction::MarkDiffWords,
+            _ => ContextMenuAction::HideDiffWords,
+        });
         self.open_context_menu(x, y, actions);
     }
 
@@ -548,6 +552,7 @@ impl App {
             ContextMenuAction::CopySelection => self.copy_selected_text(),
             ContextMenuAction::FindInDiff => self.open_diff_find(),
             ContextMenuAction::GoToLine => self.open_go_to_line(),
+            ContextMenuAction::MarkDiffWords | ContextMenuAction::HideDiffWords => self.flip_option("diff_changed_words"),
             ContextMenuAction::GoTo => {
                 // The menu of a commit row, whichever pane has the keys.
                 self.commit_list_focus = CommitListFocus::List;

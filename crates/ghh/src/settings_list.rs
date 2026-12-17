@@ -316,6 +316,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "Before each line of a diff: its line number in the file before the change and in the file after it. A removed line has only the first, an added line only the second. # in a view with a diff changes it too. The numbers are not part of the text: a selection by the mouse leaves them out.",
     },
     Setting {
+        key: "diff_changed_words",
+        group: "Looks",
+        label: "Mark changed words in a diff",
+        kind: Kind::Bool,
+        default: "yes",
+        at_once: true,
+        text: "The words that differ between a removed line and the added line that took its place stand on a dark red and a dark green ground. Not marked: a line without a partner, two lines with little in common, a line over 1000 bytes, a block of more than 200 changed lines, and a diff folded to the matches of a search (z). The menu of a diff (right click, or . in its pane) changes it too.",
+    },
+    Setting {
         key: "suggestion_width",
         group: "Looks",
         label: "Characters of one suggestion",

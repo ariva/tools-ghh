@@ -2,6 +2,7 @@
 //! label of the title, the coloured lines of the viewport, and pictures
 //! (as half blocks, or handed to the terminal).
 
+use super::diff_words::{Words, changed_words};
 use crate::app::models::DiffLook;
 use ratatui::{
     Frame,
@@ -10,6 +11,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
+
+/// The grounds of a changed word, in an added and in a removed line.
+const ADDED_WORD: Color = Color::Indexed(22);
+const REMOVED_WORD: Color = Color::Indexed(88);
 
 /// Where a pane is in its text, for the title: `55% - 46:55 / 100` — per
 /// cent reached by the last line shown, the lines shown, the lines there
@@ -56,11 +61,25 @@ struct Window {
 #[cfg(test)]
 fn window(lines: &[String], scroll: usize, width: u16, height: u16, look: &DiffLook) -> Window {
     let folded = look.find.folded(lines);
-    window_of(folded.map_or(lines, |fold| &fold.lines), scroll, width, height, look, folded.map(|fold| &fold.numbers[..]))
+    let words = words_of(lines, scroll, height, look);
+    let known = folded.map(|fold| &fold.numbers[..]);
+    window_of(folded.map_or(lines, |fold| &fold.lines), scroll, width, height, look, known, &words)
+}
+
+/// The changed words of the lines from `scroll` on, when `look` asks for
+/// them. None in a folded diff: lines are missing there, and what is left
+/// of a block would be compared in wrong pairs.
+fn words_of(lines: &[String], scroll: usize, height: u16, look: &DiffLook) -> Vec<Words> {
+    match look.words && look.find.folded(lines).is_none() {
+        true => changed_words(lines, scroll, scroll.saturating_add(usize::from(height))),
+        false => Vec::new(),
+    }
 }
 
 /// `window` for the text as it is; `known`: the line numbers of
-/// `lines`, when they are not to be counted from its hunk headers.
+/// `lines`, when they are not to be counted from its hunk headers;
+/// `words`: the changed words of each line from `scroll` on, empty where
+/// only the layout is asked for.
 fn window_of(
     lines: &[String],
     scroll: usize,
@@ -68,6 +87,7 @@ fn window_of(
     height: u16,
     look: &DiffLook,
     known: Option<&[(Option<usize>, Option<usize>)]>,
+    words: &[Words],
 ) -> Window {
     let start = scroll.min(lines.len());
     // A line takes one row at least: no more lines than rows are needed.
@@ -119,8 +139,9 @@ fn window_of(
             false => Vec::new(),
         };
         let found = if in_path.is_empty() { found } else { &in_path[..] };
+        let words = words.get(index).map_or(&[][..], |words| &words[..]);
         let marked = |from: usize, to: usize| -> Vec<Span<'static>> {
-            marked_spans(&text, from, to, style, found, current)
+            marked_spans(&text, from, to, style, words, found, current)
         };
         let mark = look.mark.map(|(from, to)| match (from..to).contains(&(start + index)) {
             true => Span::styled("\u{258c}", Style::default().fg(Color::Yellow)),
@@ -184,17 +205,42 @@ fn file_find_marks(line: &str, shown: &[char], text: &str) -> Vec<crate::app::fe
 /// the occurrences of the search (`found`, of this line) on a ground of
 /// their own: black on yellow, the `current` one white on magenta. The
 /// colour of the line says added or removed; the ground says found.
+/// The changed `words` are white on dark green or dark red, under the
+/// occurrences: text and ground are both fixed, so they can be read
+/// whatever the colours of the terminal.
 fn marked_spans(
     text: &[char],
     from: usize,
     to: usize,
     style: Style,
+    words: &[(usize, usize)],
     found: &[crate::app::features::diff_find::Match],
     current: Option<&crate::app::features::diff_find::Match>,
 ) -> Vec<Span<'static>> {
     let to = to.min(text.len());
     let from = from.min(to);
     let piece = |a: usize, b: usize, style: Style| Span::styled(text[a..b].iter().collect::<String>(), style);
+    let changed = Style::default().fg(Color::Indexed(231)).bg(match text.first() {
+        Some('-') => REMOVED_WORD,
+        _ => ADDED_WORD,
+    });
+    // A part without an occurrence: its changed words, and what is between.
+    let plain = |spans: &mut Vec<Span<'static>>, mut at: usize, to: usize| {
+        for word in words {
+            let (start, end) = (word.0.max(at), word.1.min(to));
+            if start >= end {
+                continue;
+            }
+            if start > at {
+                spans.push(piece(at, start, style));
+            }
+            spans.push(piece(start, end, changed));
+            at = end;
+        }
+        if at < to {
+            spans.push(piece(at, to, style));
+        }
+    };
     let mut spans = Vec::new();
     let mut at = from;
     for hit in found {
@@ -202,9 +248,7 @@ fn marked_spans(
         if start >= end {
             continue;
         }
-        if start > at {
-            spans.push(piece(at, start, style));
-        }
+        plain(&mut spans, at, start);
         let ground = match current == Some(hit) {
             true => Style::default().fg(Color::White).bg(Color::Magenta).add_modifier(Modifier::BOLD),
             false => Style::default().fg(Color::Black).bg(Color::Yellow),
@@ -212,7 +256,8 @@ fn marked_spans(
         spans.push(piece(start, end, ground));
         at = end;
     }
-    if at < to || spans.is_empty() {
+    plain(&mut spans, at, to);
+    if spans.is_empty() {
         spans.push(piece(at, to, style));
     }
     spans
@@ -312,14 +357,16 @@ pub fn render_diff_pane(
     if look.wrap {
         look.shift = 0;
     }
-    let mut drawn = window_of(lines, scroll, width, height, look, known);
+    // The fold is out of `look` here, so it is asked for itself.
+    let words = if folded.is_some() { Vec::new() } else { words_of(lines, scroll, height, look) };
+    let mut drawn = window_of(lines, scroll, width, height, look, known, &words);
     // The sideways position stops where the longest line of the window
     // ends at the right border.
     let room = usize::from(width).saturating_sub(usize::from(drawn.gutter)).max(1);
     let furthest = drawn.longest.saturating_sub(room);
     if look.shift > furthest {
         look.shift = furthest;
-        drawn = window_of(lines, scroll, width, height, look, known);
+        drawn = window_of(lines, scroll, width, height, look, known, &words);
     }
     look.gutter = drawn.gutter;
     (look.columns, look.lines_drawn) = (room, drawn.first_row_of.len());
@@ -389,7 +436,7 @@ pub(super) fn lines_shown(lines: &[String], scroll: usize, area: Rect, look: &Di
     if !look.wrap {
         return lines.len().saturating_sub(scroll).min(usize::from(height));
     }
-    let drawn = window_of(lines, scroll, width, height, look, known);
+    let drawn = window_of(lines, scroll, width, height, look, known, &[]);
     // A last line that did not get all its rows still counts as shown.
     drawn.first_row_of.len()
 }
@@ -401,7 +448,7 @@ pub fn line_at(lines: &[String], scroll: usize, area: Rect, look: &DiffLook, row
         false => scroll + usize::from(row),
         true => {
             let (width, height) = (area.width.saturating_sub(2), area.height.saturating_sub(2));
-            let drawn = window_of(lines, scroll, width, height, look, None);
+            let drawn = window_of(lines, scroll, width, height, look, None, &[]);
             if usize::from(row) >= drawn.rows.len() {
                 return None;
             }
@@ -439,7 +486,7 @@ pub fn last_scroll(lines: &[String], area: Rect, look: &DiffLook) -> usize {
     }
     // Rows a line takes, as `window` lays it out. Only the last lines
     // are asked: a pane of rows at most.
-    let gutter = window_of(lines, lines.len().saturating_sub(height), width, height as u16, look, known).gutter;
+    let gutter = window_of(lines, lines.len().saturating_sub(height), width, height as u16, look, known, &[]).gutter;
     let room = usize::from(width).saturating_sub(usize::from(gutter)).max(1);
     let rows_of = |line: &String| {
         if line.starts_with(crate::git::binary::PICTURE_ROW) {
@@ -945,6 +992,55 @@ mod look_tests {
         let plain = DiffLook::default();
         assert!(grounds(&lines, 0, 60, &plain).is_empty());
         assert_eq!(window(&lines, 9, 60, 20, &plain).rows[0].spans.len(), 1);
+    }
+
+    /// The changed words of a pair stand on a ground of their own, also
+    /// behind line numbers, cut at the left and wrapped; a match of the
+    /// search lies over them. None when the setting is off or the diff is
+    /// folded to its matches.
+    #[test]
+    fn changed_words_are_marked_under_the_matches() {
+        use super::{ADDED_WORD, REMOVED_WORD};
+        use crate::app::features::diff_find::{find_matches, fold_lines};
+        use ratatui::style::Color::Yellow;
+        let lines: Vec<String> = ["@@ -1 +1 @@", "-let a = search(query, limit);", "+let a = search(query, other);"]
+            .map(String::from)
+            .to_vec();
+        let both = [("limit".to_string(), REMOVED_WORD), ("other".to_string(), ADDED_WORD)];
+        let mut look = DiffLook { words: true, ..Default::default() };
+        assert_eq!(grounds(&lines, 0, 60, &look), both);
+        assert_eq!(grounds(&lines, 2, 60, &look), both[1..], "its partner is above the window");
+        look.numbers = true;
+        assert_eq!(grounds(&lines, 0, 60, &look), both);
+        look.shift = 25;
+        assert_eq!(grounds(&lines, 0, 60, &look), [("mit".to_string(), REMOVED_WORD), ("her".to_string(), ADDED_WORD)]);
+        (look.shift, look.numbers, look.wrap) = (0, false, true);
+        assert_eq!(
+            grounds(&lines, 1, 25, &look)[..2],
+            [("li".to_string(), REMOVED_WORD), ("mit".to_string(), REMOVED_WORD)]
+        );
+        look.wrap = false;
+        look.find.matches = find_matches(&lines, "imi").0;
+        assert_eq!(
+            grounds(&lines, 0, 60, &look)[..3],
+            [("l".to_string(), REMOVED_WORD), ("imi".to_string(), Yellow), ("t".to_string(), REMOVED_WORD)]
+        );
+        let (fold, matches) = fold_lines(&lines, &look.find.matches);
+        (look.find.fold, look.find.matches) = (Some(fold), matches);
+        assert_eq!(grounds(&lines, 0, 60, &look), [("imi".to_string(), Yellow)]);
+        // The pane itself takes the fold out of `look` while it draws.
+        let colours = |look: &mut DiffLook| {
+            let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+            let area = Rect::new(0, 0, 60, 8);
+            terminal.draw(|frame| render_diff_pane(frame, area, Block::bordered(), &lines, 0, look)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            buffer.content.iter().filter(|cell| [ADDED_WORD, REMOVED_WORD].contains(&cell.bg)).count()
+        };
+        assert_eq!(colours(&mut look), 0);
+        look.find = Default::default();
+        assert_eq!(colours(&mut look), 10);
+        look.words = false;
+        assert_eq!(colours(&mut look), 0);
     }
 
     /// `z`: the pane shows the folded text in place of the whole one,

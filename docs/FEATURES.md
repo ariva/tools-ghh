@@ -32,6 +32,10 @@ Every line of a patch has its number in the file before the change and after it;
 
 <p><img src="assets/features/diff-wrap.png" alt="The patch with line numbers and its long lines wrapped" width="860"></p>
 
+### See which words of a line changed
+
+In a changed line the words that differ stand on a darker red and green ground, so a renamed variable or a new argument is seen at once. In every diff: commits, staging, stashes, branches, undo. The menu of the diff switches it off.
+
 ### Fast on huge repositories
 
 The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.

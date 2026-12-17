@@ -438,6 +438,10 @@ pub struct RepoSettings {
     /// Default true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_line_numbers: Option<bool>,
+    /// Diff panes mark the words that differ between a removed and an
+    /// added line. Default true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_changed_words: Option<bool>,
     /// Which library reads the commits when the history is loaded:
     /// "gitoxide" (default; libgit2 still reads what gitoxide cannot) or
     /// "libgit2" (as before gitoxide was added). The list is the same.
@@ -494,6 +498,7 @@ impl RepoSettings {
         take!(image_preview);
         take!(diff_wrap);
         take!(diff_line_numbers);
+        take!(diff_changed_words);
         take!(history_reader);
         take!(input_history);
         take!(input_history_keep);
@@ -939,6 +944,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.diff_line_numbers, &defaults.diff_line_numbers, true) {
         entry.diff_line_numbers = None;
+    }
+    if same(&entry.diff_changed_words, &defaults.diff_changed_words, true) {
+        entry.diff_changed_words = None;
     }
     if same(&entry.history_reader, &defaults.history_reader, "gitoxide".into()) {
         entry.history_reader = None;
@@ -1484,6 +1492,10 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     // The old and the new line number before each line of a diff.
     // # in a view with a diff changes it too. Default: true.
     diff_line_numbers: true,
+
+    // The words that differ between a removed line and the added line
+    // that took its place stand on a darker ground. Default: true.
+    diff_changed_words: true,
 
     // What you type as commit messages, branch names and tag names is
     // kept per repository (.git/ghh/inputs.json) and offered again:

@@ -197,6 +197,8 @@ impl App {
                     lines.push(":          in the diff pane: go to a line of the file shown".into());
                     lines.push("~          diff: wrap long lines, or cut them at the border".into());
                     lines.push("#          diff: hide / show the line numbers (before, after)".into());
+                    lines.push("           A darker ground in a red and a green line: the words".into());
+                    lines.push("           that changed (on / off in the menu of the diff)".into());
                     lines.push("Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into());
                     lines.push("           the wheel with Shift); ^ / $: start / end of the line".into());
                 }
@@ -322,6 +324,8 @@ impl App {
                 ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
+                "           A darker ground in a red and a green line: the words".into(),
+                "           that changed (on / off in the menu of the diff)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
                 "           the wheel with Shift); ^ / $: start / end of the line".into(),
                 "── Stage and commit ──".into(),
@@ -524,6 +528,8 @@ impl App {
                 ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
+                "           A darker ground in a red and a green line: the words".into(),
+                "           that changed (on / off in the menu of the diff)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
                 "           the wheel with Shift); ^ / $: start / end of the line".into(),
                 "── Stash ──".into(),
@@ -765,6 +771,8 @@ impl App {
                 ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
+                "           A darker ground in a red and a green line: the words".into(),
+                "           that changed (on / off in the menu of the diff)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
                 "           the wheel with Shift); ^ / $: start / end of the line".into(),
                 "── Views ──".into(),
@@ -808,6 +816,8 @@ impl App {
                 ":          in the diff pane: go to a line of the file shown".into(),
                 "~          diff: wrap long lines, or cut them at the border".into(),
                 "#          diff: hide / show the line numbers (before, after)".into(),
+                "           A darker ground in a red and a green line: the words".into(),
+                "           that changed (on / off in the menu of the diff)".into(),
                 "Shift+←/→  diff: sideways while long lines are cut (also ( and ),".into(),
                 "           the wheel with Shift); Shift+Home / $: start / end".into(),
                 "── Switch ──".into(),
@@ -1418,8 +1428,8 @@ mod content_tests {
         let with = app.help_lines();
         // Five lines about the panes, nine about finding a text in the
         // diff, a file in the files and their menus, one about going
-        // to a line, four about how the diff is shown.
-        assert_eq!(with.len(), without.len() + 19);
+        // to a line, six about how the diff is shown.
+        assert_eq!(with.len(), without.len() + 21);
         assert!(with.iter().any(|line| line.contains("find a text in the diff (Ctrl+F")));
         assert!(line_of(&with, "Tab").contains("switch focus"));
         assert!(line_of(&with, "~").contains("wrap long lines"));

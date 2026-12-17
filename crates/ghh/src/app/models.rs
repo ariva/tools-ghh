@@ -513,6 +513,10 @@ pub enum ContextMenuAction {
     DiffFindOnly,
     DiffFindAll,
     DiffFindDrop,
+    /// The setting `diff_changed_words` on or off (one of the two, by
+    /// what it is now).
+    MarkDiffWords,
+    HideDiffWords,
     /// Open the `:` bar of the diff pane: go to a line.
     GoToLine,
     /// Open the `:` bar of the commit list: go to a row or a commit.
@@ -684,7 +688,11 @@ impl ContextMenuAction {
             Self::ReflogPutBack => "rewrites history",
             Self::RepoOpen | Self::RepoAdd | Self::RepoForget => "repository",
             Self::GotoMergeCommit | Self::DrillIntoMerge => "merge",
-            Self::ViewDetails | Self::HideDetails | Self::ShowRefsHere => "view",
+            Self::ViewDetails
+            | Self::HideDetails
+            | Self::ShowRefsHere
+            | Self::MarkDiffWords
+            | Self::HideDiffWords => "view",
             Self::NewBranchHere | Self::NewTagHere => "create",
             Self::PushUpToHere | Self::Pull => "remote",
             // The fence between "look" and "touch".
@@ -740,6 +748,8 @@ impl ContextMenuAction {
         match self {
             Self::CopySelection => "Copy selection  Ctrl+C",
             Self::FindInDiff => "Find in diff\u{2026}  /",
+            Self::MarkDiffWords => "Mark changed words",
+            Self::HideDiffWords => "Do not mark changed words",
             Self::GoToLine => "Go to line\u{2026}  :",
             Self::GoTo => "Go to row, hash, author, file\u{2026}  :",
             Self::DiffFindNext => "Next match  n",
@@ -1257,6 +1267,8 @@ mod menu_and_view_tests {
             OptionCopyDescription,
             CopyDetails,
             CopyDiff,
+            MarkDiffWords,
+            HideDiffWords,
             CopyFileDiff,
             CopyStagedDiff,
             CopyUnstagedDiff,
@@ -1309,15 +1321,17 @@ mod menu_and_view_tests {
 }
 
 /// How the diff panes show their text, and where the one on screen
-/// stands sideways. Wrapping and line numbers are settings (`diff_wrap`,
-/// `diff_line_numbers`), the same for every pane; the rest is what the
-/// last frame drew.
+/// stands sideways. Wrapping, line numbers and changed words are settings
+/// (`diff_wrap`, `diff_line_numbers`, `diff_changed_words`), the same for
+/// every pane; the rest is what the last frame drew.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DiffLook {
     /// Long lines go on in the next rows.
     pub wrap: bool,
     /// The old and the new line number stand before each line.
     pub numbers: bool,
+    /// The words that changed are marked in a removed and an added line.
+    pub words: bool,
     /// Columns cut off at the left. Keys only add to it; the drawing
     /// stops it at the longest line on screen. Nothing with wrapping.
     pub shift: usize,

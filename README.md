@@ -364,6 +364,15 @@ the diff:
   again. Scrolling stays by line: a wrapped line is never started in its
   middle. The numbers are not text: a selection by the mouse leaves them
   out. Pictures are not moved or wrapped.
+- The words that changed are marked in the same views: a removed line
+  and the added line that took its place keep their red and green, and
+  what differs between them stands on a darker ground. Lines are compared
+  in the order of their block, the first removed with the first added. A
+  line without a partner has no marks, nor have two lines with little in
+  common, lines over 1000 bytes, blocks of more than 200 changed lines,
+  and a diff folded with `z`. Switched off and on in the menu of the diff
+  (right click, or `.` in its pane) and in the Options view; setting
+  `diff_changed_words`.
 - Find a text inside the diff, in the same five views:
 
   | Key | What it does |

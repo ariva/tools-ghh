@@ -2695,6 +2695,7 @@ mod tests {
             let mut actions = App::commit_copy_context_actions();
             if rect == patch {
                 actions.splice(0..0, [ContextMenuAction::FindInDiff, ContextMenuAction::GoToLine]);
+                actions.push(ContextMenuAction::HideDiffWords);
             }
             assert_eq!(menu.actions, actions);
             assert_eq!((menu.x, menu.y), (column, row));
@@ -2951,6 +2952,13 @@ mod tests {
         assert_eq!(actions[..4], [FindInDiff, GoToLine, CopyFilePathLine, CopyFileDiff], "{actions:?}");
         // The commit list has "Copy diff/patch" for the whole of it.
         assert!(actions.contains(&CopyHash) && actions.contains(&CopyDiffPatch) && !actions.contains(&CopyDiff));
+        // The last entry changes the setting, and names the other way then.
+        for (entry, now) in [(HideDiffWords, false), (MarkDiffWords, true)] {
+            right_click(&mut app, patch.x + 2, patch.y + 1);
+            assert_eq!(app.context_menu.as_ref().unwrap().actions.last(), Some(&entry));
+            choose(&mut app, entry);
+            assert_eq!(app.settings.resolved.diff_changed_words, Some(now));
+        }
         // A header is no line of the file; a search that is kept can hop.
         app.diff_look.find.text = "line".into();
         right_click(&mut app, patch.x + 2, patch.y + 1);

@@ -648,12 +648,13 @@ impl App {
 
     // ── App impl: how diffs are shown ─────
 
-    /// Before a diff pane is drawn: wrapping and line numbers are what
-    /// the settings say now (a key or the Options view changed them).
+    /// Before a diff pane is drawn: wrapping, line numbers and changed
+    /// words are what the settings say now (a key or the Options view changed them).
     pub(crate) fn refresh_diff_look(&mut self) {
         self.diff_look.wrap = self.settings.resolved.diff_wrap == Some(true);
         // On unless the settings say no.
         self.diff_look.numbers = self.settings.resolved.diff_line_numbers != Some(false);
+        self.diff_look.words = self.settings.resolved.diff_changed_words != Some(false);
         // Staging sets its own before it draws.
         self.diff_look.mark = None;
         // The matches of the search are those of the text about to be drawn.

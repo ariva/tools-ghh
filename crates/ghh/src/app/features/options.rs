@@ -307,6 +307,14 @@ impl App {
         self.write_option(setting, value);
     }
 
+    /// The yes / no setting `key` the other way round.
+    pub(crate) fn flip_option(&mut self, key: &str) {
+        if let Some(setting) = settings_list::find(key) {
+            let now = settings_list::get(&self.current_settings(), key);
+            self.set_option(setting, if now == "yes" { "no" } else { "yes" });
+        }
+    }
+
     /// Yes to the question of `set_option`: the setting goes on.
     pub(crate) fn set_advanced_git_user(&mut self) {
         if let Some(setting) = settings_list::find(ADVANCED_GIT_USER) {

@@ -59,6 +59,14 @@
           in_demo: true,
         },
         {
+          id: "changed-words",
+          title: "See which words of a line changed",
+          keys: "",
+          text: "In a changed line the words that differ stand on a darker red and green ground, so a renamed variable or a new argument is seen at once. In every diff: commits, staging, stashes, branches, undo. The menu of the diff switches it off.",
+          stills: [],
+          scene: "commit-list",
+        },
+        {
           id: "speed",
           title: "Fast on huge repositories",
           keys: "",

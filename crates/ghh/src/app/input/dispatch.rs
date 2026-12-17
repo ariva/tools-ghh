@@ -141,10 +141,7 @@ impl App {
         match key.code {
             KeyCode::Char(toggle @ ('~' | '#')) => {
                 let key = if toggle == '~' { "diff_wrap" } else { "diff_line_numbers" };
-                if let Some(setting) = crate::settings_list::find(key) {
-                    let now = crate::settings_list::get(&self.current_settings(), key);
-                    self.set_option(setting, if now == "yes" { "no" } else { "yes" });
-                }
+                self.flip_option(key);
             }
             KeyCode::Left if shifted => self.shift_diff(-step),
             KeyCode::Right if shifted => self.shift_diff(step),
@@ -2852,6 +2849,7 @@ mod commit_list_tests {
             let mut actions = App::commit_copy_context_actions();
             if focus == CommitListFocus::Diff {
                 actions.splice(0..0, [ContextMenuAction::FindInDiff, ContextMenuAction::GoToLine]);
+                actions.push(ContextMenuAction::HideDiffWords);
             }
             assert_eq!(menu.actions, actions);
             assert_eq!((menu.x, menu.y), (pane.x + 1, pane.y + 1), "{focus:?}");

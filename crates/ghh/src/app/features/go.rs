@@ -1,7 +1,7 @@
 //! `:` quick go: a one-line bar on the lower border of the pane that has
 //! the keys. In the commit list it takes the selection to a row number
 //! or to the nearest commit the search finds (hash, `author X`,
-//! `file X`, `msg X`); in a diff pane to a line of the file.
+//! `file X`, `msg X`, `code X`); in a diff pane to a line of the file.
 //!
 //! The search is the one of the popup (`features::search`): the bar
 //! fills its inputs and runs it, so `n` / `N`, the highlight and the
@@ -39,8 +39,8 @@ pub enum Go {
     Search(SearchField, String),
 }
 
-/// Reads the text of the bar. `author X` / `a X`, `file X` / `f X` and
-/// `msg X` / `m X` name one input of the search; anything else is the
+/// Reads the text of the bar. `author X` / `a X`, `file X` / `f X`,
+/// `msg X` / `m X` and `code X` / `c X` name one input of the search; anything else is the
 /// quick search, a keyword with nothing after it too. `None`: no text.
 pub fn parse_go(text: &str) -> Option<Go> {
     let text = text.trim();
@@ -58,6 +58,7 @@ pub fn parse_go(text: &str) -> Option<Go> {
         "author" | "a" => SearchField::Author,
         "file" | "f" => SearchField::File,
         "msg" | "m" => SearchField::Message,
+        "code" | "c" => SearchField::Code,
         _ => SearchField::Quick,
     };
     let rest = rest.trim();
@@ -357,6 +358,8 @@ mod tests {
             search(SearchField::Message, "fix typo")
         );
         assert_eq!(parse_go("m fix"), search(SearchField::Message, "fix"));
+        assert_eq!(parse_go("code let x = 1"), search(SearchField::Code, "let x = 1"));
+        assert_eq!(parse_go("c x"), search(SearchField::Code, "x"));
         // A keyword alone, or as the start of a word, is text.
         assert_eq!(parse_go("author"), search(SearchField::Quick, "author"));
         assert_eq!(

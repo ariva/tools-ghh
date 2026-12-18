@@ -96,7 +96,7 @@ file, and `just check` fails on a number out of order.
 | # | Question | Answer | More |
 |---|---|---|---|
 | 2.1 | How do I search? | `/`, fill one or more fields, `Enter` | |
-| 2.2 | What can I search by? | quick text, hash, message, author, date range, file, branch, tag | the search popup's hint line |
+| 2.2 | What can I search by? | quick text, hash, message, author, date range, file, code a commit adds or removes, branch, tag | the search popup's hint line |
 | 2.3 | How do I go to the next match? | `n` next, `N` previous | |
 | 2.4 | How do I show only the matches? | `z` filters the list; `z` again removes the filter | |
 | 2.5 | How do I drop the search completely? | `Z`, or `Esc` in the commit list (inside a merge view the next `Esc` leaves the view), or `:` and `Enter` with nothing typed | [README](../README.md#quick-go-) |
@@ -106,7 +106,8 @@ file, and `just check` fails on a number out of order.
 | 2.9 | Inside a merge view, `\\` on a commit said "Already showing the merge of this commit". How do I open the merge inside it? | it does that now: inside a view `\\` opens the merge *inside the view* that brought the commit in, one level down with each press (`Backspace` comes back up); `m` jumps to that merge row. Only a commit on the view's own line has nothing below it | [README](../README.md#find-the-pr-merge-of-any-commit-m) |
 | 2.10 | A File search takes long on a large repository. Is ghh stuck? | no: git reads every branch for it (seconds; minutes for a glob on the Linux kernel) while ghh stays usable, and the matches are shown as git finds them: the first one within a second, the count grows (`Search 1/284…`). `n` / `N` walk what is known so far; `z` waits for the end. The status line says `Searching files…`; `Esc` in the commit list stops it and keeps what was found. Faster: "Full history" off, a file instead of a glob, or a search inside a merge view | [README](../README.md#file-search-on-a-large-repository) |
 | 2.11 | How do I add an OR to a search field from the keyboard? | `→` at the end of the field's text goes to `[ OR ]` (once more: `[ clear ]`), `Enter` or `Space` presses it, `←` comes back. Or type ` OR ` (upper case, a space each side) | [README](../README.md#search-clearing-an-input-field) |
-| 2.12 | How do I jump to a row, a hash, or the nearest commit by an author? | `:` in the commit list, then a row number, a hash (or any text of message, author, date), `author bob`, `file main.rs` or `msg fix typo` (short: `a`, `f`, `m`), `Enter`. The selection goes to the match nearest to where it stands; `n` / `N` go on from there; `↑` / `↓` in the bar bring back earlier texts. It is the search of `/` with one field filled | [README](../README.md#quick-go-) |
+| 2.12 | How do I jump to a row, a hash, or the nearest commit by an author? | `:` in the commit list, then a row number, a hash (or any text of message, author, date), `author bob`, `file main.rs`, `msg fix typo` or `code parse_go(` (short: `a`, `f`, `m`, `c`), `Enter`. The selection goes to the match nearest to where it stands; `n` / `N` go on from there; `↑` / `↓` in the bar bring back earlier texts. It is the search of `/` with one field filled | [README](../README.md#quick-go-) |
+| 2.13 | Which commit added or removed this function or text? | `/`, the text in "Changed code" (or `:` and `code parse_go(`). Case counts. The diff of each match has the text marked, `]` / `[` go through its places. A commit that only moves the text inside a file is not found, nor is a merge. On the Linux kernel the whole history takes about 1.5 minutes; with an author, a date or a file seconds | [README](../README.md#search-by-code) |
 
 ## 3. Changing history
 

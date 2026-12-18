@@ -32,6 +32,7 @@ pub(crate) fn hint_for(field: SearchField) -> &'static str {
             "Ctrl+U: clear field. Author name substring. ' OR ' joins alternatives."
         }
         SearchField::File => "Ctrl+U: clear field. /a/b: from the top. Comma or ' OR ' = any pattern.",
+        SearchField::Code => "Text a commit adds or removes. Upper and lower case count.",
         SearchField::Branch => "Ctrl+U: clear field. Branch ref name. ' OR ' joins alternatives.",
         SearchField::Tag => "Ctrl+U: clear field. Tag ref name. ' OR ' joins alternatives.",
     }
@@ -95,7 +96,7 @@ fn clear_button_span(focused: bool) -> Span<'static> {
     )
 }
 
-/// 7 single-value rows. 9 logical fields sit on 8 visual rows: the two date
+/// The single-value rows. 10 logical fields sit on 9 visual rows: the two date
 /// fields share one line (see render_date_row). Geometry mirrored by
 /// search_popup_hit_in.
 fn render_field_rows(frame: &mut Frame, app: &mut App, inner: Rect) {
@@ -645,7 +646,7 @@ mod tests {
         };
 
         let popup = search_popup_rect_in(area);
-        let mut lens = [0usize; 9];
+        let mut lens = [0usize; crate::app::SearchField::ALL.len()];
         lens[crate::app::SearchField::DateFrom.index()] = 10;
         lens[crate::app::SearchField::File.index()] = 8;
         let hit = |x: u16, y: u16| {
@@ -742,6 +743,7 @@ mod tests {
                 crate::app::SearchField::File,
                 "Comma or ' OR ' = any pattern",
             ),
+            (crate::app::SearchField::Code, "Text a commit adds or removes"),
             (crate::app::SearchField::Branch, "Branch ref name"),
             (crate::app::SearchField::Tag, "Tag ref name"),
         ];
@@ -971,6 +973,20 @@ mod tests {
         let at = rows.iter().position(|row| row.contains(&caution)).unwrap();
         let empty = |row: &String| row.trim_matches(|c: char| c == ' ' || c == '│').is_empty();
         assert!(empty(&rows[at - 1]) && empty(&rows[at + 1]), "no empty rows around the caution");
+        // Code in no file says more; with a file it is the search of both.
+        app.search.values[crate::app::SearchField::Code.index()] = "x".into();
+        assert!(app.file_search_caution().unwrap().starts_with("Code search over "));
+        app.search.values[crate::app::SearchField::File.index()].clear();
+        app.search.set_field(crate::app::SearchField::Code);
+        let caution = app.file_search_caution().unwrap();
+        assert!(caution.contains("Faster with a file"), "{caution}");
+        // Whole, with its hint and the buttons, on the usual 80 x 24 too.
+        let mut low = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        low.draw(|frame| render_search_popup(frame, &mut app, Rect::new(0, 0, 80, 24))).unwrap();
+        let drawn: String = low.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+        for part in ["Changed code: x", "Tag:", super::hint_for(crate::app::SearchField::Code), "[ Help ]", &caution] {
+            assert!(drawn.contains(part), "{part:?} cut or missing on 80 x 24");
+        }
         app.search.scope = Some((String::new(), Vec::new()));
         assert_eq!(app.file_search_caution(), None);
         // Notice is the popup's status line: below the buttons.

@@ -3,6 +3,7 @@
 //! No TUI code here; the `app` layer calls in through the re-exports below.
 
 pub mod binary;
+mod code_search;
 pub mod commit_reader;
 pub mod error;
 mod file_names;
@@ -26,6 +27,7 @@ pub mod submodule;
 pub mod tree_layout;
 pub mod watch;
 
+pub use code_search::CodeSearch;
 pub use error::{Error, Result};
 pub use file_names::{diff_header_path, plain_name};
 pub use hunks::discard_hunk;

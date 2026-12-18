@@ -14,13 +14,18 @@ pub enum SearchField {
     DateFrom,
     DateTo,
     File,
+    /// A text the commit adds or removes.
+    Code,
     Branch,
     Tag,
 }
 
+/// The text of every input, by `SearchField::index`.
+pub type Inputs = [String; SearchField::ALL.len()];
+
 impl SearchField {
     /// Every field, in popup order; `index()` is the position here.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Quick,
         Self::Hash,
         Self::Message,
@@ -28,6 +33,7 @@ impl SearchField {
         Self::DateFrom,
         Self::DateTo,
         Self::File,
+        Self::Code,
         Self::Branch,
         Self::Tag,
     ];
@@ -42,6 +48,7 @@ impl SearchField {
             Self::DateFrom => "Date from",
             Self::DateTo => "Date to",
             Self::File => "Modified file",
+            Self::Code => "Changed code",
             Self::Branch => "Branch",
             Self::Tag => "Tag",
         }
@@ -57,8 +64,9 @@ impl SearchField {
             Self::DateFrom => 4,
             Self::DateTo => 5,
             Self::File => 6,
-            Self::Branch => 7,
-            Self::Tag => 8,
+            Self::Code => 7,
+            Self::Branch => 8,
+            Self::Tag => 9,
         }
     }
 }
@@ -79,7 +87,7 @@ pub enum FieldButton {
 #[derive(Debug, Clone, Default)]
 pub struct SearchResult {
     /// The inputs, as `SearchState::values`.
-    pub values: [String; 9],
+    pub values: Inputs,
     pub file_action: FileAction,
     pub file_full_history: bool,
     pub matches: Vec<usize>,
@@ -94,7 +102,7 @@ pub struct SearchResult {
 #[derive(Debug, Clone)]
 pub struct SearchState {
     /// Text of each input, indexed by `SearchField::index`.
-    pub values: [String; 9],
+    pub values: Inputs,
     /// The input that has the focus (while no bottom button has it).
     pub field: SearchField,
     /// Cursor in the focused input, in chars (not bytes).
@@ -112,13 +120,13 @@ pub struct SearchState {
     /// text (`→` at the end of the text goes there, `←` comes back).
     pub field_button: Option<FieldButton>,
     /// Inputs saved by Reset; present = "Undo Reset" shown. Any typing drops it.
-    pub reset_backup: Option<[String; 9]>,
+    pub reset_backup: Option<Inputs>,
     /// Message shown inside the popup (no matches / search errors). The
     /// status line is hidden behind the popup, so errors must live here.
     pub notice: Option<String>,
     /// Inputs as they were when the popup opened; Cancel/Esc restores them,
     /// a successful Search keeps the edits.
-    pub open_backup: Option<[String; 9]>,
+    pub open_backup: Option<Inputs>,
     /// File patterns of the EXECUTED search (empty = no file pattern):
     /// drives the A/M/D/R letters on matched rows.
     pub active_file_patterns: Vec<String>,
@@ -301,6 +309,9 @@ pub struct SearchQuery {
     pub author: Vec<String>,
     /// Pathspecs for git, from " OR " and comma separated input.
     pub file_patterns: Vec<String>,
+    /// Text the commit adds or removes, as typed: no alternatives and no
+    /// wildcards, both can be part of code.
+    pub code: Option<String>,
     /// Inclusive bounds as "YYYY-MM-DD"; they compare as text.
     pub date_start: Option<String>,
     pub date_end: Option<String>,
@@ -319,7 +330,7 @@ impl SearchQuery {
     /// Turn the popup inputs into a query. Err carries the text to show in
     /// the popup: an invalid date, or nothing typed at all. Branch and Tag
     /// are not part of the query: the caller resolves them to hash sets.
-    pub fn parse(values: &[String; 9]) -> Result<SearchQuery, String> {
+    pub fn parse(values: &Inputs) -> Result<SearchQuery, String> {
         // From empty + To empty = no bound; To empty = from..now; From empty
         // = ..to. Both set = inclusive range.
         let (date_start, date_end) = match (
@@ -346,6 +357,9 @@ impl SearchQuery {
                 .filter(|pattern| !pattern.is_empty())
                 .map(str::to_string)
                 .collect(),
+            code: Some(values[SearchField::Code.index()].trim())
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
             date_start,
             date_end,
         })
@@ -359,16 +373,18 @@ impl SearchQuery {
             message: self.message.clone(),
             author: self.author.clone(),
             file: self.file_patterns.clone(),
+            code: self.code.clone(),
             date_bounded: self.date_start.is_some() || self.date_end.is_some(),
         }
     }
 
     /// Per-commit predicate: every populated dimension must hold (AND);
-    /// OR parts within a dimension match any.
+    /// OR parts within a dimension match any. `git_hashes`: the commits git
+    /// found for the file and the code, which are not looked at here.
     pub fn matches(
         &self,
         commit: &git::CommitInfo,
-        file_hashes: Option<&std::collections::HashSet<String>>,
+        git_hashes: Option<&std::collections::HashSet<String>>,
         branch_hashes: Option<&std::collections::HashSet<String>>,
         tag_hashes: Option<&std::collections::HashSet<String>>,
     ) -> bool {
@@ -407,7 +423,7 @@ impl SearchQuery {
                 .date_end
                 .as_ref()
                 .is_none_or(|end| date_key <= end.as_str())
-            && file_hashes.is_none_or(|hashes| hashes.contains(&commit.hash))
+            && git_hashes.is_none_or(|hashes| hashes.contains(&commit.hash))
             && branch_hashes.is_none_or(|hashes| hashes.contains(&commit.hash))
             && tag_hashes.is_none_or(|hashes| hashes.contains(&commit.hash))
     }
@@ -457,6 +473,8 @@ pub struct ExecutedTerms {
     pub message: Vec<String>,
     pub author: Vec<String>,
     pub file: Vec<String>,
+    /// The text of a code search: the find bar of the diff takes it.
+    pub code: Option<String>,
     /// A From/To date bound was active — mark the day part of date lines.
     pub date_bounded: bool,
 }
@@ -704,8 +722,18 @@ impl SearchState {
     /// appends the separator). File additionally still accepts commas.
     pub fn multi_value_separator(field: SearchField) -> Option<&'static str> {
         match field {
-            SearchField::DateFrom | SearchField::DateTo => None,
+            SearchField::DateFrom | SearchField::DateTo | SearchField::Code => None,
             _ => Some(" OR "),
+        }
+    }
+
+    /// Where `←` / `→` take the cursor: one character on, over a joiner as
+    /// a whole. In a field without alternatives " OR " is plain text.
+    fn stepped_cursor(&self, forward: bool) -> usize {
+        match (Self::multi_value_separator(self.field), forward) {
+            (Some(_), _) => input_edit::step_cursor(self.value(self.field), self.cursor, forward),
+            (None, true) => (self.cursor + 1).min(self.value(self.field).chars().count()),
+            (None, false) => self.cursor.saturating_sub(1),
         }
     }
 
@@ -1062,6 +1090,7 @@ mod tests {
             message: vec!["m".into()],
             author: vec!["a".into()],
             file: vec!["src/f.rs".into()],
+            code: None,
             date_bounded: true,
         };
         assert_eq!(t.for_message(), vec!["m", "q"]);
@@ -1112,7 +1141,7 @@ mod tests {
     #[test]
     fn search_query_parse_validates_and_splits() {
         use super::SearchQuery;
-        let mut values: [String; 9] = Default::default();
+        let mut values: super::Inputs = Default::default();
         assert_eq!(
             SearchQuery::parse(&values),
             Err("Enter search text.".into())
@@ -1433,11 +1462,35 @@ pub(crate) const FILE_SEARCH_BACKGROUND_FROM: usize = 20_000;
 /// time: a second and more for one file, far longer for a glob.
 const FILE_SEARCH_CAUTION_FROM: usize = 200_000;
 
-/// A file search over the whole list that git is working on. The list
+/// From this many commits to look at on, a code search runs beside the
+/// UI: 8 processes need about 0.1 s for 1,000 commits of a large
+/// repository.
+const CODE_SEARCH_BACKGROUND_FROM: usize = 2_000;
+
+/// The git behind a [`FileSearchJob`].
+enum RunningSearch {
+    /// One `git log` with the files of the search, and its text if any.
+    File(git::FileSearch),
+    /// Several, for a text without a file.
+    Code(git::CodeSearch),
+}
+
+impl RunningSearch {
+    /// What has come since the last call, and how it ended once it did.
+    fn take(&mut self) -> (Vec<String>, Option<git::Result<()>>) {
+        match self {
+            Self::File(search) => search.take(),
+            Self::Code(search) => search.take(),
+        }
+    }
+}
+
+/// A search over the whole list that git is working on: for a file, for
+/// code, or for both. The list
 /// stays free meanwhile; the result is taken in by
 /// [`App::maybe_finish_file_search`].
 pub struct FileSearchJob {
-    search: git::FileSearch,
+    search: RunningSearch,
     /// When git was started: the status line counts from here.
     pub started: std::time::Instant,
     /// Every hash git has printed so far.
@@ -1452,7 +1505,7 @@ pub struct FileSearchJob {
     query: SearchQuery,
     /// The inputs the search was started with. The result is theirs: it
     /// is dropped when the list has other inputs by then.
-    values: [String; 9],
+    values: Inputs,
     file_action: FileAction,
     file_full_history: bool,
     branch_hashes: Option<HashSet<String>>,
@@ -1471,11 +1524,28 @@ impl FileSearchJob {
         self.ended.is_some()
     }
 
+    /// What is searched for, to start a message with.
+    pub fn kind(&self) -> &'static str {
+        match self.query.code {
+            Some(_) => "Code search",
+            None => "File search",
+        }
+    }
+
+    /// Commits looked at, and of how many; `None` while git does not
+    /// say (one `git log` walks the history for a file).
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        match &self.search {
+            RunningSearch::Code(search) => Some(search.progress()),
+            RunningSearch::File(_) => None,
+        }
+    }
+
     /// For tests: git is taken out of the search, which then never ends
     /// by itself; what git "finds" is said with `found`.
     #[cfg(test)]
     pub(crate) fn hold(&mut self, repo_path: &std::path::Path) {
-        self.search = git::FileSearch::waiting(repo_path).unwrap();
+        self.search = RunningSearch::File(git::FileSearch::waiting(repo_path).unwrap());
         self.hashes.clear();
         self.fresh.clear();
         self.ended = None;
@@ -1552,7 +1622,7 @@ impl App {
             SearchField::Message | SearchField::Quick => 2,
             SearchField::Author => 0,
             SearchField::File | SearchField::Branch | SearchField::Tag => 0,
-            SearchField::DateFrom | SearchField::DateTo => return Vec::new(),
+            SearchField::DateFrom | SearchField::DateTo | SearchField::Code => return Vec::new(),
         };
         if query.chars().count() < min_query {
             return Vec::new();
@@ -1583,7 +1653,7 @@ impl App {
             SearchField::Author => {
                 self.fuzzy_rank_commits(|c| c.author_name.as_str(), &query, false)
             }
-            SearchField::DateFrom | SearchField::DateTo => Vec::new(),
+            SearchField::DateFrom | SearchField::DateTo | SearchField::Code => Vec::new(),
         };
         self.search.suggestion_page_start = 0;
         self.search.suggestion_cache = Some((field, query, self.commits.len(), results.clone()));
@@ -1661,7 +1731,7 @@ impl App {
     /// labeled commits.
     fn ref_target_hashes(
         &self,
-        values: &[String; 9],
+        values: &Inputs,
         field: SearchField,
     ) -> Result<Option<HashSet<String>>, String> {
         let query = values[field.index()].trim();
@@ -1901,12 +1971,52 @@ impl App {
             && scope.is_none()
             && self.commits.len() >= self.file_search_background_from
         {
-            self.start_file_search(query, branch_hashes, tag_hashes, restore);
+            self.start_file_search(query, None, branch_hashes, tag_hashes, restore);
             return;
         }
-        let mut file_search_elapsed = None;
-        let file_hashes = if query.file_patterns.is_empty() {
-            None
+        let mut git_elapsed = None;
+        let git_hashes = if query.file_patterns.is_empty() {
+            match &query.code {
+                None => None,
+                Some(text) => {
+                    // The other fields cost nothing: git looks only at the
+                    // commits they leave, and never at a merge.
+                    let fits = |commit: &git::CommitInfo| {
+                        !commit.is_merge
+                            && query.matches(commit, None, branch_hashes.as_ref(), tag_hashes.as_ref())
+                    };
+                    let commits: Vec<git2::Oid> = match &scope {
+                        Some((_, indices)) => indices
+                            .iter()
+                            .filter_map(|&idx| self.commits.get(idx))
+                            .filter(|commit| fits(commit))
+                            .filter_map(|commit| git2::Oid::from_str(&commit.hash).ok())
+                            .collect(),
+                        None => parallel_filter_indices(&self.commits, fits)
+                            .into_iter()
+                            .filter_map(|idx| git2::Oid::from_str(&self.commits[idx].hash).ok())
+                            .collect(),
+                    };
+                    let many = CODE_SEARCH_BACKGROUND_FROM.min(self.file_search_background_from);
+                    let beside = scope.is_none() && (restore.is_some() || commits.len() >= many);
+                    let git_started = std::time::Instant::now();
+                    let search = git::CodeSearch::start(&self.repo_path, commits, text);
+                    if beside {
+                        self.start_file_search(query, Some(search), branch_hashes, tag_hashes, restore);
+                        return;
+                    }
+                    match search.wait() {
+                        Ok(hashes) => {
+                            git_elapsed = Some(git_started.elapsed());
+                            Some(hashes)
+                        }
+                        Err(err) => {
+                            self.search.notice = Some(format!("Search error: {err}"));
+                            return;
+                        }
+                    }
+                }
+            }
         } else {
             let patterns: Vec<&str> = query.file_patterns.iter().map(String::as_str).collect();
             let file_started = std::time::Instant::now();
@@ -1914,6 +2024,7 @@ impl App {
                 git::matching_commit_hashes_for_file(
                     &self.repo_path,
                     &patterns,
+                    query.code.as_deref(),
                     self.search.file_full_history,
                     self.search.file_action.diff_filter(),
                     range,
@@ -1926,7 +2037,7 @@ impl App {
                 None => Err(err),
             }) {
                 Ok(hashes) => {
-                    file_search_elapsed = Some(file_started.elapsed());
+                    git_elapsed = Some(file_started.elapsed());
                     Some(hashes)
                 }
                 Err(err) => {
@@ -1942,7 +2053,7 @@ impl App {
         let matches = |commit: &git::CommitInfo| {
             query.matches(
                 commit,
-                file_hashes.as_ref(),
+                git_hashes.as_ref(),
                 branch_hashes.as_ref(),
                 tag_hashes.as_ref(),
             )
@@ -1959,12 +2070,13 @@ impl App {
         self.search.active_file_patterns = query.file_patterns.clone();
         // The A/M/D/R letters were computed for the previous file patterns.
         self.file_status_cache.clear();
-        self.report_search_timing(search_started.elapsed(), file_search_elapsed);
+        self.report_search_timing(search_started.elapsed(), git_elapsed);
     }
 
     // ── App impl: a file search beside the UI ────────────────
 
-    /// Start git on the file patterns of `query` and leave the popup: the
+    /// Start git on the file patterns of `query` (`code_search`: the
+    /// search of a text in no file, started already) and leave the popup: the
     /// list is free while git works, the status line says that it does.
     /// The result of the search before goes at once, with its filter,
     /// and the list stands on its first row: what is on screen is not
@@ -1973,22 +2085,27 @@ impl App {
     fn start_file_search(
         &mut self,
         query: SearchQuery,
+        code_search: Option<git::CodeSearch>,
         branch_hashes: Option<HashSet<String>>,
         tag_hashes: Option<HashSet<String>>,
         restore: Option<(bool, usize)>,
     ) {
         let patterns: Vec<&str> = query.file_patterns.iter().map(String::as_str).collect();
-        let search = match git::FileSearch::start(
-            &self.repo_path,
-            &patterns,
-            self.search.file_full_history,
-            self.search.file_action.diff_filter(),
-        ) {
-            Ok(search) => search,
-            Err(err) => {
-                self.search.notice = Some(format!("Search error: {err}"));
-                return;
-            }
+        let search = match code_search {
+            Some(search) => RunningSearch::Code(search),
+            None => match git::FileSearch::start(
+                &self.repo_path,
+                &patterns,
+                query.code.as_deref(),
+                self.search.file_full_history,
+                self.search.file_action.diff_filter(),
+            ) {
+                Ok(search) => RunningSearch::File(search),
+                Err(err) => {
+                    self.search.notice = Some(format!("Search error: {err}"));
+                    return;
+                }
+            },
         };
         self.file_search_job = Some(FileSearchJob {
             search,
@@ -2024,7 +2141,7 @@ impl App {
         }
     }
 
-    /// `Esc` in the commit list, `Z`: stop the file search git is working
+    /// `Esc` in the commit list, `Z`: stop the search git is working
     /// on. False when there is none.
     pub(crate) fn stop_file_search(&mut self) -> bool {
         let Some(job) = self.file_search_job.take() else {
@@ -2035,10 +2152,11 @@ impl App {
         self.search.partial = job.shown && found > 0;
         self.status_message = Some(match self.search.partial {
             true => format!(
-                "File search stopped: {} matches so far.",
+                "{} stopped: {} matches so far.",
+                job.kind(),
                 crate::app::state::grouped(found)
             ),
-            false => "File search stopped.".into(),
+            false => format!("{} stopped.", job.kind()),
         });
         true
     }
@@ -2133,10 +2251,10 @@ impl App {
         let found = self.search.matches.len();
         let timing = self.search_timing(took, Some(took));
         self.status_message = Some(match (result, found) {
-            (Err(err), 0) => format!("File search error: {err}"),
+            (Err(err), 0) => format!("{} error: {err}", job.kind()),
             (Err(err), _) => {
                 self.search.partial = true;
-                format!("File search error: {err} {found} matches were found before it.")
+                format!("{} error: {err} {found} matches were found before it.", job.kind())
             }
             // No popup to say it in: it was left when git started.
             (Ok(()), 0) => format!("No matches in {timing}. /: change the search."),
@@ -2152,7 +2270,7 @@ impl App {
             return;
         };
         if let Err(err) = result {
-            self.status_message = Some(format!("File search error: {err}"));
+            self.status_message = Some(format!("{} error: {err}", job.kind()));
             return;
         }
         let file_hashes = std::mem::take(&mut job.hashes);
@@ -2167,7 +2285,7 @@ impl App {
             )
         });
         let found = matches.len();
-        let same_inputs = |values: &[String; 9], action: FileAction, full: bool| {
+        let same_inputs = |values: &Inputs, action: FileAction, full: bool| {
             *values == job.values && action == job.file_action && full == job.file_full_history
         };
         // A merge view is open: the search is the one of the list outside
@@ -2186,7 +2304,8 @@ impl App {
             };
             outer.matches = matches;
             self.status_message = Some(format!(
-                "File search done: {} matches in the list outside this merge view.",
+                "{} done: {} matches in the list outside this merge view.",
+                job.kind(),
                 crate::app::state::grouped(found)
             ));
             return;
@@ -2232,17 +2351,21 @@ impl App {
         self.status_message = Some(format!("Search: {found} matches in {timing}"));
     }
 
-    /// What the popup says about a file search before it is run: on a
-    /// large repository git reads the whole history for it. `None` when
-    /// no file is asked for, in a merge view (git reads only what the
+    /// What the popup says about a search for a file or for code before it
+    /// is run: on a large repository git reads the whole history for it.
+    /// `None` when neither is asked for, in a merge view (git reads only what the
     /// merge brought in) and on a repository where the wait is short.
     pub(crate) fn file_search_caution(&self) -> Option<String> {
-        let asked = !self.search.value(SearchField::File).trim().is_empty();
-        (asked && self.search.scope.is_none() && self.commits.len() >= FILE_SEARCH_CAUTION_FROM).then(|| {
-            format!(
-                "File search over {} commits takes time. Esc stops it.",
-                crate::app::state::grouped(self.commits.len())
-            )
+        let typed = |field| !self.search.value(field).trim().is_empty();
+        let (file, code) = (typed(SearchField::File), typed(SearchField::Code));
+        if !(file || code) || self.search.scope.is_some() || self.commits.len() < FILE_SEARCH_CAUTION_FROM {
+            return None;
+        }
+        let commits = crate::app::state::grouped(self.commits.len());
+        Some(match (file, code) {
+            (false, true) => format!("Code in {commits} commits takes a while. Faster with a file."),
+            (_, false) => format!("File search over {commits} commits takes time. Esc stops it."),
+            (_, true) => format!("Code search over {commits} commits takes time. Esc stops it."),
         })
     }
 
@@ -2251,23 +2374,28 @@ impl App {
     fn search_timing(
         &mut self,
         total_elapsed: std::time::Duration,
-        file_search_elapsed: Option<std::time::Duration>,
+        git_elapsed: Option<std::time::Duration>,
     ) -> String {
-        // Timing: total search + the file-search git call, split by
+        // Timing: total search + the git call, a file search split by
         // full/fast history and action filter (--stats picks these up; the
         // messages below let the user compare modes interactively).
+        let code = !self.search.value(SearchField::Code).trim().is_empty();
         self.push_perf_metric("search.execute", total_elapsed);
-        if let Some(elapsed) = file_search_elapsed {
-            self.push_perf_metric(
-                Self::file_search_metric(self.search.file_full_history, self.search.file_action),
-                elapsed,
-            );
+        if let Some(elapsed) = git_elapsed {
+            let metric = match code {
+                true => "search.code",
+                false => Self::file_search_metric(self.search.file_full_history, self.search.file_action),
+            };
+            self.push_perf_metric(metric, elapsed);
         }
-        let (total_elapsed, file_search_elapsed) = (
+        let (total_elapsed, git_elapsed) = (
             crate::app::state::shown(total_elapsed),
-            file_search_elapsed.map(crate::app::state::shown),
+            git_elapsed.map(crate::app::state::shown),
         );
-        match file_search_elapsed {
+        match git_elapsed {
+            Some(elapsed) if code => {
+                format!("{} ms (code {} ms)", total_elapsed.as_millis(), elapsed.as_millis())
+            }
             Some(elapsed) => format!(
                 "{} ms (files {} ms, {} history, action {:?})",
                 total_elapsed.as_millis(),
@@ -2287,9 +2415,9 @@ impl App {
     fn report_search_timing(
         &mut self,
         total_elapsed: std::time::Duration,
-        file_search_elapsed: Option<std::time::Duration>,
+        git_elapsed: Option<std::time::Duration>,
     ) {
-        let timing_suffix = self.search_timing(total_elapsed, file_search_elapsed);
+        let timing_suffix = self.search_timing(total_elapsed, git_elapsed);
         if self.search.matches.is_empty() {
             // Stay in the popup so the inputs can be adjusted; the status
             // line is hidden behind it, so tell the user right here.
@@ -2409,7 +2537,7 @@ impl App {
         // a wait: the filter is for a search that is done.
         if self.file_search_runs() {
             self.status_message =
-                Some("z: when the file search is done. Esc stops it and keeps what it found.".into());
+                Some("z: when the search is done. Esc stops it and keeps what it found.".into());
             return;
         }
         if !self.search.filter_active && self.search.matches.is_empty() {
@@ -2512,7 +2640,7 @@ impl App {
         }
     }
 
-    /// Move focus through the popup ring: 9 fields then the bottom slots.
+    /// Move focus through the popup ring: the fields, then the bottom slots.
     fn search_focus_step(&mut self, forward: bool) {
         let fields = SearchField::ALL.len();
         let slots = self.search_slot_order();
@@ -2963,11 +3091,7 @@ impl App {
             KeyCode::BackTab | KeyCode::Up => self.search_focus_step(false),
             KeyCode::Down => self.search_focus_step(true),
             KeyCode::Left => {
-                self.search.cursor = input_edit::step_cursor(
-                    self.search.value(self.search.field),
-                    self.search.cursor,
-                    false,
-                );
+                self.search.cursor = self.search.stepped_cursor(false);
             }
             // At the end of the text: on to the buttons of the field.
             KeyCode::Right
@@ -2981,11 +3105,7 @@ impl App {
                 });
             }
             KeyCode::Right => {
-                self.search.cursor = input_edit::step_cursor(
-                    self.search.value(self.search.field),
-                    self.search.cursor,
-                    true,
-                );
+                self.search.cursor = self.search.stepped_cursor(true);
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.clear_active_search_field();

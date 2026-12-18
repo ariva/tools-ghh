@@ -724,7 +724,7 @@ impl App {
         }
         // Everything else (fields, their buttons, the rows under the
         // suggestions) needs no cache: the pure function has it.
-        let value_lens: [usize; 9] = std::array::from_fn(|i| self.search.values[i].chars().count());
+        let value_lens: [usize; crate::app::SearchField::ALL.len()] = std::array::from_fn(|i| self.search.values[i].chars().count());
         // [ OR ] hides while the tail segment is empty (an " OR " was just
         // appended) — two joiners in a row make no sense.
         // The place of [ OR ] is kept right after a joiner too (it then
@@ -1626,10 +1626,10 @@ pub fn multiline_editor_popup_rect_in(lines: usize, area: Rect) -> Rect {
 /// Two rows more than its content needs: an empty row above and under the
 /// popup's status line. A terminal too low for them gets the popup without
 /// (`SEARCH_POPUP_MIN_HEIGHT`).
-pub const SEARCH_POPUP_HEIGHT: u16 = 25;
+pub const SEARCH_POPUP_HEIGHT: u16 = 26;
 
 /// The lowest search popup that still holds every row.
-pub const SEARCH_POPUP_MIN_HEIGHT: u16 = 22;
+pub const SEARCH_POPUP_MIN_HEIGHT: u16 = 23;
 
 /// Rows under the fields and the suggestions, counted from the first row
 /// inside the popup: the file action, an empty row, the full-history
@@ -1670,10 +1670,10 @@ pub const FULL_HISTORY_LABEL: &str =
 /// Width of the red `[ clear ]` button.
 pub const CLEAR_MARK_WIDTH: u16 = 9;
 
-// ── search popup row geometry (9 logical fields on 8 visual rows) ──────────
+// ── search popup row geometry (10 logical fields on 9 visual rows) ─────────
 // The two date fields share one row: `Date: <from> - <to> [ clear ]`.
 /// Rows the fields take in the popup.
-pub const VISUAL_ROWS: u16 = 8;
+pub const VISUAL_ROWS: u16 = 9;
 /// The row (from 0) the two date fields share.
 pub const DATE_ROW: u16 = 4;
 /// Cells reserved for the From value (dates are 10 chars + padding).
@@ -1688,12 +1688,13 @@ pub const DATE_TO_SLOT: u16 = 18;
 pub const DATE_CLEAR_X: u16 = DATE_TO_X + DATE_TO_SLOT + 1;
 
 /// Fields that own a whole visual row, in row order (dates excluded).
-pub const SINGLE_FIELD_ROWS: [crate::app::SearchField; 7] = [
+pub const SINGLE_FIELD_ROWS: [crate::app::SearchField; 8] = [
     crate::app::SearchField::Quick,
     crate::app::SearchField::Hash,
     crate::app::SearchField::Message,
     crate::app::SearchField::Author,
     crate::app::SearchField::File,
+    crate::app::SearchField::Code,
     crate::app::SearchField::Branch,
     crate::app::SearchField::Tag,
 ];
@@ -1708,8 +1709,9 @@ pub fn visual_row_of(field: crate::app::SearchField) -> u16 {
         F::Author => 3,
         F::DateFrom | F::DateTo => DATE_ROW,
         F::File => 5,
-        F::Branch => 6,
-        F::Tag => 7,
+        F::Code => 6,
+        F::Branch => 7,
+        F::Tag => 8,
     }
 }
 
@@ -1729,7 +1731,8 @@ fn field_on_row(row: u16, column_in_row: u16) -> crate::app::SearchField {
             }
         }
         5 => F::File,
-        6 => F::Branch,
+        6 => F::Code,
+        7 => F::Branch,
         _ => F::Tag,
     }
 }
@@ -1747,7 +1750,7 @@ fn field_on_row(row: u16, column_in_row: u16) -> crate::app::SearchField {
 pub fn search_popup_hit_in(
     popup: Rect,
     has_undo_reset: bool,
-    value_lens: &[usize; 9],
+    value_lens: &[usize; crate::app::SearchField::ALL.len()],
     active_field_index: usize,
     active_cursor: usize,
     or_button_visible: bool,
@@ -1988,18 +1991,26 @@ mod search_hit_tests {
     fn hits_fields_clear_and_buttons() {
         use crate::app::SearchField;
         let popup = Rect::new(10, 5, 70, 20);
-        let mut lens = [0usize; 9];
+        let mut lens = [0usize; SearchField::ALL.len()];
         lens[0] = 5; // Quick holds "hello"
-        // inner starts at (12, 6); visual rows 6..14; buttons at row 22.
+        // inner starts at (12, 6); visual rows 6..15; buttons at row 24.
         assert_eq!(
             search_popup_hit_in(popup, false, &lens, 0, 0, true, 20, 6),
             Some(SearchPopupHit::Field(0))
         );
-        // Bottom visual row (7) is Tag (logical index 8).
+        // Bottom visual row (8) is Tag; the code row is under the file row.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 20, 13),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 20, 14),
             Some(SearchPopupHit::Field(SearchField::Tag.index()))
         );
+        for field in super::SINGLE_FIELD_ROWS {
+            let row = 6 + super::visual_row_of(field);
+            assert_eq!(
+                search_popup_hit_in(popup, false, &[0; SearchField::ALL.len()], 0, 0, true, 14, row),
+                Some(SearchPopupHit::Field(field.index())),
+                "{field:?} is hit where it is drawn"
+            );
+        }
         // Quick is multi-value: [ OR ] first at 12+16+5+1+2 = 36..42, then
         // [ clear ] at 43..52.
         for x in 36..42 {
@@ -2063,22 +2074,22 @@ mod search_hit_tests {
             Some(SearchPopupHit::Field(SearchField::DateTo.index()))
         );
 
-        // Buttons at row 6 + 8 + 3 + 6 = 23: [ Search ] from x=12 width 10.
+        // Buttons at row 6 + 9 + 3 + 6 = 24: [ Search ] from x=12 width 10.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12, 23),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12, 24),
             Some(SearchPopupHit::Button(0))
         );
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 25, 23),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 25, 24),
             Some(SearchPopupHit::Button(1))
         );
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 38, 23),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 38, 24),
             Some(SearchPopupHit::Button(2))
         );
         // Gap between buttons hits nothing.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 22, 23),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 22, 24),
             None
         );
         assert_eq!(
@@ -2093,49 +2104,49 @@ mod search_hit_tests {
     fn full_history_checkbox_hit_needs_file_value() {
         use crate::app::SearchField;
         let popup = Rect::new(10, 5, 70, 22);
-        let lens = [0usize; 9];
-        // Checkbox row 6 + 8 + 3 + 4 = 21, from column 12 + 16 = 28 on. Empty file field: nothing there.
+        let lens = [0usize; SearchField::ALL.len()];
+        // Checkbox row 6 + 9 + 3 + 4 = 22, from column 12 + 16 = 28 on. Empty file field: nothing there.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 28, 21),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 28, 22),
             None
         );
         let mut with_file = lens;
         with_file[SearchField::File.index()] = 8;
         assert_eq!(
-            search_popup_hit_in(popup, false, &with_file, 0, 0, true, 28, 21),
+            search_popup_hit_in(popup, false, &with_file, 0, 0, true, 28, 22),
             Some(SearchPopupHit::FullHistoryToggle)
         );
         // Left of it, under the label column, and the empty row above.
-        assert_eq!(search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12, 21), None);
-        assert_eq!(search_popup_hit_in(popup, false, &with_file, 0, 0, true, 28, 20), None);
+        assert_eq!(search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12, 22), None);
+        assert_eq!(search_popup_hit_in(popup, false, &with_file, 0, 0, true, 28, 21), None);
         // Past the label is dead space.
         let past = 28 + 4 + super::FULL_HISTORY_LABEL.len() as u16;
         assert_eq!(
-            search_popup_hit_in(popup, false, &with_file, 0, 0, true, past, 21),
+            search_popup_hit_in(popup, false, &with_file, 0, 0, true, past, 22),
             None
         );
 
-        // Action row 6 + 8 + 3 + 2 = 19: options at their zones, gaps dead.
+        // Action row 6 + 9 + 3 + 2 = 20: options at their zones, gaps dead.
         let zones = super::file_action_zones();
         assert_eq!(
-            search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12, 19),
+            search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12, 20),
             None
         );
         for (i, (x, width)) in zones.into_iter().enumerate() {
             assert_eq!(
-                search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12 + x, 19),
+                search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12 + x, 20),
                 Some(SearchPopupHit::FileAction(i)),
                 "option {i} start"
             );
             assert_eq!(
-                search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12 + x + width - 1, 19),
+                search_popup_hit_in(popup, false, &with_file, 0, 0, true, 12 + x + width - 1, 20),
                 Some(SearchPopupHit::FileAction(i)),
                 "option {i} end"
             );
         }
         // Empty file field: the action row is inert too.
         assert_eq!(
-            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12 + zones[0].0, 19),
+            search_popup_hit_in(popup, false, &lens, 0, 0, true, 12 + zones[0].0, 20),
             None
         );
     }

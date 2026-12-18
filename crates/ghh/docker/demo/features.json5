@@ -121,15 +121,16 @@
       more: [
         { label: "Search inside a merge view", link: "../README.md#search-inside-a-merge-view" },
         { label: "File search on a large repository", link: "../README.md#file-search-on-a-large-repository" },
+        { label: "Search by code", link: "../README.md#search-by-code" },
         { label: "Quick go", link: "../README.md#quick-go-" },
         { label: "FAQ: finding commits", link: "FAQ.md#2-finding-commits" },
       ],
       features: [
         {
           id: "search",
-          title: "Search by text, hash, author, date, file, branch or tag",
+          title: "Search by text, hash, author, date, file, code, branch or tag",
           keys: "`/`, `Enter`, `n` `N`",
-          text: "`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type, and several values are joined with OR. The whole popup works from the keyboard: `Tab` walks it from top to bottom, `→` at the end of a field reaches its `[ OR ]` and `[ clear ]`. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them. A search for a file on a large repository does not hold ghh: it runs beside it.",
+          text: "`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a text the commit adds or removes, a branch and a tag. Each field suggests values while you type, and several values are joined with OR. The whole popup works from the keyboard: `Tab` walks it from top to bottom, `→` at the end of a field reaches its `[ OR ]` and `[ clear ]`. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them. A search for code opens each match with the text marked in its diff. A search for a file or for code on a large repository does not hold ghh: it runs beside it.",
           stills: [
             { file: "search-popup.png", alt: "Search popup with its fields and suggestions" },
             { file: "search-matches.png", alt: "Matches highlighted in the commit list" },
@@ -159,7 +160,7 @@
           id: "quick-go",
           title: "Go straight to a row, a hash, an author or a file",
           keys: "`:`",
-          text: "`:` opens a one-line bar under the commit list. A number goes to that row; any other text to the nearest commit with it in its hash, message, author or date; `author bob`, `file main.rs` and `msg fix typo` look in one field only. It is the search with one field filled: the matches are marked, `n` / `N` go on and `z` shows only them. In a diff the same bar takes a line number.",
+          text: "`:` opens a one-line bar under the commit list. A number goes to that row; any other text to the nearest commit with it in its hash, message, author or date; `author bob`, `file main.rs`, `msg fix typo` and `code parse_go(` look in one field only. It is the search with one field filled: the matches are marked, `n` / `N` go on and `z` shows only them. In a diff the same bar takes a line number.",
           stills: [
             { file: "quick-go.png", alt: "The go bar under the commit list" },
             { file: "quick-go-done.png", alt: "The cursor on the nearest commit of that author, the others marked" },

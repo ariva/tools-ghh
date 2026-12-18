@@ -59,6 +59,7 @@ layers, each knowing only the ones below it:
 | `main.rs` | CLI (`clap`), the non-interactive `--hash … --mod-*` path, terminal setup and restore, the event loop, the top-level `Error` |
 | `git/commit_reader.rs` | the list row of a commit when the history is loaded: the object through gitoxide, parsed as libgit2 parses it; libgit2 as the fallback |
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
+| `git/code_search.rs` | search by code: several `git log -S` beside each other, each on a part of the commits, their matches handed on in the order of the list |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
 | `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage / unstage as an `IndexJob` beside the caller (`git add`, `git reset`; one file unstaged by libgit2; all of the tree or of one folder), commit, per-file diff (libgit2); the untracked folders of a status (`untracked_folders`: no index entry below them) and the status with them folded (`fold_untracked`) |
 | `git/hunks.rs` | one hunk or some of its lines staged or unstaged: cut out of the raw `git diff`, compared with the hunk on screen, given to `git apply --cached`; picked lines of an untracked file as a blob of their own (`git update-index --cacheinfo`) |

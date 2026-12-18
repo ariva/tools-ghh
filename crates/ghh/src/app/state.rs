@@ -670,6 +670,7 @@ impl App {
         self.diff_look.words = self.settings.resolved.diff_changed_words != Some(false);
         // Staging sets its own before it draws.
         self.diff_look.mark = None;
+        self.follow_code_search();
         // The matches of the search are those of the text about to be drawn.
         self.refresh_diff_find();
     }

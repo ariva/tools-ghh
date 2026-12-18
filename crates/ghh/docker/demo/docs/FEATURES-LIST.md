@@ -15,7 +15,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Who wrote this line before](../../../../../docs/FEATURES.md#who-wrote-this-line-before) | `Shift+↓`, `Enter`, `M` |  |
 | [Only what one merge brought in](../../../../../docs/FEATURES.md#only-what-one-merge-brought-in) | `Enter` on a merge, `Backspace` | yes |
 | [Fold a merged branch away](../../../../../docs/FEATURES.md#fold-a-merged-branch-away) | `Space` | yes |
-| [Search by text, hash, author, date, file, branch or tag](../../../../../docs/FEATURES.md#search-by-text-hash-author-date-file-branch-or-tag) | `/`, `Enter`, `n` `N` | yes |
+| [Search by text, hash, author, date, file, code, branch or tag](../../../../../docs/FEATURES.md#search-by-text-hash-author-date-file-code-branch-or-tag) | `/`, `Enter`, `n` `N` | yes |
 | [Show only the matches](../../../../../docs/FEATURES.md#show-only-the-matches) | `z`, `Z` | yes |
 | [Find a text inside a diff](../../../../../docs/FEATURES.md#find-a-text-inside-a-diff) | `Ctrl+F`, or `/` in the diff; `]` `[`, `n` `N`, `z` | yes |
 | [Go straight to a row, a hash, an author or a file](../../../../../docs/FEATURES.md#go-straight-to-a-row-a-hash-an-author-or-a-file) | `:` |  |

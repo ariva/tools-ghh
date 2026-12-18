@@ -281,12 +281,16 @@ fn status_line(app: &App, commit_list: bool) -> Line<'static> {
             );
         }
         let text = match (job.is_done(), commit_list) {
-            (true, _) => "File search done: the commit list shows it".to_string(),
-            (false, true) => format!(
-                "Searching files\u{2026} ({} s), Esc stops it",
-                job.started.elapsed().as_secs()
+            (true, _) => format!("{} done: the commit list shows it", job.kind()),
+            (false, commit_list) => format!(
+                "{}\u{2026} {}({} s){}",
+                if job.kind() == "Code search" { "Searching code" } else { "Searching files" },
+                job.progress().map_or(String::new(), |(looked_at, total)| {
+                    format!("{}% ", looked_at * 100 / total.max(1))
+                }),
+                job.started.elapsed().as_secs(),
+                if commit_list { ", Esc stops it" } else { "" },
             ),
-            (false, false) => format!("Searching files\u{2026} ({} s)", job.started.elapsed().as_secs()),
         };
         line.spans.insert(
             0,

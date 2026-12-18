@@ -1366,6 +1366,8 @@ pub struct DiffLook {
     /// The search inside the diff on screen (`features::diff_find`):
     /// its matches are marked in the text, its bar is on the lower border.
     pub find: crate::app::features::diff_find::DiffFind,
+    /// The text `find` took from the code search of the commit list.
+    pub code_find: Option<String>,
     /// The search for a file in the files pane on screen
     /// (`features::file_find`).
     pub file_find: crate::app::features::file_find::FileFind,

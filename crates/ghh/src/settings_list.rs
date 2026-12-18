@@ -70,7 +70,7 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Bool,
         default: "no",
         at_once: false,
-        text: "With 'Start where you left': run the search you left again on start, with its filter and n/N position. A file search takes seconds to minutes on a large repository. Off: what was typed is back in the search popup (/), the search is not run.",
+        text: "With 'Start where you left': run the search you left again on start, with its filter and n/N position. A search for a file or for code takes seconds to minutes on a large repository. Off: what was typed is back in the search popup (/), the search is not run.",
     },
     Setting {
         key: "session_conflict",

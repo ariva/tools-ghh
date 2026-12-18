@@ -78,11 +78,11 @@ Keys: `Space`
 
 ## Search
 
-### Search by text, hash, author, date, file, branch or tag
+### Search by text, hash, author, date, file, code, branch or tag
 
 Keys: `/`, `Enter`, `n` `N`
 
-`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a branch and a tag. Each field suggests values while you type, and several values are joined with OR. The whole popup works from the keyboard: `Tab` walks it from top to bottom, `→` at the end of a field reaches its `[ OR ]` and `[ clear ]`. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them. A search for a file on a large repository does not hold ghh: it runs beside it.
+`/` opens the search: one quick field for anything, and fields for hash, message, author, a date range, a changed file, a text the commit adds or removes, a branch and a tag. Each field suggests values while you type, and several values are joined with OR. The whole popup works from the keyboard: `Tab` walks it from top to bottom, `→` at the end of a field reaches its `[ OR ]` and `[ clear ]`. `Enter` runs it; the matches are marked in the list and `n` / `N` step through them. A search for code opens each match with the text marked in its diff. A search for a file or for code on a large repository does not hold ghh: it runs beside it.
 
 <p><img src="assets/features/search-popup.png" alt="Search popup with its fields and suggestions" width="860"></p>
 
@@ -108,13 +108,13 @@ Keys: `Ctrl+F`, or `/` in the diff; `]` `[`, `n` `N`, `z`
 
 Keys: `:`
 
-`:` opens a one-line bar under the commit list. A number goes to that row; any other text to the nearest commit with it in its hash, message, author or date; `author bob`, `file main.rs` and `msg fix typo` look in one field only. It is the search with one field filled: the matches are marked, `n` / `N` go on and `z` shows only them. In a diff the same bar takes a line number.
+`:` opens a one-line bar under the commit list. A number goes to that row; any other text to the nearest commit with it in its hash, message, author or date; `author bob`, `file main.rs`, `msg fix typo` and `code parse_go(` look in one field only. It is the search with one field filled: the matches are marked, `n` / `N` go on and `z` shows only them. In a diff the same bar takes a line number.
 
 <p><img src="assets/features/quick-go.png" alt="The go bar under the commit list" width="860"></p>
 
 <p><img src="assets/features/quick-go-done.png" alt="The cursor on the nearest commit of that author, the others marked" width="860"></p>
 
-→ [Search inside a merge view](../README.md#search-inside-a-merge-view) · [File search on a large repository](../README.md#file-search-on-a-large-repository) · [Quick go](../README.md#quick-go-) · [FAQ: finding commits](FAQ.md#2-finding-commits)
+→ [Search inside a merge view](../README.md#search-inside-a-merge-view) · [File search on a large repository](../README.md#file-search-on-a-large-repository) · [Search by code](../README.md#search-by-code) · [Quick go](../README.md#quick-go-) · [FAQ: finding commits](FAQ.md#2-finding-commits)
 
 ## Uncommitted work
 

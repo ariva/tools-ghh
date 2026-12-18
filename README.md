@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -1449,7 +1449,7 @@ you back there on the next start:
 |---|---|
 | view | the numbered view you quit in |
 | commit list | the selected commit and the scroll position, the order (`O`), collapsed merges, the merge view you were inside |
-| search | every input field, the file action and the full-history box: `/` then `Enter` runs it again. With `restore_search: true` the last search is run again on start, with its `n`/`N` position and the `z` filter; inside merge views the search of every view on the way in, each its own. Off by default: a file search takes seconds to minutes on a large repository |
+| search | every input field, the file action and the full-history box: `/` then `Enter` runs it again. With `restore_search: true` the last search is run again on start, with its `n`/`N` position and the `z` filter; inside merge views the search of every view on the way in, each its own. Off by default: a search for a file or for code takes seconds to minutes on a large repository |
 | branches and tags | sort (`O`), filter, the selected branch / tag of each list |
 | stashes, undo | the selected line (when you quit in that view) |
 | Files column | the file you picked, and with it the diff narrowed to that file: in the commit list's diff, and in the view you quit in (stashes, undo list, branches / tags; there with the commit it belongs to in the commits pane) |
@@ -1540,6 +1540,7 @@ list. Type where to go, `Enter` goes there, `Esc` closes the bar.
 | `author bob`, `a bob` | the nearest commit by that author |
 | `file main.rs`, `f main.rs` | the nearest commit that changed that file |
 | `msg fix typo`, `m fix typo` | the nearest commit with that text in its message |
+| `code parse_go(`, `c parse_go(` | the nearest commit that adds or removes that text in a file ([Search by code](#search-by-code)) |
 
 - Nearest: the match with the fewest commits between it and the selected
   one, above or below; of two equally near the lower one.
@@ -1557,7 +1558,7 @@ list. Type where to go, `Enter` goes there, `Esc` closes the bar.
   (`history 2 / 7` beside the text); `↓` past the newest: what was typed.
   Kept per repository with the other earlier inputs (`input_history`);
   row numbers and texts that found nothing are not kept.
-- A file search on a large repository runs beside ghh, as from the
+- A search for a file or for code on a large repository runs beside ghh, as from the
   popup: the list stays where it is and goes to the nearest match when
   git names the first ones.
 - Inside a merge view the commits of that view are searched.
@@ -1714,6 +1715,48 @@ status line, when git is done.
 - Faster: turn "Full history" off (merges that changed the file are
   then left out), name a file instead of a glob, or search inside a
   merge view.
+
+## Search by code
+
+Which commit added this function, which one removed it? `/`, the text in
+the field "Changed code", `Enter`. Or `:` and `code parse_go(`. Found
+are the commits that change how often the text is in a file, what
+`git log -S` finds:
+
+- The text is taken as it is: upper and lower case count, ` OR ` and `*`
+  are part of it.
+- A commit that only moves the text inside one file, or renames the
+  file, is not found. Neither is a merge: the commits it brought in are.
+- The diff of a match has the text in its find bar already: every place
+  is marked, `]` / `[` go from one to the next, the Files column counts
+  them per file. It goes with the search (`Z`, `Esc`); a text you type
+  there yourself stays.
+- `n` / `N`, `z`, the search inside a merge view and the kept search
+  work as for every other field.
+
+git has to read every change for it. The other fields are looked at
+first and only the commits they leave are read:
+
+| Search | Commits | Time | First match |
+|---|---:|---:|---:|
+| whole history | 2,500 | under 0.1 s | — |
+| whole history | 570,000 | 2.6 s | 0.2 s |
+| whole history, Linux kernel | 1.5 M | 85 s | as git gets to it |
+| … one author | 1.5 M | 2 s | |
+| … one year (Date from) | 1.5 M | 8 s | |
+| … one folder (Modified file) | 1.5 M | 13 s | |
+
+From 2,000 commits to read on it runs beside ghh, as a File search on a
+large repository does: matches are shown as they are found, newest
+first, the status line says `Searching code… 41% (12 s), Esc stops it`,
+and `Esc` keeps what was found. ghh uses up to 8 `git` processes for it,
+at most half the cores; on the Linux kernel they take about 1.4 GB of
+memory while they run. From 200,000 commits on the popup says
+`Code in 1,509,132 commits takes a while. Faster with a file.`
+
+A kept code search is run again after a reload (`r`) and after a
+rewrite inside ghh, whole: on a repository like the Linux kernel stop it
+with `Esc` or drop it with `Z` when you do not need it any more.
 
 ## Search: clearing an input field
 

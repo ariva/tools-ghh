@@ -449,6 +449,25 @@ impl App {
         }
     }
 
+    /// The commit list was searched for a text in the code: the diffs
+    /// are searched for it too, so that a commit found shows why. It goes
+    /// with that search, unless another text was typed meanwhile.
+    pub(crate) fn follow_code_search(&mut self) {
+        let code = (self.search.executed_terms.as_ref())
+            .filter(|_| !self.search.matches.is_empty())
+            .and_then(|terms| terms.code.as_ref());
+        if self.diff_look.code_find.as_ref() == code || self.diff_look.find.input.is_some() {
+            return;
+        }
+        let code = code.cloned();
+        let before = std::mem::replace(&mut self.diff_look.code_find, code.clone());
+        match code {
+            Some(text) => self.diff_look.find.text = text,
+            None if before.as_ref() == Some(&self.diff_look.find.text) => self.drop_diff_find(),
+            None => {}
+        }
+    }
+
     /// Fold the diff on screen to its matches (which are lines of the
     /// whole text now); the pane stays at the line it was at, or at the
     /// next one kept.

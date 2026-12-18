@@ -638,24 +638,29 @@ pub fn get_commit_full_message(repo_path: &Path, hash: &str) -> Result<String> {
 ///
 /// `range` limits the walk to those revisions (`"<merge>^1..<merge>"`: the
 /// commits a merge brought in); `None` walks every branch and tag.
+///
+/// `code`: of those commits, only the ones that add or remove this text in
+/// such a file (`code_search`).
 pub fn matching_commit_hashes_for_file(
     repo_path: &Path,
     patterns: &[&str],
+    code: Option<&str>,
     full_history: bool,
     diff_filter: Option<char>,
     range: Option<&str>,
 ) -> Result<HashSet<String>> {
-    let output = file_search_command(repo_path, patterns, full_history, diff_filter, range).output()?;
+    let output = file_search_command(repo_path, patterns, code, full_history, diff_filter, range).output()?;
     if !output.status.success() {
         return Err(Error::command("git file search", &output.stderr));
     }
-    Ok(parse_hash_lines(&output.stdout, full_history))
+    Ok(parse_hash_lines(&output.stdout, full_history && code.is_none()))
 }
 
 /// The `git log` of a file search, ready to run.
 fn file_search_command(
     repo_path: &Path,
     patterns: &[&str],
+    code: Option<&str>,
     full_history: bool,
     diff_filter: Option<char>,
     range: Option<&str>,
@@ -685,7 +690,11 @@ fn file_search_command(
     // Only with --full-history: asking for the diff of merges makes git
     // give up its quick walk (linux: 11 s instead of 0.7 s), and without
     // it git names no merge of that kind anyway.
-    if full_history {
+    // Not with a text either: git names only commits that change how often
+    // it is there, and never a merge.
+    if let Some(text) = code {
+        command.args(crate::git::code_search::pickaxe(text));
+    } else if full_history {
         command.args(["--diff-merges=first-parent", "--name-only"]);
     }
     command.args(["--format=@%H", "--"]).args(cli_pathspecs(patterns));
@@ -721,13 +730,14 @@ impl FileSearch {
     pub fn start(
         repo_path: &Path,
         patterns: &[&str],
+        code: Option<&str>,
         full_history: bool,
         diff_filter: Option<char>,
     ) -> Result<Self> {
         use std::process::Stdio;
-        let mut command = file_search_command(repo_path, patterns, full_history, diff_filter, None);
+        let mut command = file_search_command(repo_path, patterns, code, full_history, diff_filter, None);
         command.stdin(Stdio::null());
-        Self::read(command, full_history)
+        Self::read(command, full_history && code.is_none())
     }
 
     /// A search that finds nothing and does not end until it is dropped:
@@ -1743,7 +1753,7 @@ mod tests {
         repo.reference("refs/heads/main", unrelated, true, "test")
             .unwrap();
         let hashes =
-            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], true, None, None).unwrap();
+            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], None, true, None, None).unwrap();
         assert!(
             !hashes.contains(&unrelated.to_string()),
             "a merge that only differs from its side parent did not change the file"
@@ -1768,26 +1778,26 @@ mod tests {
                 }
             }
         };
-        let beside = wait(super::FileSearch::start(&dir, &["CHANGELOG.md"], true, None).unwrap());
+        let beside = wait(super::FileSearch::start(&dir, &["CHANGELOG.md"], None, true, None).unwrap());
         assert_eq!(beside.unwrap(), hashes);
         // What git refuses is an error, not an empty result.
-        let refused = wait(super::FileSearch::start(&dir, &[":(nope)x"], true, None).unwrap());
+        let refused = wait(super::FileSearch::start(&dir, &[":(nope)x"], None, true, None).unwrap());
         assert!(refused.is_err());
         // Fast mode documents the tradeoff: the merge is simplified away.
         let fast =
-            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], false, None, None).unwrap();
+            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], None, false, None, None).unwrap();
         assert!(!fast.contains(&merge.to_string()), "fast mode skips merges");
         // A merge view: only what the merge brought in is walked — the
         // side commit and the merge, not the base under both.
         let range = format!("{merge}^1..{merge}");
         let inside =
-            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], true, None, Some(&range))
+            super::matching_commit_hashes_for_file(&dir, &["CHANGELOG.md"], None, true, None, Some(&range))
                 .unwrap();
         assert!(inside.contains(&side.to_string()) && inside.contains(&merge.to_string()));
         assert!(!inside.contains(&base.to_string()), "outside the merge");
         // A range git cannot resolve is an error the caller falls back from.
         assert!(
-            super::matching_commit_hashes_for_file(&dir, &["x"], true, None, Some("nope^1..nope"))
+            super::matching_commit_hashes_for_file(&dir, &["x"], None, true, None, Some("nope^1..nope"))
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1825,7 +1835,7 @@ mod tests {
         repo.reference("refs/heads/main", deleted, true, "test")
             .unwrap();
         let by = |filter: Option<char>| {
-            super::matching_commit_hashes_for_file(&dir, &["file.txt"], true, filter, None).unwrap()
+            super::matching_commit_hashes_for_file(&dir, &["file.txt"], None, true, filter, None).unwrap()
         };
         let all = by(None);
         assert!(all.contains(&added.to_string()));
@@ -2051,7 +2061,7 @@ mod tests {
         ];
         for (pattern, expected) in cases {
             let found =
-                super::matching_commit_hashes_for_file(&dir, &[pattern], true, None, None).unwrap();
+                super::matching_commit_hashes_for_file(&dir, &[pattern], None, true, None, None).unwrap();
             let patterns = vec![pattern.to_string()];
             for path in paths {
                 let wanted = expected.contains(&path);

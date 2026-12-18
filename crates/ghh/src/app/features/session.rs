@@ -14,7 +14,7 @@
 use crate::app::App;
 use crate::app::features::ref_actions::{ChoiceAction, RefChoice, option};
 use crate::app::features::refs::RefSort;
-use crate::app::features::search::{FileAction, SearchField};
+use crate::app::features::search::{FileAction, Inputs, SearchField};
 use crate::app::models::Mode;
 use crate::git::RefGroup;
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ impl RefsMemo {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchMemo {
-    /// The nine input fields, in `SearchField::ALL` order.
+    /// The input fields, in `SearchField::ALL` order.
     pub values: Vec<String>,
     /// Index into `FileAction::ALL`.
     pub file_action: usize,
@@ -73,7 +73,7 @@ impl SearchMemo {
     /// The search of one view as the session keeps it. `result`: its
     /// matches, whether the filter was on, and the `n`/`N` position.
     fn of(
-        values: &[String; 9],
+        values: &Inputs,
         file_action: FileAction,
         full_history: bool,
         result: (&[usize], bool, usize),
@@ -1011,7 +1011,12 @@ impl App {
 
     /// The inputs of a search as a session kept them.
     fn apply_search_inputs(&mut self, memo: &SearchMemo) {
-        for (value, saved) in self.search.values.iter_mut().zip(&memo.values) {
+        let mut values = memo.values.clone();
+        // Written by a ghh without the code field.
+        if values.len() + 1 == SearchField::ALL.len() {
+            values.insert(SearchField::Code.index(), String::new());
+        }
+        for (value, saved) in self.search.values.iter_mut().zip(&values) {
             value.clone_from(saved);
         }
         if let Some(action) = FileAction::ALL.get(memo.file_action) {
@@ -1023,9 +1028,9 @@ impl App {
     /// Put the search of the view shown now back: its inputs, and, when
     /// it had matches and `run` is set, the search run again with its
     /// filter and `n`/`N` position. What the view took over from the list outside on
-    /// entering is not its search and goes first. A search with a file
-    /// pattern over the whole list of a large repository asks git for
-    /// every branch (seconds and more): it is started beside the UI and
+    /// entering is not its search and goes first. A search for a file
+    /// over the whole list of a large repository, or for code, makes git
+    /// read the history (seconds and more): it is started beside the UI and
     /// its result comes later (`maybe_finish_file_search`). Returns true
     /// when such a search could not be started: its inputs are back,
     /// running it is the user's call.
@@ -1039,11 +1044,13 @@ impl App {
         if !memo.executed || !run {
             return false;
         }
-        let file = memo.values.get(SearchField::File.index());
-        if file.is_some_and(|value| !value.trim().is_empty())
-            && self.drill_stack.is_empty()
-            && self.commits.len() >= self.file_search_background_from
-        {
+        let typed = |field| !self.search.value(field).trim().is_empty();
+        // A text in no file is looked for beside the UI in any case.
+        let beside = match typed(SearchField::File) {
+            true => self.commits.len() >= self.file_search_background_from,
+            false => typed(SearchField::Code),
+        };
+        if beside && self.drill_stack.is_empty() {
             // git works on it beside the UI; the result comes with its
             // filter and position when it is there.
             self.execute_search_as(Some((memo.filter, memo.match_pos)));
@@ -1194,6 +1201,157 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
+    /// A repository with `needle` added by Ann, then by Bob in another
+    /// file, then removed by Ann, and two commits without it. With the
+    /// app the hashes of the three, newest first.
+    fn code_fixture(name: &str) -> (App, PathBuf, [String; 3]) {
+        let dir = repo(name);
+        let mut hashes = Vec::new();
+        let mut write = |file: &str, text: &str, author: &str| {
+            std::fs::write(dir.join(file), text).unwrap();
+            run(&dir, &["add", "-A"]);
+            run(&dir, &["commit", "-q", "-m", file, "--author", &format!("{author} <x@example.com>")]);
+            hashes.insert(0, crate::git::head_commit_hash(&dir).unwrap());
+        };
+        write("one.rs", "let needle = 1;\n", "Ann");
+        write("two.rs", "// needle\nfn two() {}\n", "Bob");
+        write("three.rs", "nothing\n", "Bob");
+        write("one.rs", "let thread = 1;\n", "Ann");
+        write("three.rs", "nothing new\n", "Ann");
+        let found = [hashes[1].clone(), hashes[3].clone(), hashes[4].clone()];
+        (started(&dir), dir, found)
+    }
+
+    fn matched(app: &App) -> Vec<String> {
+        app.search.matches.iter().map(|&idx| app.commits[idx].hash.clone()).collect()
+    }
+
+    fn search_for(app: &mut App, fields: &[(SearchField, &str)]) {
+        app.open_search();
+        app.search.values = Default::default();
+        for (field, text) in fields {
+            app.search.values[field.index()] = text.to_string();
+        }
+        app.execute_search();
+    }
+
+    /// The code field finds the commits that add or remove the text; the
+    /// other fields narrow it, a file too; nothing found is said in the
+    /// popup. The same beside the UI, with the words of a code search.
+    #[test]
+    fn a_code_search_finds_what_commits_add_and_remove() {
+        use SearchField::{Author, Code, File};
+        let (mut app, dir, [removed, bob, added]) = code_fixture("code-search-app");
+        search_for(&mut app, &[(Code, " needle ")]);
+        assert_eq!(matched(&app), [removed.clone(), bob.clone(), added.clone()]);
+        assert_eq!(app.selected_hash(), Some(removed.clone()), "on the newest one");
+        assert!(app.status_message.as_deref().unwrap().contains("(code "), "{:?}", app.status_message);
+        search_for(&mut app, &[(Code, "needle"), (Author, "bob")]);
+        assert_eq!(matched(&app), std::slice::from_ref(&bob));
+        search_for(&mut app, &[(Code, "needle"), (File, "one.rs")]);
+        assert_eq!(matched(&app), [removed.clone(), added.clone()]);
+        // No alternatives in this field: the words are the text.
+        search_for(&mut app, &[(Code, "needle OR thread")]);
+        assert!(matched(&app).is_empty());
+        assert!(app.search.notice.as_deref().unwrap().starts_with("No matches"));
+        app.cancel_search();
+
+        app.file_search_background_from = 0;
+        for fields in [&[(Code, "needle")][..], &[(Code, "needle"), (File, "*.rs")]] {
+            search_for(&mut app, fields);
+            assert!(app.file_search_job.is_some() && matches!(app.mode(), Mode::Normal));
+            finish_file_search(&mut app);
+            assert_eq!(matched(&app), [removed.clone(), bob.clone(), added.clone()]);
+        }
+        search_for(&mut app, &[(Code, "needle")]);
+        app.process_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.status_message.as_deref(), Some("Code search stopped."));
+
+        // The bar of the list: to the match nearest to the selection.
+        app.select_commit_idx(app.commit_position(&added).unwrap());
+        for key in ":code needle".chars() {
+            press(&mut app, key);
+        }
+        app.process_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        finish_file_search(&mut app);
+        assert_eq!(app.selected_hash(), Some(added));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Inside a merge view only its commits are looked at, at once.
+    #[test]
+    fn a_code_search_in_a_merge_view_stays_in_it() {
+        let (mut app, dir) = fixture("code-search-view");
+        app.file_search_background_from = 0;
+        select(&mut app, "merge topic");
+        app.drill_into_selected();
+        // "main two" is the text of a commit outside the view.
+        search_for(&mut app, &[(SearchField::Code, "main two")]);
+        assert!(app.search.notice.as_deref().unwrap().starts_with("No matches in this merge view"));
+        app.cancel_search();
+        // Added by the first commit of the branch, replaced by the second.
+        search_for(&mut app, &[(SearchField::Code, "topic one")]);
+        assert!(app.file_search_job.is_none());
+        assert_eq!(matched(&app).len(), 2);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The diffs are searched for the text of a code search. Another text
+    /// typed there stays when the search goes; a dropped one stays dropped.
+    #[test]
+    fn the_diff_looks_for_the_text_of_a_code_search() {
+        use SearchField::{Code, Message};
+        let (mut app, dir, _) = code_fixture("code-search-diff");
+        let find = |app: &mut App| {
+            app.refresh_diff_look();
+            app.diff_look.find.text.clone()
+        };
+        search_for(&mut app, &[(Code, "needle")]);
+        assert_eq!(find(&mut app), "needle");
+        app.drop_diff_find();
+        assert_eq!(find(&mut app), "", "dropped by the user");
+        search_for(&mut app, &[(Code, "thread")]);
+        assert_eq!(find(&mut app), "thread");
+        app.clear_search_results();
+        assert_eq!(find(&mut app), "");
+        search_for(&mut app, &[(Code, "thread")]);
+        assert_eq!(find(&mut app), "thread");
+        app.diff_look.find.text = "typed".into();
+        search_for(&mut app, &[(Message, "one.rs")]);
+        assert_eq!(find(&mut app), "typed");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A kept code search comes back with its filter and position, run
+    /// beside the UI. Inputs kept before there was a code field go to
+    /// the fields they were typed in.
+    #[test]
+    fn a_kept_code_search_is_run_again() {
+        let (mut app, dir, hashes) = code_fixture("code-search-kept");
+        let mut memo = SearchMemo {
+            values: vec![String::new(); SearchField::ALL.len()],
+            executed: true,
+            filter: true,
+            match_pos: 2,
+            full_history: true,
+            ..Default::default()
+        };
+        memo.values[SearchField::Code.index()] = "needle".into();
+        assert!(!app.restore_view_search(&memo, true));
+        assert!(app.file_search_job.is_some(), "beside the UI, however few the commits are");
+        finish_file_search(&mut app);
+        assert_eq!(matched(&app), hashes);
+        assert!(app.search.filter_active && app.search.match_pos == 2);
+
+        let mut old: Vec<String> = vec![String::new(); SearchField::ALL.len() - 1];
+        (old[6], old[7], old[8]) = ("a.rs".into(), "main".into(), "v1".into());
+        app.apply_search_inputs(&SearchMemo { values: old, ..Default::default() });
+        let value = |field| app.search.value(field);
+        assert_eq!((value(SearchField::File), value(SearchField::Code)), ("a.rs", ""));
+        assert_eq!((value(SearchField::Branch), value(SearchField::Tag)), ("main", "v1"));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
     /// git prints the hashes of a file search while it walks: the list
     /// goes to the first match as soon as one is there, later matches
     /// are added where they belong and leave the cursor and the `n`/`N`
@@ -1234,7 +1392,7 @@ mod tests {
         assert_eq!(app.search.active_file_patterns, ["found.txt"]);
         press(&mut app, 'z');
         assert!(!app.search.filter_active);
-        assert!(app.status_message.as_deref().unwrap().starts_with("z: when the file search is done"));
+        assert!(app.status_message.as_deref().unwrap().starts_with("z: when the search is done"));
         press(&mut app, 'N');
         assert_eq!(app.selected_commit_index(), Some(all[1]), "no wrap to a last match not known");
         press(&mut app, 'n');
@@ -1993,7 +2151,7 @@ mod tests {
             view: 1,
             ..Default::default()
         };
-        slow.search.values = vec![String::new(); 9];
+        slow.search.values = vec![String::new(); SearchField::ALL.len()];
         slow.search.values[SearchField::File.index()] = "a.txt".into();
         slow.search.executed = true;
         slow.search.full_history = true;

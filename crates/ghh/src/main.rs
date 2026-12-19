@@ -1111,25 +1111,36 @@ fn wait_on_terminal(millis: u16) -> TerminalWait {
     if !*INPUT_IS_A_TERMINAL.get_or_init(|| unsafe { libc::isatty(libc::STDIN_FILENO) } == 1) {
         return TerminalWait::NotWatched;
     }
-    let mut stdin = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
+    let look = |millis: u16| {
+        let mut stdin = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
+        (ready, stdin.revents)
     };
-    let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
-    // TEMPORARY (flaky-terminal-gone): what the last wait saw.
-    LAST_WAIT.store((i64::from(ready) << 32) | i64::from(stdin.revents as u16), Ordering::Relaxed);
+    let waited = look(millis);
+    // A wait on macOS can end without the hang-up that came during it:
+    // the terminal is looked at once more, without a wait.
+    let (ready, seen) = if millis > 0 { look(0) } else { waited };
+    // TEMPORARY (flaky-terminal-gone): what the main loop's last wait saw.
+    if millis > 0 {
+        let pack = |(ready, seen): (i32, i16)| (i64::from(ready as u16) << 16) | i64::from(seen as u16);
+        LAST_WAIT.store((pack(waited) << 32) | pack((ready, seen)), Ordering::Relaxed);
+    }
     if ready <= 0 {
         return TerminalWait::There;
     }
-    if stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 || end_of_input() {
+    if seen & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 || end_of_input() {
         TerminalWait::Gone
     } else {
         TerminalWait::There
     }
 }
 
-/// TEMPORARY (flaky-terminal-gone): `ready << 32 | revents` of the last poll.
+/// TEMPORARY (flaky-terminal-gone): ready and revents of the wait, then of
+/// the look after it, 16 bits each.
 static LAST_WAIT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Input is ready and there is nothing to read: the end of input. macOS
@@ -1199,7 +1210,7 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
 fn exit_without_terminal(reason: &str) -> ! {
     tracing::error!("forced exit: {reason}; the main thread is in {}", Stage::now());
     #[cfg(unix)]
-    tracing::error!("TEMPORARY last wait: {:#x}, end of input now: {}", LAST_WAIT.load(Ordering::Relaxed), end_of_input());
+    tracing::error!("TEMPORARY last wait: {:#018x}, end of input now: {}", LAST_WAIT.load(Ordering::Relaxed), end_of_input());
     std::thread::sleep(std::time::Duration::from_millis(FORCED_EXIT_LOG_MS));
     #[cfg(unix)]
     // SAFETY: `_exit` takes no pointers and does not return.

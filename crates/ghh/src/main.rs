@@ -87,12 +87,46 @@ impl Stage {
     /// The main thread is here from now on.
     fn enter(self) {
         STAGE.store(self as u8, Ordering::Relaxed);
+        probe::STAGE_AT.store(probe::uptime_ms(), Ordering::Relaxed);
     }
 
     /// Where the main thread is, in words.
     fn now() -> &'static str {
         let at = STAGE.load(Ordering::Relaxed);
         Self::ALL.iter().find(|(stage, _)| *stage as u8 == at).map_or("?", |(_, name)| name)
+    }
+}
+
+/// TEMPORARY (flaky-terminal-gone): measurements for the line of a forced exit.
+mod probe {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    /// When the main thread entered its stage.
+    pub(super) static STAGE_AT: AtomicU64 = AtomicU64::new(0);
+    /// When the terminal watch first saw the terminal gone.
+    pub(super) static GONE_AT: AtomicU64 = AtomicU64::new(0);
+    /// The main thread is inside `event::read`.
+    pub(super) static IN_READ: AtomicBool = AtomicBool::new(false);
+    /// How many times the main loop asked crossterm for input.
+    pub(super) static ASKED: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn uptime_ms() -> u64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    }
+
+    /// Processor time of the whole process, in milliseconds.
+    #[cfg(unix)]
+    #[allow(clippy::unnecessary_cast)] // `tv_usec` is an i32 on macOS.
+    pub(super) fn cpu_ms() -> i64 {
+        // SAFETY: getrusage fills the struct it is handed.
+        let used = unsafe {
+            let mut used: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_SELF, &mut used);
+            used
+        };
+        let ms = |time: libc::timeval| time.tv_sec as i64 * 1000 + time.tv_usec as i64 / 1000;
+        ms(used.ru_utime) + ms(used.ru_stime)
     }
 }
 
@@ -937,6 +971,7 @@ fn event_loop(
         Stage::Wait.enter();
         let waited = wait_on_terminal(wait);
         Stage::Input.enter();
+        probe::ASKED.fetch_add(1, Ordering::Relaxed);
         let has_event = match waited {
             TerminalWait::Gone => break,
             TerminalWait::There => event::poll(std::time::Duration::ZERO)?,
@@ -955,7 +990,9 @@ fn event_loop(
                     break 'main_loop;
                 }
                 let read_started = Instant::now();
+                probe::IN_READ.store(true, Ordering::Relaxed);
                 let event = event::read()?;
+                probe::IN_READ.store(false, Ordering::Relaxed);
                 if let Some(perf) = perf.as_deref_mut() {
                     perf.record_read(read_started.elapsed());
                 }
@@ -1193,6 +1230,7 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(TERMINAL_WATCH_MS));
             if terminal_gone() {
+                probe::GONE_AT.store(probe::uptime_ms(), Ordering::Relaxed);
                 shutdown_requested.store(true, Ordering::Relaxed);
                 std::thread::sleep(std::time::Duration::from_millis(TERMINAL_GONE_GRACE_MS));
                 exit_without_terminal("the terminal is gone and the main thread did not leave in time");
@@ -1210,7 +1248,21 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
 fn exit_without_terminal(reason: &str) -> ! {
     tracing::error!("forced exit: {reason}; the main thread is in {}", Stage::now());
     #[cfg(unix)]
-    tracing::error!("TEMPORARY last wait: {:#018x}, end of input now: {}", LAST_WAIT.load(Ordering::Relaxed), end_of_input());
+    {
+        let now = probe::uptime_ms();
+        let cpu = probe::cpu_ms();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tracing::error!(
+            "TEMPORARY last wait: {:#018x}, end of input now: {}, in the stage for {} ms, seen gone {} ms ago, in read: {}, asked {} times, cpu in 200 ms: {} ms",
+            LAST_WAIT.load(Ordering::Relaxed),
+            end_of_input(),
+            now.saturating_sub(probe::STAGE_AT.load(Ordering::Relaxed)),
+            now.saturating_sub(probe::GONE_AT.load(Ordering::Relaxed)),
+            probe::IN_READ.load(Ordering::Relaxed),
+            probe::ASKED.load(Ordering::Relaxed),
+            probe::cpu_ms() - cpu,
+        );
+    }
     std::thread::sleep(std::time::Duration::from_millis(FORCED_EXIT_LOG_MS));
     #[cfg(unix)]
     // SAFETY: `_exit` takes no pointers and does not return.

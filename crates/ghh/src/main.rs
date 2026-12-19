@@ -549,7 +549,7 @@ fn run_tui(
     spawn_terminal_watch(shutdown_requested.clone());
 
     let terminal_init_started = Instant::now();
-    enable_raw_mode()?;
+    raw_mode_on()?;
     let mut stdout = io::stdout();
     execute!(
         stdout,
@@ -861,6 +861,7 @@ fn event_loop(
     let mut was_popup_visible = false;
     // True at the start: keys typed during the question to the terminal.
     let mut more_input = true;
+    let mut asked_with_time = Instant::now();
     'main_loop: loop {
         Stage::Turn.enter();
         heartbeat.store(
@@ -943,9 +944,19 @@ fn event_loop(
             TerminalWait::Gone => break,
             // Nothing came: crossterm is asked without time, for what it
             // already holds. `INPUT_ASK` would cost its whole millisecond
-            // of processor time on every turn (see there).
-            TerminalWait::There if !more_input => event::poll(std::time::Duration::ZERO)?,
-            TerminalWait::Input | TerminalWait::There => event::poll(INPUT_ASK)?,
+            // of processor time on every turn (see there). But without time
+            // crossterm does not hand over what its parser holds, and an
+            // ask with time can end with "nothing" too early when the thread
+            // had to wait for the processor: so once per `INPUT_ASK_AGAIN`
+            // the ask is with time, or such input would stay there until
+            // the next key.
+            TerminalWait::There if !more_input && asked_with_time.elapsed() < INPUT_ASK_AGAIN => {
+                event::poll(std::time::Duration::ZERO)?
+            }
+            TerminalWait::Input | TerminalWait::There => {
+                asked_with_time = Instant::now();
+                event::poll(INPUT_ASK)?
+            }
             TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(u64::from(wait)))?,
         };
         // After input there may be more of it inside crossterm (a batch
@@ -1074,7 +1085,7 @@ fn run_editor(
         }
     });
     // The terminal comes back whether the editor ran or not.
-    enable_raw_mode()?;
+    raw_mode_on()?;
     let out = terminal.backend_mut();
     execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
     if enhanced {
@@ -1097,11 +1108,44 @@ fn terminal_gone() -> bool {
     wait_on_terminal(0) == TerminalWait::Gone
 }
 
+/// Raw mode, with reads of the terminal that never wait.
+///
+/// crossterm's reader reads again after input that is not yet a whole
+/// event (the first half of an escape sequence: what Alt+[ sends), and in
+/// plain raw mode that read waits for the next byte: the main thread
+/// stood still there, no draw, no answer to a signal. With VMIN = 0 the
+/// read comes back with nothing and the reader's own time limit works.
+/// It is a setting of the terminal like raw mode itself:
+/// `disable_raw_mode` takes it back with the rest.
+fn raw_mode_on() -> io::Result<()> {
+    enable_raw_mode()?;
+    #[cfg(unix)]
+    {
+        use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
+        use std::os::fd::AsFd;
+        // The terminal crossterm reads: standard input, or `/dev/tty` when
+        // that is not a terminal (`ghh </dev/null`).
+        let stdin = io::stdin();
+        let other = (!io::IsTerminal::is_terminal(&stdin)).then(|| std::fs::File::open("/dev/tty")).transpose()?;
+        let terminal = other.as_ref().map_or(stdin.as_fd(), |file| file.as_fd());
+        let mut mode = tcgetattr(terminal)?;
+        mode.special_codes[SpecialCodeIndex::VMIN] = 0;
+        mode.special_codes[SpecialCodeIndex::VTIME] = 0;
+        tcsetattr(terminal, OptionalActions::Now, &mode)?;
+    }
+    Ok(())
+}
+
 /// How long crossterm gets to hand over input that has already arrived.
 /// Not zero: its reader (`use-dev-tty`, see `Cargo.toml`) does not look at
 /// the terminal then. Asked only when input waits: on Linux the reader
 /// does not sleep through a time under a millisecond, it spins.
 const INPUT_ASK: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// How long the loop without input asks crossterm with no time before it
+/// asks with [`INPUT_ASK`] once: the longest that input held by crossterm's
+/// parser can stay unseen.
+const INPUT_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What [`wait_on_terminal`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

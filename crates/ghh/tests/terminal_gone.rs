@@ -160,6 +160,79 @@ fn ghh_ends_when_its_terminal_closes_during_the_start() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The first half of an escape sequence arrives and the rest does not
+/// (what Alt+[ sends): ghh must not stand still in a read of the
+/// terminal. A SIGTERM then ends it the normal way, with the session
+/// saved; a main thread that stood still was ended by force (130).
+#[test]
+fn ghh_does_not_wait_for_the_rest_of_a_half_escape_sequence() {
+    let root = scratch("half-sequence");
+    let repo = repository(&root);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &[]);
+    let_it_draw(&terminal, Duration::from_secs(4));
+    // SAFETY: write to a descriptor this test owns, from a constant.
+    let written = unsafe { libc::write(terminal.as_raw_fd(), b"\x1b[".as_ptr().cast(), 2) };
+    assert_eq!(written, 2, "the half sequence was not written");
+    let_it_draw(&terminal, Duration::from_millis(500));
+    assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the signal");
+    // SAFETY: a signal to the child this test started and still owns.
+    unsafe { libc::kill(ghh.id() as libc::pid_t, libc::SIGTERM) };
+    let code = ends_within(&mut ghh, Duration::from_secs(5));
+    assert_eq!(code, Some(0), "ghh must leave by itself, the normal way; its log:\n{}", log_of(&root));
+    assert!(repo.join(".git/ghh/session.json").is_file(), "the session is saved on the way out");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The same with standard input that is not the terminal
+/// (`ghh </dev/null`): ghh then reads `/dev/tty`, and that one must not
+/// wait either.
+///
+/// `portable-pty` starts the child here: `/dev/tty` needs a terminal that
+/// is the controlling one of the process, which the start of the other
+/// tests does not give.
+#[test]
+fn ghh_does_not_wait_for_a_half_escape_sequence_on_dev_tty() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::{Read, Write};
+    let root = scratch("half-sequence-dev-tty");
+    let repo = repository(&root);
+    let pair = native_pty_system().openpty(PtySize { rows: 30, cols: 120, pixel_width: 0, pixel_height: 0 }).unwrap();
+    let mut command = CommandBuilder::new("sh");
+    command.args(["-c", "exec \"$0\" \"$@\" </dev/null", env!("CARGO_BIN_EXE_ghh"), "--fresh", "--path"]);
+    command.arg(&repo);
+    command.arg("--logs");
+    command.arg(root.join("log.txt"));
+    command.env("XDG_CONFIG_HOME", root.join("config"));
+    command.env("TERM", "xterm-256color");
+    let mut ghh = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    // Reads away what ghh draws, so it never waits on a full terminal.
+    let mut drawn = pair.master.try_clone_reader().unwrap();
+    std::thread::spawn(move || while drawn.read(&mut [0u8; 65536]).is_ok_and(|read| read > 0) {});
+    std::thread::sleep(Duration::from_secs(4));
+    let mut keys = pair.master.take_writer().unwrap();
+    keys.write_all(b"\x1b[").unwrap();
+    keys.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the signal; its log:\n{}", log_of(&root));
+    let pid = ghh.process_id().unwrap().to_string();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success(), "kill");
+    let until = Instant::now() + Duration::from_secs(5);
+    let code = loop {
+        match ghh.try_wait().unwrap() {
+            Some(status) => break Some(status.exit_code()),
+            None if Instant::now() > until => break None,
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    if code.is_none() {
+        let _ = ghh.kill();
+    }
+    assert_eq!(code, Some(0), "ghh must leave by itself, the normal way; its log:\n{}", log_of(&root));
+    assert!(repo.join(".git/ghh/session.json").is_file(), "the session is saved on the way out");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Every file below `dir`, as paths from it; nothing for no folder.
 fn files_below(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();

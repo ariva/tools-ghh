@@ -1119,14 +1119,19 @@ fn terminal_gone() -> bool {
 /// `disable_raw_mode` takes it back with the rest.
 fn raw_mode_on() -> io::Result<()> {
     enable_raw_mode()?;
-    // No terminal on standard input: crossterm then reads `/dev/tty`,
-    // and that one stays as it is.
     #[cfg(unix)]
-    if let Ok(mut mode) = rustix::termios::tcgetattr(io::stdin()) {
-        use rustix::termios::{OptionalActions, SpecialCodeIndex};
+    {
+        use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
+        use std::os::fd::AsFd;
+        // The terminal crossterm reads: standard input, or `/dev/tty` when
+        // that is not a terminal (`ghh </dev/null`).
+        let stdin = io::stdin();
+        let other = (!io::IsTerminal::is_terminal(&stdin)).then(|| std::fs::File::open("/dev/tty")).transpose()?;
+        let terminal = other.as_ref().map_or(stdin.as_fd(), |file| file.as_fd());
+        let mut mode = tcgetattr(terminal)?;
         mode.special_codes[SpecialCodeIndex::VMIN] = 0;
         mode.special_codes[SpecialCodeIndex::VTIME] = 0;
-        let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &mode);
+        tcsetattr(terminal, OptionalActions::Now, &mode)?;
     }
     Ok(())
 }

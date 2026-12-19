@@ -861,6 +861,7 @@ fn event_loop(
     let mut was_popup_visible = false;
     // True at the start: keys typed during the question to the terminal.
     let mut more_input = true;
+    let mut asked_with_time = Instant::now();
     'main_loop: loop {
         Stage::Turn.enter();
         heartbeat.store(
@@ -943,9 +944,19 @@ fn event_loop(
             TerminalWait::Gone => break,
             // Nothing came: crossterm is asked without time, for what it
             // already holds. `INPUT_ASK` would cost its whole millisecond
-            // of processor time on every turn (see there).
-            TerminalWait::There if !more_input => event::poll(std::time::Duration::ZERO)?,
-            TerminalWait::Input | TerminalWait::There => event::poll(INPUT_ASK)?,
+            // of processor time on every turn (see there). But without time
+            // crossterm does not hand over what its parser holds, and an
+            // ask with time can end with "nothing" too early when the thread
+            // had to wait for the processor: so once per `INPUT_ASK_AGAIN`
+            // the ask is with time, or such input would stay there until
+            // the next key.
+            TerminalWait::There if !more_input && asked_with_time.elapsed() < INPUT_ASK_AGAIN => {
+                event::poll(std::time::Duration::ZERO)?
+            }
+            TerminalWait::Input | TerminalWait::There => {
+                asked_with_time = Instant::now();
+                event::poll(INPUT_ASK)?
+            }
             TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(u64::from(wait)))?,
         };
         // After input there may be more of it inside crossterm (a batch
@@ -1102,6 +1113,11 @@ fn terminal_gone() -> bool {
 /// the terminal then. Asked only when input waits: on Linux the reader
 /// does not sleep through a time under a millisecond, it spins.
 const INPUT_ASK: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// How long the loop without input asks crossterm with no time before it
+/// asks with [`INPUT_ASK`] once: the longest that input held by crossterm's
+/// parser can stay unseen.
+const INPUT_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What [`wait_on_terminal`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

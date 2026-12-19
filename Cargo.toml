@@ -14,7 +14,11 @@ thiserror = "2"
 arboard = "3"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
-crossterm = "0.29"
+# `use-dev-tty`: the reader of input that stops at the end of input. The
+# default one reads a closed terminal again without end, and ghh could
+# then only be ended by force, without its session saved (seen on macOS).
+# It still reads standard input when that is the terminal.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 # No default features: they are `https` and `ssh` (OpenSSL, libssh2), and
 # ghh talks to remotes through the `git` command only (git/remote.rs). Without
 # them no OpenSSL is needed to build, and a static binary links (G-0068).

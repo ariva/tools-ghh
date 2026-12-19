@@ -40,6 +40,9 @@ libc = "0.2"
 # the load of a large repository half again as slow (G-0068).
 mimalloc = { version = "0.1", default-features = false }
 libgit2-sys = { version = "0.17", default-features = false }
+# The terminal mode without `unsafe` (`raw_mode_on` in main.rs). Already
+# built for crossterm, with this feature.
+rustix = { version = "1", features = ["termios"] }
 # The defaults without `macros`. Its crossterm is 0.29: `crossterm` above must
 # stay the same version, or two copies are built and their types do not meet.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "all-widgets", "layout-cache", "underline-color"] }

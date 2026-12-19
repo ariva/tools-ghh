@@ -549,7 +549,7 @@ fn run_tui(
     spawn_terminal_watch(shutdown_requested.clone());
 
     let terminal_init_started = Instant::now();
-    enable_raw_mode()?;
+    raw_mode_on()?;
     let mut stdout = io::stdout();
     execute!(
         stdout,
@@ -1085,7 +1085,7 @@ fn run_editor(
         }
     });
     // The terminal comes back whether the editor ran or not.
-    enable_raw_mode()?;
+    raw_mode_on()?;
     let out = terminal.backend_mut();
     execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
     if enhanced {
@@ -1106,6 +1106,29 @@ fn run_editor(
 /// this was asked costs one turn of the loop, not the process.
 fn terminal_gone() -> bool {
     wait_on_terminal(0) == TerminalWait::Gone
+}
+
+/// Raw mode, with reads of the terminal that never wait.
+///
+/// crossterm's reader reads again after input that is not yet a whole
+/// event (the first half of an escape sequence: what Alt+[ sends), and in
+/// plain raw mode that read waits for the next byte: the main thread
+/// stood still there, no draw, no answer to a signal. With VMIN = 0 the
+/// read comes back with nothing and the reader's own time limit works.
+/// It is a setting of the terminal like raw mode itself:
+/// `disable_raw_mode` takes it back with the rest.
+fn raw_mode_on() -> io::Result<()> {
+    enable_raw_mode()?;
+    // No terminal on standard input: crossterm then reads `/dev/tty`,
+    // and that one stays as it is.
+    #[cfg(unix)]
+    if let Ok(mut mode) = rustix::termios::tcgetattr(io::stdin()) {
+        use rustix::termios::{OptionalActions, SpecialCodeIndex};
+        mode.special_codes[SpecialCodeIndex::VMIN] = 0;
+        mode.special_codes[SpecialCodeIndex::VTIME] = 0;
+        let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &mode);
+    }
+    Ok(())
 }
 
 /// How long crossterm gets to hand over input that has already arrived.

@@ -160,6 +160,29 @@ fn ghh_ends_when_its_terminal_closes_during_the_start() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The first half of an escape sequence arrives and the rest does not
+/// (what Alt+[ sends): ghh must not stand still in a read of the
+/// terminal. A SIGTERM then ends it the normal way, with the session
+/// saved; a main thread that stood still was ended by force (130).
+#[test]
+fn ghh_does_not_wait_for_the_rest_of_a_half_escape_sequence() {
+    let root = scratch("half-sequence");
+    let repo = repository(&root);
+    let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &[]);
+    let_it_draw(&terminal, Duration::from_secs(4));
+    // SAFETY: write to a descriptor this test owns, from a constant.
+    let written = unsafe { libc::write(terminal.as_raw_fd(), b"\x1b[".as_ptr().cast(), 2) };
+    assert_eq!(written, 2, "the half sequence was not written");
+    let_it_draw(&terminal, Duration::from_millis(500));
+    assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the signal");
+    // SAFETY: a signal to the child this test started and still owns.
+    unsafe { libc::kill(ghh.id() as libc::pid_t, libc::SIGTERM) };
+    let code = ends_within(&mut ghh, Duration::from_secs(5));
+    assert_eq!(code, Some(0), "ghh must leave by itself, the normal way; its log:\n{}", log_of(&root));
+    assert!(repo.join(".git/ghh/session.json").is_file(), "the session is saved on the way out");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Every file below `dir`, as paths from it; nothing for no folder.
 fn files_below(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();

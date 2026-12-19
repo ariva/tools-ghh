@@ -63,7 +63,10 @@ fn ghh_on_a_terminal(root: &Path, repo: &Path, more: &[&str]) -> (Child, OwnedFd
     let child = Command::new(env!("CARGO_BIN_EXE_ghh"))
         .arg("--path")
         .arg(repo)
-        .args(["--fresh", "--logs", "off"])
+        .arg("--fresh")
+        // Read by `log_of` when a test fails.
+        .arg("--logs")
+        .arg(root.join("log.txt"))
         .args(more)
         // Its own settings file: the test must not touch the user's.
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -77,6 +80,12 @@ fn ghh_on_a_terminal(root: &Path, repo: &Path, more: &[&str]) -> (Child, OwnedFd
     // through ours.
     drop(inside);
     (child, terminal)
+}
+
+/// What the ghh of `root` wrote to its log: a forced exit says there
+/// where the main thread was.
+fn log_of(root: &Path) -> String {
+    std::fs::read_to_string(root.join("log.txt")).unwrap_or_else(|error| format!("no log: {error}"))
 }
 
 /// Reads away what ghh draws for `time`, so it never waits on a full
@@ -127,7 +136,7 @@ fn ghh_ends_and_saves_the_session_when_its_terminal_closes() {
     assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the terminal closed");
     drop(terminal);
     let code = ends_within(&mut ghh, Duration::from_secs(3));
-    assert_eq!(code, Some(0), "ghh must leave by itself, the normal way");
+    assert_eq!(code, Some(0), "ghh must leave by itself, the normal way; its log:\n{}", log_of(&root));
     assert!(
         repo.join(".git/ghh/session.json").is_file(),
         "the session is saved on the way out"
@@ -177,7 +186,7 @@ fn config_dir_takes_the_settings_and_the_list_of_repositories() {
     let (mut ghh, terminal) = ghh_on_a_terminal(&root, &repo, &["--config-dir", own.to_str().unwrap()]);
     let_it_draw(&terminal, Duration::from_secs(4));
     drop(terminal);
-    assert_eq!(ends_within(&mut ghh, Duration::from_secs(3)), Some(0));
+    assert_eq!(ends_within(&mut ghh, Duration::from_secs(3)), Some(0), "the log of ghh:\n{}", log_of(&root));
     let kept = files_below(&own);
     for file in ["ghh-repos.json", "ghh-settings.json"] {
         assert!(kept.iter().any(|kept| kept == file), "{file} is not among {kept:?}");
@@ -198,7 +207,7 @@ fn no_save_leaves_no_file_behind() {
     let_it_draw(&terminal, Duration::from_secs(4));
     assert!(ghh.try_wait().unwrap().is_none(), "ghh ended before the terminal closed");
     drop(terminal);
-    assert_eq!(ends_within(&mut ghh, Duration::from_secs(3)), Some(0));
+    assert_eq!(ends_within(&mut ghh, Duration::from_secs(3)), Some(0), "the log of ghh:\n{}", log_of(&root));
     assert_eq!(files_below(&root.join("config")), Vec::<String>::new(), "the settings folder");
     assert_eq!(files_below(&repo.join(".git/ghh")), Vec::<String>::new(), "the repository's folder");
     let _ = std::fs::remove_dir_all(&root);

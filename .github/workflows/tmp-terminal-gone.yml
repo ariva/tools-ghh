@@ -1,0 +1,30 @@
+# Temporary: the tests of `terminal_gone.rs` many times on macOS, to find
+# why one of them fails there now and then. Not for `main`.
+name: tmp-terminal-gone
+
+on:
+  push:
+    branches: [flaky-terminal-gone]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked --test terminal_gone --no-run
+      - name: 50 runs
+        run: |
+          failed=0
+          for run in $(seq 50); do
+            if ! cargo test --locked --test terminal_gone > out.txt 2>&1; then
+              failed=$((failed + 1))
+              echo "::group::run $run FAILED"
+              cat out.txt
+              echo "::endgroup::"
+            fi
+          done
+          echo "failed: $failed of 50"
+          test "$failed" -eq 0

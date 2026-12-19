@@ -36,7 +36,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 use std::time::Instant;
 
@@ -55,6 +55,46 @@ const MAX_EVENT_BATCH: usize = 64;
 /// macOS Terminal.app has been seen to mis-render under load (stale
 /// dim/bright cells).
 type Tui = Terminal<CrosstermBackend<io::BufWriter<io::Stdout>>>;
+
+/// What the main thread is doing. A forced exit writes it to the log: it
+/// says where the main thread was when it did not leave by itself.
+#[derive(Clone, Copy)]
+enum Stage {
+    Start,
+    Turn,
+    Draw,
+    Wait,
+    Input,
+    Restore,
+    Save,
+    End,
+}
+
+static STAGE: AtomicU8 = AtomicU8::new(Stage::Start as u8);
+
+impl Stage {
+    const ALL: [(Stage, &str); 8] = [
+        (Stage::Start, "the start"),
+        (Stage::Turn, "a turn of the loop"),
+        (Stage::Draw, "the draw of a frame"),
+        (Stage::Wait, "the wait for input"),
+        (Stage::Input, "the reading of input"),
+        (Stage::Restore, "the restore of the terminal"),
+        (Stage::Save, "the saving of settings and session"),
+        (Stage::End, "the end of main"),
+    ];
+
+    /// The main thread is here from now on.
+    fn enter(self) {
+        STAGE.store(self as u8, Ordering::Relaxed);
+    }
+
+    /// Where the main thread is, in words.
+    fn now() -> &'static str {
+        let at = STAGE.load(Ordering::Relaxed);
+        Self::ALL.iter().find(|(stage, _)| *stage as u8 == at).map_or("?", |(_, name)| name)
+    }
+}
 
 /// Main-loop silence after which the hang watchdog considers the UI stuck.
 const HANG_THRESHOLD_MS: u64 = 2_000;
@@ -561,6 +601,7 @@ fn run_tui(
     // Terminal first: what is printed after this (the `--stats` report, an
     // error) must land on the normal screen.
     let terminal_restore_started = Instant::now();
+    Stage::Restore.enter();
     // A terminal that is gone cannot be given back: that is no reason to
     // lose the session and the settings saved below.
     let gone = terminal_gone();
@@ -568,7 +609,9 @@ fn run_tui(
     if !gone {
         restored?;
     }
+    Stage::Save.enter();
     close_app(&mut app);
+    Stage::End.enter();
     tracing::info!(
         "{} v{} exiting",
         env!("CARGO_BIN_NAME"),
@@ -817,6 +860,7 @@ fn event_loop(
     // ── interactive loop ────────────────────────────────────────────────────
     let mut was_popup_visible = false;
     'main_loop: loop {
+        Stage::Turn.enter();
         heartbeat.store(
             watchdog_epoch.elapsed().as_millis() as u64,
             Ordering::Relaxed,
@@ -867,7 +911,9 @@ fn event_loop(
         }
         let screen = app.current_screen();
         let draw_started = Instant::now();
+        Stage::Draw.enter();
         terminal.draw(|f| ui::render(f, app))?;
+        Stage::Turn.enter();
         if let Some(perf) = perf.as_deref_mut() {
             perf.record_draw(screen, draw_started.elapsed());
             record_app_stats(app, perf);
@@ -888,7 +934,10 @@ fn event_loop(
         let poll_started = Instant::now();
         // Shorter while the shell of `!` is typed into or prints.
         let wait = app.loop_wait();
-        let has_event = match wait_on_terminal(wait) {
+        Stage::Wait.enter();
+        let waited = wait_on_terminal(wait);
+        Stage::Input.enter();
+        let has_event = match waited {
             TerminalWait::Gone => break,
             TerminalWait::There => event::poll(std::time::Duration::ZERO)?,
             TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(u64::from(wait)))?,
@@ -1087,6 +1136,9 @@ const TERMINAL_WATCH_MS: u64 = 500;
 /// once the terminal is gone, before the process is ended from outside it.
 const TERMINAL_GONE_GRACE_MS: u64 = 3_000;
 
+/// How long the log's thread gets to write the line of a forced exit.
+const FORCED_EXIT_LOG_MS: u64 = 200;
+
 /// The last resort against a ghh that outlives its terminal: a thread
 /// that looks at the terminal twice a second. When it is gone it asks the
 /// main loop to leave, as a signal would, and after a short grace ends
@@ -1099,16 +1151,21 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
             if terminal_gone() {
                 shutdown_requested.store(true, Ordering::Relaxed);
                 std::thread::sleep(std::time::Duration::from_millis(TERMINAL_GONE_GRACE_MS));
-                exit_without_terminal();
+                exit_without_terminal("the terminal is gone and the main thread did not leave in time");
             }
         }
     });
 }
 
-/// Ends the process at once: nothing is written to the terminal and no
-/// exit handler runs, so it cannot wait on anything. 129 is what a shell
+/// Ends the process: nothing is written to the terminal and no exit
+/// handler runs, so it cannot wait on anything. 129 is what a shell
 /// reports for a process ended by a hang-up.
-fn exit_without_terminal() -> ! {
+///
+/// The log gets `reason` and where the main thread is. The log is written
+/// by a thread of its own: it gets a moment for that line.
+fn exit_without_terminal(reason: &str) -> ! {
+    tracing::error!("forced exit: {reason}; the main thread is in {}", Stage::now());
+    std::thread::sleep(std::time::Duration::from_millis(FORCED_EXIT_LOG_MS));
     #[cfg(unix)]
     // SAFETY: `_exit` takes no pointers and does not return.
     unsafe {
@@ -1230,8 +1287,9 @@ fn disable_keyboard_enhancement(out: &mut impl Write) {
 /// Used only by the hang watchdog, where the normal restore path is stuck.
 fn force_restore_and_exit(reason: &str) -> ! {
     if terminal_gone() {
-        exit_without_terminal();
+        exit_without_terminal(reason);
     }
+    tracing::error!("forced exit: {reason}; the main thread is in {}", Stage::now());
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
     disable_keyboard_enhancement(&mut stdout);

@@ -8,7 +8,6 @@
 use crate::app::App;
 use crate::app::models::{Mode, VisibleRow};
 use crate::settings::Splits;
-use crossterm::terminal;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
 // ── pure geometry (no App, no terminal) ──────────────────────────────────────
@@ -454,23 +453,30 @@ pub(crate) fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
 // ── App wrappers (live terminal size) ────────────────────────────────────────
 
 // Tests: the terminal size the layout sees, for the test's own thread.
-// Without it the size is that of whatever terminal runs the tests, or none.
+// A test that sets none gets `TEST_SCREEN_DEFAULT`, never the terminal
+// that runs the tests: there is none on a build server, and a test that
+// passed at a desk failed there.
 #[cfg(test)]
 thread_local! {
     pub(crate) static TEST_SCREEN: std::cell::Cell<Option<Rect>> =
         const { std::cell::Cell::new(None) };
 }
 
+/// The screen of a test that did not set one (`set_screen`).
+#[cfg(test)]
+const TEST_SCREEN_DEFAULT: Rect = Rect::new(0, 0, 80, 24);
+
 impl App {
     /// The whole terminal as a rect; `None` when its size cannot be read
     /// (no terminal). Every region below is `None` then too.
     pub(crate) fn screen_area() -> Option<Rect> {
         #[cfg(test)]
-        if let Some(area) = TEST_SCREEN.with(|area| area.get()) {
-            return Some(area);
+        return Some(TEST_SCREEN.with(|area| area.get()).unwrap_or(TEST_SCREEN_DEFAULT));
+        #[cfg(not(test))]
+        {
+            let (width, height) = crossterm::terminal::size().ok()?;
+            Some(Rect::new(0, 0, width, height))
         }
-        let (width, height) = terminal::size().ok()?;
-        Some(Rect::new(0, 0, width, height))
     }
 
     /// Kept as an associated function so call sites can use `Self::rect_contains`.

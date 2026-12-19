@@ -15,7 +15,10 @@ arboard = "3"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
-git2 = "0.19"
+# No default features: they are `https` and `ssh` (OpenSSL, libssh2), and
+# ghh talks to remotes through the `git` command only (git/remote.rs). Without
+# them no OpenSSL is needed to build, and a static binary links (G-0068).
+git2 = { version = "0.19", default-features = false }
 # Reads the commits of the history (git/commit_reader.rs): three to four
 # times faster than libgit2 there (ticket G-0031). Only its object
 # database is used. Pinned: no 1.0 yet, its API changes between releases.
@@ -29,7 +32,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ratatui-image = { version = "=11.1.0", default-features = false, features = ["crossterm"] }
 json5 = "0.4"
 libc = "0.2"
-libgit2-sys = "0.17"
+# The allocator of the static Linux binary only (main.rs): musl's own made
+# the load of a large repository half again as slow (G-0068).
+mimalloc = { version = "0.1", default-features = false }
+libgit2-sys = { version = "0.17", default-features = false }
 # The defaults without `macros`. Its crossterm is 0.29: `crossterm` above must
 # stay the same version, or two copies are built and their types do not meet.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "all-widgets", "layout-cache", "underline-color"] }

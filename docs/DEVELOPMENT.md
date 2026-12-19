@@ -5,8 +5,8 @@
 - Rust: the version pinned in `rust-toolchain.toml` (rustup installs it
   on first build), edition 2024
 - [`just`](https://github.com/casey/just)
-- a C compiler (libgit2 is built by `libgit2-sys`); on Linux also
-  OpenSSL headers and `pkg-config`
+- a C compiler (libgit2 is built by `libgit2-sys`). No OpenSSL: `git2`
+  is built without `https` and `ssh`, the `git` command does the network
 - `git` on `PATH`: the build stamps the commit hash, the tests create
   repositories, and the tool itself calls it
 
@@ -15,12 +15,15 @@
 ```bash
 just                  # list recipes
 just check            # clippy (warnings are errors) + tests
+just check-bare       # the tests without a terminal, TERM and display, as a build server has them (seconds)
+just check-ci         # clippy + tests in a container made like the Linux runner of CI (Docker)
 just lint             # clippy only
 just test             # tests only
 just coverage         # line coverage of the tests, see Tests below
 just fmt              # format
 just build            # debug build -> target/debug/ghh
 just release          # lint, then optimised build -> target/release/ghh
+just release-static   # the static Linux binary of a release (musl, in Docker), see Releasing
 just run ~/some/repo  # run from source
 just install          # cargo install --path crates/ghh --force --locked -> ~/.cargo/bin/ghh
 
@@ -217,6 +220,42 @@ A feature is one file per layer.
 Bump `version` once, in `[workspace.package]` of the root `Cargo.toml`.
 `ghh --version` shows it together with the commit hash and build date.
 
+A pushed tag `release-vX.Y.Z` starts `.github/workflows/release.yml`. It
+builds ghh for Linux (x86_64 and arm64, static: musl) and macOS (Apple
+silicon and Intel), and puts the tarballs with `SHA256SUMS` on the GitHub
+release of that tag. The release is made there when it does not exist,
+with the section `## vX.Y.Z` of `CHANGES.md` as its text, so that section
+comes before the tag. The tag must name the version of `Cargo.toml`.
+
+`install.sh` reads those files from the latest release
+(`crates/ghh/tests/install_script.rs` runs it against a made-up one).
+
+Started by hand under Actions, the workflow only builds: the tarballs are
+artifacts of that run, to try before a tag. `just release-static` builds
+the Linux x86_64 one here. That binary uses mimalloc (`main.rs`): with
+musl's own allocator a large repository loads half again as slowly.
+
+`.github/workflows/ci.yml` runs what `just check` runs, on Linux and
+macOS, for every push to `main`, every pull request and every push to a
+branch named `ci-…`.
+
+When CI fails and `just check` does not:
+
+- `gh run view --log-failed` shows the step that failed.
+- `just check-bare` takes the terminal, `TERM` and the display away, and
+  gives the tests a temp folder as macOS has it: long, and behind a link
+  (`/var` is `/private/var` there). A test that never calls `set_screen`
+  gets 80 x 24 (`app/layout.rs`), never the terminal the tests run in; a
+  test of the clipboard must accept "unavailable"; a path that ghh made
+  real is compared with `canonicalize()` of the test's folder.
+- `just check-ci` runs lint and tests in `crates/ghh/docker/ci/`: the
+  Ubuntu of the runner with the newest git, which is newer than most
+  desks have and has refused what older ones took.
+- The rest of macOS cannot be imitated on Linux: its file system does not
+  tell `A.txt` from `a.txt`, its libc has other signatures. Push the fix
+  to a branch `ci-…` and read its run: `gh run watch`. `run` of the test
+  helpers (`git/refs.rs`) prints what git said, so the log has the reason.
+
 ## Troubleshooting
 
 **The terminal is left in a strange state after a crash.** Run `reset`.
@@ -224,9 +263,6 @@ The restore guard covers normal exits and signals, not a `kill -9`.
 
 **`ghh --version` says the commit is `unknown`.** The binary was built
 outside a git checkout (a source tarball, a packaged crate).
-
-**The build fails in `openssl-sys`.** Install the OpenSSL development
-package and `pkg-config` (Debian/Ubuntu: `libssl-dev pkg-config`).
 
 **The graph shows broken or misaligned glyphs.** A font problem, not a
 logic one: compare with `--ascii`.

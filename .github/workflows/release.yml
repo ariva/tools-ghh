@@ -1,0 +1,76 @@
+# The binaries of a release. A pushed tag `release-vX.Y.Z` builds them and
+# puts them, with SHA256SUMS, on the GitHub release of that tag (made here
+# from the section of CHANGES.md when it does not exist yet). install.sh
+# reads these files.
+#
+# Started by hand (Actions, "Run workflow") it only builds: the tarballs are
+# then artifacts of the run, to try before a tag is pushed.
+name: release
+
+on:
+  push:
+    tags: ["release-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: one static file that runs on any Linux distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Intel Macs: cross-compiled on the Apple silicon runner.
+          - { target: x86_64-apple-darwin, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p tool-ghh --target ${{ matrix.target }}
+      - name: Tarball
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # A tag that names another version than Cargo.toml is a mistake.
+          case "$GITHUB_REF" in
+            refs/tags/*) [ "$GITHUB_REF_NAME" = "release-v$version" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version" >&2; exit 1; } ;;
+          esac
+          name=ghh-$version-${{ matrix.target }}
+          mkdir -p dist/$name
+          cp target/${{ matrix.target }}/release/ghh README.md LICENSE dist/$name/
+          tar -C dist -czf dist/$name.tar.gz $name
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - name: Release
+        run: |
+          version=${TAG#release-v}
+          # The section of this version in CHANGES.md, without its heading.
+          awk -v v="## v$version " 'index($0, v) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGES.md > notes.md
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "release v$version" --notes-file notes.md
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber

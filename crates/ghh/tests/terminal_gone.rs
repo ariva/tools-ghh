@@ -44,8 +44,11 @@ fn ghh_on_a_terminal(root: &Path, repo: &Path, more: &[&str]) -> (Child, OwnedFd
     let size = libc::winsize { ws_row: 30, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: openpty fills the two descriptors; no name or termios is
     // asked for, the size is read from a value on this stack frame.
+    // The last two are `*mut` on macOS and `*const` on Linux: a `*mut`
+    // pointer is taken by both (a `&mut` is a lint on Linux); openpty
+    // only reads the size.
     let opened = unsafe {
-        libc::openpty(&mut terminal, &mut inside, std::ptr::null_mut(), std::ptr::null(), &size)
+        libc::openpty(&mut terminal, &mut inside, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::from_ref(&size).cast_mut())
     };
     assert_eq!(opened, 0, "openpty");
     // Not inherited by a ghh another test of this file starts meanwhile:

@@ -13,6 +13,11 @@ release *args:
     just lint
     just build --release {{args}}
 
+# the static Linux binary of a release, as .github/workflows/release.yml builds it -> target/static/x86_64-unknown-linux-musl/release/ghh (Docker; the image is the Rust of rust-toolchain.toml)
+release-static:
+    docker run --rm -v "$PWD:/src" -v ghh-static-registry:/usr/local/cargo/registry -w /src -e CARGO_TARGET_DIR=/src/target/static rust:1.100 bash -c 'apt-get update -qq && apt-get install -y -qq musl-tools >/dev/null && rustup target add x86_64-unknown-linux-musl && git config --global --add safe.directory /src && cargo build --release --locked -p tool-ghh --target x86_64-unknown-linux-musl; done=$?; chown -R {{`id -u`}}:{{`id -g`}} target/static; exit $done'
+    ldd target/static/x86_64-unknown-linux-musl/release/ghh 2>&1 | grep -q "statically linked"
+
 # format the code
 fmt:
     RUSTC_WRAPPER= cargo fmt
@@ -29,8 +34,24 @@ test:
 coverage *args:
     RUSTC_WRAPPER= cargo tarpaulin --engine llvm --target-dir target/coverage --out Html --output-dir target/coverage --timeout 400 {{args}}
 
-# everything CI runs
+# lint and tests; `.github/workflows/ci.yml` runs the same two commands
 check: lint test
+
+# the tests as a build server runs them (seconds): no terminal, no TERM, no display, and the temp folder long and behind a link, as macOS has it (/var -> /private/var). Finds a test that leans on the desk it was written at
+check-bare:
+    #!/usr/bin/env bash
+    set -eu
+    root=$(mktemp -d)
+    trap 'rm -rf "$root"' EXIT
+    temp=folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T
+    mkdir -p "$root/private/var/$temp"
+    ln -s private/var "$root/var"
+    TMPDIR="$root/var/$temp" setsid -w env -u TERM -u DISPLAY -u WAYLAND_DISPLAY RUSTC_WRAPPER= cargo test --workspace --locked < /dev/null
+
+# lint and tests in a container made like the Linux runner of ci.yml (crates/ghh/docker/ci/: its Ubuntu, the newest git, nothing of this desk) -> target/ci. For a failure of CI that `just check` does not show; macOS cannot be imitated here
+check-ci:
+    docker build -q -t ghh-ci crates/ghh/docker/ci
+    docker run --rm -v "$PWD:/src" -v ghh-ci-rust:/rust -e CARGO_TARGET_DIR=/src/target/ci ghh-ci bash -c 'rustup component add clippy && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --locked; done=$?; chown -R {{`id -u`}}:{{`id -g`}} target/ci; exit $done'
 
 # run the tool from source: just run ~/some/repo
 run *args:

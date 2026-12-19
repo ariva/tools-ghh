@@ -40,6 +40,13 @@ use std::sync::{
 };
 use std::time::Instant;
 
+/// The static Linux binary (musl) takes its memory from mimalloc. With
+/// musl's own allocator the commits of a large repository load half again
+/// as slowly: every commit is a few small allocations, from several threads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Maximum number of already-buffered input events handled between two redraws.
 const MAX_EVENT_BATCH: usize = 64;
 
@@ -1446,7 +1453,9 @@ mod switch_tests {
     /// left in, and nothing is asked for when no switch is pending.
     #[test]
     fn a_switch_forth_and_back_finds_both_sessions() {
-        let (one, two) = (repo("switch-one"), repo("switch-two"));
+        // The real paths, as ghh keeps them: the temp folder is behind a
+        // link on macOS.
+        let (one, two) = (repo("switch-one").canonicalize().unwrap(), repo("switch-two").canonicalize().unwrap());
         let opening = Opening {
             yes: false,
             save_local_settings: false,

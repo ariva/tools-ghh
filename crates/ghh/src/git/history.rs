@@ -1574,16 +1574,18 @@ mod tests {
     fn with_side_branch(name: &str, fork_at: &str) -> std::path::PathBuf {
         use crate::git::refs::testing::{commit, repo, run};
         let dir = repo(name);
+        // Not `A.txt`: `repo` has an `a.txt`, the same file where the
+        // file system does not tell the cases apart (macOS).
         for subject in ["A", "B", "C"] {
-            commit(&dir, &format!("{subject}.txt"), subject);
+            commit(&dir, &format!("file-{subject}.txt"), subject);
             run(&dir, &["tag", subject]);
         }
         run(&dir, &["checkout", "-q", "-b", "side", fork_at]);
-        commit(&dir, "S.txt", "S");
+        commit(&dir, "file-S.txt", "S");
         run(&dir, &["tag", "S"]);
         run(&dir, &["checkout", "-q", "-"]);
         run(&dir, &["merge", "-q", "--no-ff", "-m", "M", "side"]);
-        commit(&dir, "D.txt", "D");
+        commit(&dir, "file-D.txt", "D");
         dir
     }
 
@@ -1622,7 +1624,7 @@ mod tests {
         }
         // Above that point: the side branch is not touched.
         squash(&dir, "B", &["C"]).unwrap();
-        assert_eq!(files(&dir, "HEAD~2").split_whitespace().collect::<Vec<_>>(), ["B.txt", "C.txt"]);
+        assert_eq!(files(&dir, "HEAD~2").split_whitespace().collect::<Vec<_>>(), ["file-B.txt", "file-C.txt"]);
         assert_eq!(id(&dir, "HEAD~1^2"), id(&dir, "S"));
         assert_eq!(id(&dir, "HEAD^{tree}"), id(&dir, &format!("{before}^{{tree}}")));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
@@ -1630,7 +1632,7 @@ mod tests {
         // The branch starts at the newest selected commit: it moves along.
         let dir = with_side_branch("squash-below-fork", "B");
         squash(&dir, "A", &["B"]).unwrap();
-        assert_eq!(files(&dir, "HEAD~1^2").trim(), "S.txt");
+        assert_eq!(files(&dir, "HEAD~1^2").trim(), "file-S.txt");
         assert_eq!(id(&dir, "HEAD~1^2~1"), id(&dir, "HEAD~3"), "both stand on the combined commit");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 

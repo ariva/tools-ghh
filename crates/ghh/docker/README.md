@@ -7,6 +7,7 @@ it; none of them is needed to build or install ghh.
 | Folder | What it does | Recipe |
 |---|---|---|
 | `demo/` | records the feature pictures (`docs/assets/features/`) and the demo clip (`docs/assets/demo.gif`): ghh on a made-up repository, through [VHS](https://github.com/charmbracelet/vhs) | `just features`, `just demo`, `just media` |
+| `ci/` | lint and tests as the Linux runner of `.github/workflows/ci.yml` has them: its Ubuntu, the newest git, no terminal, no display; the repository is mounted, not copied | `just check-ci` |
 
 The build context is the repository root (`docker build -f
 crates/ghh/docker/<image>/Dockerfile .`), so an image can compile ghh

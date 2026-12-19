@@ -983,7 +983,10 @@ mod tests {
         press(&mut app, KeyCode::Char('i'));
         let copied = |app: &App, text: &str| {
             let said = status(app);
-            assert!(said == format!("Copied: {text}") || said == "Clipboard unavailable.", "{said}");
+            // Without a display nothing is copied; the menus of the
+            // repository and of the commit say so in two wordings.
+            let unavailable = ["Clipboard unavailable.", "Clipboard copy unavailable."];
+            assert!(said == format!("Copied: {text}") || unavailable.contains(&said), "{said}");
         };
         let copies = [RepoCopyName, RepoCopyPath, RepoCopyBranch, RepoCopyOrigin, RepoCopyInfo];
 
@@ -1372,7 +1375,10 @@ mod tests {
         let dir = tree("path-offer");
         let note = |text: &str| path_offer(text, &dir).note;
         assert_eq!(note(""), None, "nothing typed: suggestions only");
-        let root = crate::ui::helpers::short_path(dir.join("gitty").to_str().unwrap());
+        // As the row shows it: the real path (the temp folder is behind a
+        // link on macOS), cut when it is longer than the popup has room.
+        let root = dir.join("gitty").canonicalize().unwrap();
+        let root = crate::ui::helpers::fit_path(&crate::ui::helpers::short_path(root.to_str().unwrap()), 52);
         assert_eq!(note("gitty"), Some((Note::Good, format!("Repository: {root}"))));
         assert_eq!(note("gitty/src/"), Some((Note::Good, format!("Repository: {root}"))), "inside: its root");
         assert_eq!(note("alpine/"), None, "no repository, folders below: they are suggested");

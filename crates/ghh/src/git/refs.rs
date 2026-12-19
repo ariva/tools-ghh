@@ -1006,15 +1006,10 @@ pub(crate) mod testing {
 
     /// Run a git command that must succeed.
     pub(crate) fn run(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(ok, "git {args:?} failed");
+        let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        // With what git said: a failure on a build server is read from
+        // its log, nobody can run the command again there.
+        assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
     }
 
     /// Commit `file` with the message as its only line of content.

@@ -1,0 +1,27 @@
+# What `just check` runs, on Linux and macOS, for every push to `main`, every
+# pull request and every push to a branch named `ci-…` (to try a fix of this
+# file or of a test that fails only here). The Linux half can be run at a
+# desk: `just check-ci`.
+name: ci
+
+on:
+  push:
+    branches: [main, "ci-*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml names the version; rustup fetches it on first use.
+      - run: rustup component add clippy
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --locked

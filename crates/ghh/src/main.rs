@@ -87,46 +87,12 @@ impl Stage {
     /// The main thread is here from now on.
     fn enter(self) {
         STAGE.store(self as u8, Ordering::Relaxed);
-        probe::STAGE_AT.store(probe::uptime_ms(), Ordering::Relaxed);
     }
 
     /// Where the main thread is, in words.
     fn now() -> &'static str {
         let at = STAGE.load(Ordering::Relaxed);
         Self::ALL.iter().find(|(stage, _)| *stage as u8 == at).map_or("?", |(_, name)| name)
-    }
-}
-
-/// TEMPORARY (flaky-terminal-gone): measurements for the line of a forced exit.
-mod probe {
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-
-    /// When the main thread entered its stage.
-    pub(super) static STAGE_AT: AtomicU64 = AtomicU64::new(0);
-    /// When the terminal watch first saw the terminal gone.
-    pub(super) static GONE_AT: AtomicU64 = AtomicU64::new(0);
-    /// The main thread is inside `event::read`.
-    pub(super) static IN_READ: AtomicBool = AtomicBool::new(false);
-    /// How many times the main loop asked crossterm for input.
-    pub(super) static ASKED: AtomicU64 = AtomicU64::new(0);
-
-    pub(super) fn uptime_ms() -> u64 {
-        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
-    }
-
-    /// Processor time of the whole process, in milliseconds.
-    #[cfg(unix)]
-    #[allow(clippy::unnecessary_cast)] // `tv_usec` is an i32 on macOS.
-    pub(super) fn cpu_ms() -> i64 {
-        // SAFETY: getrusage fills the struct it is handed.
-        let used = unsafe {
-            let mut used: libc::rusage = std::mem::zeroed();
-            libc::getrusage(libc::RUSAGE_SELF, &mut used);
-            used
-        };
-        let ms = |time: libc::timeval| time.tv_sec as i64 * 1000 + time.tv_usec as i64 / 1000;
-        ms(used.ru_utime) + ms(used.ru_stime)
     }
 }
 
@@ -971,10 +937,9 @@ fn event_loop(
         Stage::Wait.enter();
         let waited = wait_on_terminal(wait);
         Stage::Input.enter();
-        probe::ASKED.fetch_add(1, Ordering::Relaxed);
         let has_event = match waited {
             TerminalWait::Gone => break,
-            TerminalWait::There => event::poll(std::time::Duration::ZERO)?,
+            TerminalWait::There => event::poll(INPUT_ASK)?,
             TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(u64::from(wait)))?,
         };
         if let Some(perf) = perf.as_deref_mut() {
@@ -990,9 +955,7 @@ fn event_loop(
                     break 'main_loop;
                 }
                 let read_started = Instant::now();
-                probe::IN_READ.store(true, Ordering::Relaxed);
                 let event = event::read()?;
-                probe::IN_READ.store(false, Ordering::Relaxed);
                 if let Some(perf) = perf.as_deref_mut() {
                     perf.record_read(read_started.elapsed());
                 }
@@ -1050,7 +1013,7 @@ fn event_loop(
                 // Cap the batch so a held key can never starve the redraw.
                 if handled >= MAX_EVENT_BATCH
                     || terminal_gone()
-                    || !event::poll(std::time::Duration::ZERO)?
+                    || !event::poll(INPUT_ASK)?
                 {
                     break;
                 }
@@ -1115,13 +1078,20 @@ fn run_editor(
 /// The terminal ghh runs on is gone: its window or tab was closed, the
 /// tmux pane killed, the ssh connection dropped.
 ///
-/// Asked before every wait for input. The input library (crossterm) must
-/// never be handed a closed terminal: its read loop takes "end of input"
+/// Asked before every wait for input. The input library (crossterm) is
+/// not to be handed a closed terminal: `event::read` takes "end of input"
 /// for "nothing yet" and reads again without end, a whole processor core
-/// for as long as the process lives, and never comes back to this code.
+/// for as long as the process lives. `event::poll` comes back when its
+/// time is over ([`INPUT_ASK`]), so a terminal that closes right after
+/// this was asked costs one turn of the loop, not the process.
 fn terminal_gone() -> bool {
     wait_on_terminal(0) == TerminalWait::Gone
 }
+
+/// How long crossterm gets to hand over input that has already arrived.
+/// Not zero: its reader (`use-dev-tty`, see `Cargo.toml`) does not look at
+/// the terminal then.
+const INPUT_ASK: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// What [`wait_on_terminal`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1148,61 +1118,17 @@ fn wait_on_terminal(millis: u16) -> TerminalWait {
     if !*INPUT_IS_A_TERMINAL.get_or_init(|| unsafe { libc::isatty(libc::STDIN_FILENO) } == 1) {
         return TerminalWait::NotWatched;
     }
-    let look = |millis: u16| {
-        let mut stdin = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
-        (ready, stdin.revents)
+    let mut stdin = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
     };
-    let waited = look(millis);
-    // A wait on macOS can end without the hang-up that came during it:
-    // the terminal is looked at once more, without a wait.
-    let (ready, seen) = if millis > 0 { look(0) } else { waited };
-    // TEMPORARY (flaky-terminal-gone): what the main loop's last wait saw.
-    if millis > 0 {
-        let pack = |(ready, seen): (i32, i16)| (i64::from(ready as u16) << 16) | i64::from(seen as u16);
-        LAST_WAIT.store((pack(waited) << 32) | pack((ready, seen)), Ordering::Relaxed);
-    }
-    if ready <= 0 {
-        return TerminalWait::There;
-    }
-    if seen & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 || end_of_input() {
+    let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
+    if ready > 0 && stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
         TerminalWait::Gone
     } else {
         TerminalWait::There
     }
-}
-
-/// TEMPORARY (flaky-terminal-gone): ready and revents of the wait, then of
-/// the look after it, 16 bits each.
-static LAST_WAIT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-
-/// Input is ready and there is nothing to read: the end of input. macOS
-/// can report a closed terminal like this, without `POLLHUP`, and
-/// crossterm must not be handed it (see [`terminal_gone`]).
-///
-/// Looked at twice: the hang watchdog reads input too, and may have taken
-/// what the first look saw.
-#[cfg(unix)]
-fn end_of_input() -> bool {
-    (0..2).all(|_| {
-        let mut stdin = libc::pollfd {
-            fd: libc::STDIN_FILENO,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let mut waiting: libc::c_int = 0;
-        // SAFETY: poll gets a pointer to one pollfd and ioctl a pointer to
-        // one int, both on this stack frame.
-        unsafe {
-            libc::poll(&mut stdin, 1, 0) > 0
-                && stdin.revents & libc::POLLIN != 0
-                && (libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &mut waiting) != 0 || waiting == 0)
-        }
-    })
 }
 
 /// Elsewhere a closed console ends the process by itself.
@@ -1230,7 +1156,6 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(TERMINAL_WATCH_MS));
             if terminal_gone() {
-                probe::GONE_AT.store(probe::uptime_ms(), Ordering::Relaxed);
                 shutdown_requested.store(true, Ordering::Relaxed);
                 std::thread::sleep(std::time::Duration::from_millis(TERMINAL_GONE_GRACE_MS));
                 exit_without_terminal("the terminal is gone and the main thread did not leave in time");
@@ -1247,22 +1172,6 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
 /// by a thread of its own: it gets a moment for that line.
 fn exit_without_terminal(reason: &str) -> ! {
     tracing::error!("forced exit: {reason}; the main thread is in {}", Stage::now());
-    #[cfg(unix)]
-    {
-        let now = probe::uptime_ms();
-        let cpu = probe::cpu_ms();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        tracing::error!(
-            "TEMPORARY last wait: {:#018x}, end of input now: {}, in the stage for {} ms, seen gone {} ms ago, in read: {}, asked {} times, cpu in 200 ms: {} ms",
-            LAST_WAIT.load(Ordering::Relaxed),
-            end_of_input(),
-            now.saturating_sub(probe::STAGE_AT.load(Ordering::Relaxed)),
-            now.saturating_sub(probe::GONE_AT.load(Ordering::Relaxed)),
-            probe::IN_READ.load(Ordering::Relaxed),
-            probe::ASKED.load(Ordering::Relaxed),
-            probe::cpu_ms() - cpu,
-        );
-    }
     std::thread::sleep(std::time::Duration::from_millis(FORCED_EXIT_LOG_MS));
     #[cfg(unix)]
     // SAFETY: `_exit` takes no pointers and does not return.
@@ -1308,7 +1217,7 @@ fn spawn_hang_watchdog(
             // resumes (crossterm serializes concurrent readers internally).
             while stale(&heartbeat)
                 && !terminal_gone()
-                && event::poll(std::time::Duration::ZERO).unwrap_or(false)
+                && event::poll(INPUT_ASK).unwrap_or(false)
             {
                 match event::read() {
                     Ok(Event::Key(key)) => {

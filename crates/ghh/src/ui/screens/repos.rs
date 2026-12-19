@@ -55,7 +55,7 @@ pub fn render_repos(frame: &mut Frame, app: &mut App) {
         return;
     };
     if commits_rect.width > 0 {
-        super::refs::render_preview(frame, &mut view.side, commits_rect);
+        super::refs::render_preview(frame, &mut view.side, commits_rect, Default::default());
         super::refs::render_changes(frame, &mut view.side, changes_rect, files_pct, look);
     }
     let list_focused = view.side.side.focus == crate::app::features::refs::RefsFocus::List;

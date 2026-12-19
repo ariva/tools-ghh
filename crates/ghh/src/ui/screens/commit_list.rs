@@ -68,12 +68,17 @@ pub(crate) fn commit_row_spans(
             None
         }
     });
+    // Marked to compare: in front of the number, in the blanks of its
+    // column (`mark_room` sees to them).
+    let marked = app.compare_mark.as_ref().is_some_and(|mark| mark.rev.as_deref() == Some(&row_commit.hash));
+    let mut number = format!("{:>width$} ", app.row_number(row_idx), width = row_count_width);
+    if marked && number.starts_with(' ') {
+        let sign = crate::ui::helpers::display_glyph(crate::ui::helpers::MARKED);
+        spans.push(crate::ui::helpers::sign_cell(sign, Color::Magenta));
+        number.remove(0);
+    }
     spans.push(Span::styled(
-        format!(
-            "{:>width$} ",
-            app.row_number(row_idx),
-            width = row_count_width
-        ),
+        number,
         if let Some((_, color)) = squash_mark {
             Style::default().fg(color).add_modifier(Modifier::BOLD)
         } else if is_search_match {
@@ -259,11 +264,15 @@ fn render_commit_list_panel(frame: &mut Frame, app: &mut App, rect: Rect) {
     // The number column is never narrower than this, so the list does not
     // jump when the count of a history that is still loading comes in.
     const UNCOUNTED_INDEX_WIDTH: usize = 7;
+    // `◆ ` goes in front of a number: a long one gives it room, which only
+    // a history of 100 000 commits and more needs.
+    let mark_room = if app.compare_mark.as_ref().is_some_and(|mark| !mark.is_ref) { 2 } else { 0 };
     let row_count_width = app
         .history_total_count
         .unwrap_or(app.visible.len())
         .to_string()
         .len()
+        .saturating_add(mark_room)
         .max(UNCOUNTED_INDEX_WIDTH);
     let viewport_height = rect.height.saturating_sub(2) as usize;
     let (start, end, selected_local) = commit_viewport(
@@ -1780,6 +1789,23 @@ mod screen_tests {
         assert!(text.contains("┌ Diff: uncommitted changes  ["));
         assert!(text.contains("the patch of the changes"));
         assert!(!text.contains("Hash:"));
+    }
+
+    /// The mark has a blank on both sides, also where the numbers are long.
+    #[test]
+    fn the_mark_stands_in_front_of_the_number_with_room_around_it() {
+        for (total, row) in [(100, "> \u{25C6}     4 \u{25CF} hash3"), (1_400_000, "> \u{25C6}       4 \u{25CF} hash3")] {
+            let mut app = app_with(linear(100), "draw-mark");
+            app.history_total_count = Some(total);
+            app.list_state.select(Some(3));
+            app.compare_mark = Some(crate::app::features::compare::CompareSide {
+                label: "hash3".into(),
+                rev: Some(app.commits[3].hash.clone()),
+                is_ref: false,
+            });
+            let rows = screen(&mut app, 110, 22);
+            assert!(rows.iter().any(|it| it.contains(row)), "{row}\n{}", rows.join("\n"));
+        }
     }
 
     /// A list longer than the pane: the selected row is always drawn, and

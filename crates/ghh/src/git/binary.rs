@@ -278,6 +278,8 @@ pub enum BinarySides {
     Staged,
     /// The index against the files on disk.
     Unstaged,
+    /// A commit against the files on disk.
+    Disk { before: String },
 }
 
 /// What a git command printed, trimmed; `None` when it failed.
@@ -371,7 +373,7 @@ fn disk_picture(repo: &Path, path: &str, size: u64, fit: (u32, u32)) -> Option<P
 /// its size ([`add_sizes`]), every binary file described
 /// ([`describe_binaries`]).
 pub fn describe_files(repo: &Path, patch: String, sides: &BinarySides) -> String {
-    describe_binaries(repo, add_sizes(repo, patch, matches!(sides, BinarySides::Unstaged)), sides)
+    describe_binaries(repo, add_sizes(repo, patch, matches!(sides, BinarySides::Unstaged | BinarySides::Disk { .. })), sides)
 }
 
 /// First word of the line [`add_sizes`] puts under the header of a file.
@@ -546,6 +548,7 @@ pub(super) fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides)
         ),
         BinarySides::Staged => (commit("HEAD"), None),
         BinarySides::Unstaged => (None, None),
+        BinarySides::Disk { before } => (commit(before), None),
     };
     // Size of a blob, by the (short) id of an `index` line.
     let blob_size = |id: &str| -> Option<u64> {
@@ -630,13 +633,13 @@ pub(super) fn describe_binaries(repo: &Path, patch: String, sides: &BinarySides)
                 // The index holds the content: its size; the time is the
                 // file's on disk.
                 BinarySides::Staged => side_text(blob_size(&new_id), disk_date, "staged"),
-                BinarySides::Unstaged => {
+                BinarySides::Unstaged | BinarySides::Disk { .. } => {
                     side_text(disk.as_ref().map(|(size, _)| *size), disk_date, "on disk")
                 }
             };
             new_picture = match sides {
                 // Not in git yet: the file itself.
-                BinarySides::Unstaged if wanted => {
+                BinarySides::Unstaged | BinarySides::Disk { .. } if wanted => {
                     disk_picture(repo, path, disk.as_ref().map_or(0, |(size, _)| *size), fit)
                 }
                 _ => blob_picture(&new_id),

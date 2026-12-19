@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::app::features::diff_files::SideFocus;
 use crate::app::features::reflog::ReflogState;
 use crate::git::ReflogEntry;
-use crate::ui::helpers::{MUTED, truncate};
+use crate::ui::helpers::{MUTED, sign_cell, truncate};
 use ratatui::{
     Frame,
     style::{Color, Modifier, Style},
@@ -78,7 +78,8 @@ pub fn render_reflog(frame: &mut Frame, app: &mut App) {
                 false => format!("{said}  {}", entry.subject),
             };
             ListItem::new(Line::from(vec![
-                Span::styled(if lost { "* " } else { "  " }, Style::default().fg(Color::Yellow)),
+                sign_cell(if lost { '*' } else { ' ' }, Color::Yellow),
+                Span::raw(" "),
                 Span::styled(format!("{row:>number_width$} "), Style::default().fg(MUTED)),
                 Span::styled(format!("{:<16} ", entry.date), Style::default().fg(Color::Cyan)),
                 Span::styled(format!("{:<KIND_WIDTH$} ", truncate(&entry.kind, KIND_WIDTH)), kind_style(&entry.kind)),

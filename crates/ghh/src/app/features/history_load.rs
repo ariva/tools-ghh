@@ -130,6 +130,7 @@ impl App {
         self.maybe_poll_refs();
         self.maybe_poll_repos();
         self.maybe_poll_reflog();
+        self.maybe_poll_compare();
         self.maybe_poll_undo_changes();
         self.maybe_reload_settings();
         self.maybe_refit_pictures();

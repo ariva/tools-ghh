@@ -697,18 +697,19 @@ mod tests {
     #[test]
     fn menu_of_a_commit_offers_the_pick() {
         use crate::app::models::ContextMenuAction::{
-            PaneCommitCopyHash, PaneCommitCopySubject, PaneCommitFilter, PickCommit,
+            CompareMark, CompareWithDisk, PaneCommitCopyHash, PaneCommitCopySubject, PaneCommitFilter, PickCommit,
         };
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
         let (mut app, dir) = app("pick-menu");
         on_commit(&mut app, "topic", 0);
         press(&mut app, KeyCode::Char('.'));
         let menu = app.context_menu.as_ref().expect("the menu");
-        assert_eq!(menu.actions, [PaneCommitCopyHash, PaneCommitCopySubject, PickCommit, PaneCommitFilter]);
-        // Copy, cherry-pick and the filter are three sections.
-        assert!(menu.actions.windows(2).skip(1).all(|pair| pair[0].section() != pair[1].section()));
+        assert_eq!(menu.actions, [PaneCommitCopyHash, PaneCommitCopySubject, PickCommit, CompareWithDisk, CompareMark, PaneCommitFilter]);
+        // Copy, cherry-pick, compare and the filter are four sections.
+        let sections: Vec<&str> = menu.actions.iter().map(|action| action.section()).collect();
+        assert_eq!(sections, ["copy", "copy", "apply", "compare", "compare", "find"]);
         assert_eq!(menu.actions[0].section(), menu.actions[1].section());
-        assert_eq!([menu.separator_label(1), menu.separator_label(2)], ["apply", "find"]);
+        assert_eq!([menu.separator_label(1), menu.separator_label(2)], ["apply", "compare"]);
         press(&mut app, KeyCode::Esc);
         assert!(app.context_menu.is_none() && app.refs.is_some());
 

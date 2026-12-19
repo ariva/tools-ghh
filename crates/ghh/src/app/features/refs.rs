@@ -87,14 +87,18 @@ pub struct RefsSide {
     pub selected: usize,
     /// The changes of that commit, as lines; empty until they are read.
     pub changes: Vec<String>,
-    /// Short hash of the commit `changes` belongs to.
+    /// What `changes` belongs to: the short hash of a commit, or the key
+    /// of a whole comparison.
     pub changes_for: Option<String>,
     /// First line shown of `changes`, or of the picked file's part of it.
     pub changes_scroll: usize,
     /// The files of `changes` and the one picked in the Files column.
     pub files: DiffFiles,
-    /// The changes being read, with the commit they are for.
-    pub(crate) changes_rx: Option<(String, Receiver<Vec<String>>)>,
+    /// The changes being read, with what they are for (`changes_for`).
+    pub(crate) changes_rx: Option<(String, git::Reading<Vec<String>>)>,
+    /// Compare view: the changes shown are those of the whole comparison,
+    /// not of the commit under the cursor.
+    pub whole: Option<git::Comparison>,
     /// The filter of the commits pane (`/` there): only commits of the
     /// selected ref that match all its words are shown. Empty: none.
     pub commit_filter: String,
@@ -290,11 +294,17 @@ impl RefsState {
     /// last `limit` commits as its preview. `poll` is handed that
     /// repository. Nothing is read here.
     pub(crate) fn of_head(name: &str, limit: usize) -> Self {
+        Self::of_revisions(&[(name, "HEAD")], limit)
+    }
+
+    /// The same for several, each with the name it is shown by: anything
+    /// `git log` takes, a range too. The first is selected.
+    pub(crate) fn of_revisions(revisions: &[(&str, &str)], limit: usize) -> Self {
         let mut state = Self::empty(RefGroup::Local);
-        state.entries = vec![RefEntry {
+        state.entries = (revisions.iter()).map(|(name, revision)| RefEntry {
             group: RefGroup::Local,
             name: name.to_string(),
-            full_name: "HEAD".into(),
+            full_name: revision.to_string(),
             hash: String::new(),
             updated: 0,
             updated_text: String::new(),
@@ -306,8 +316,8 @@ impl RefsState {
             is_head: true,
             annotated: false,
             worktree: None,
-        }];
-        state.rows = vec![0];
+        }).collect();
+        state.rows = (0..revisions.len()).collect();
         state.list_state.select(Some(0));
         state.preview_limit = limit;
         state
@@ -636,11 +646,44 @@ impl RefsState {
             .min(self.preview.len().saturating_sub(1));
     }
 
-    /// `side.changes` is the text of the commit under the cursor, not
-    /// the one of the commit before it while the new one is read.
+    /// What the changes pane is to show, as `side.changes_for` names it:
+    /// the whole comparison, else the commit under the cursor. `None`:
+    /// there is none.
+    pub fn wanted_changes(&self) -> Option<String> {
+        match &self.side.whole {
+            Some(comparison) => Some(comparison.key()),
+            None => self.preview.get(self.side.selected).map(|commit| commit.short_hash.clone()),
+        }
+    }
+
+    /// `side.changes` is the text wanted, not the one of the commit
+    /// before it while the new one is read.
     pub fn changes_shown(&self) -> bool {
-        let wanted = self.preview.get(self.side.selected).map(|commit| &commit.short_hash);
-        wanted.is_some() && wanted == self.side.changes_for.as_ref()
+        let wanted = self.wanted_changes();
+        wanted.is_some() && wanted == self.side.changes_for
+    }
+
+    /// A key while the filter of the commits pane is typed. What the pane
+    /// shows is read again by `poll`, which sees that the text changed.
+    pub(crate) fn type_commit_filter(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => self.side.commit_filter_input = false,
+            KeyCode::Esc => {
+                self.side.commit_filter_input = false;
+                self.side.commit_filter.clear();
+                self.side.commit_filter_cursor = 0;
+            }
+            KeyCode::Down => self.select_commit_by(1),
+            KeyCode::Up => self.select_commit_by(-1),
+            _ => {
+                let side = &mut self.side;
+                let edit = edit_line(&mut side.commit_filter, &mut side.commit_filter_cursor, key);
+                // Other commits: the cursor on the newest that matches.
+                if edit == LineEdit::Changed {
+                    side.selected = 0;
+                }
+            }
+        }
     }
 
     /// Move the pick in the Files column by `delta` rows.
@@ -685,11 +728,7 @@ impl RefsState {
         // The commits on screen are those of the selected ref, or nothing
         // is asked: the cursor would name a commit of another ref.
         let current = self.selected().map(|entry| &entry.full_name) == self.preview_for.as_ref();
-        let wanted = self
-            .preview
-            .get(self.side.selected)
-            .filter(|_| current)
-            .map(|commit| commit.short_hash.clone());
+        let wanted = self.wanted_changes().filter(|_| current || self.side.whole.is_some());
         // Nothing to read: the pane is hidden, a read is under way (the next
         // poll looks again), or these changes are the ones shown.
         if self.side.hidden || self.side.changes_rx.is_some() || wanted == self.side.changes_for {
@@ -701,16 +740,17 @@ impl RefsState {
             self.side.changes_for = None;
             return;
         };
-        let (repo_path, rev) = (repo_path.to_path_buf(), hash.clone());
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let lines = match git::changes_text(&repo_path, &git::ChangesOf::Commit(rev)) {
-                Ok(text) => text.lines().map(String::from).collect(),
-                Err(e) => vec!["The changes cannot be shown.".into(), e.to_string()],
-            };
-            let _ = tx.send(lines);
-        });
-        self.side.changes_rx = Some((hash, rx));
+        let reading = match &self.side.whole {
+            Some(comparison) => comparison.read_patch(repo_path),
+            None => {
+                let (repo_path, rev) = (repo_path.to_path_buf(), hash.clone());
+                git::Reading::of(move || match git::changes_text(&repo_path, &git::ChangesOf::Commit(rev)) {
+                    Ok(text) => text.lines().map(String::from).collect(),
+                    Err(e) => vec!["The changes cannot be shown.".into(), e.to_string()],
+                })
+            }
+        };
+        self.side.changes_rx = Some((hash, reading));
     }
 
     /// Take what the background threads finished and start the preview of
@@ -904,13 +944,15 @@ impl App {
     }
 
     /// The panes of commits and changes on screen: those of the Refs
-    /// screen, or those of the Repositories view, which show another
-    /// repository with the same state. What is shared by both (find,
-    /// menus, filter of the commits) goes through here.
+    /// screen, those of the Repositories view, which show another
+    /// repository with the same state, or those of the Compare view. What
+    /// is shared by them (find, menus, filter of the commits) goes
+    /// through here.
     pub(crate) fn side_refs(&self) -> Option<&RefsState> {
         match self.mode() {
             Mode::Refs => self.refs.as_ref(),
             Mode::Repos => self.repos.as_ref().map(|view| &view.side),
+            Mode::Compare => self.compare.as_ref().map(|view| &view.side),
             _ => None,
         }
     }
@@ -920,6 +962,7 @@ impl App {
         match self.mode() {
             Mode::Refs => self.refs.as_mut(),
             Mode::Repos => self.repos.as_mut().map(|view| &mut view.side),
+            Mode::Compare => self.compare.as_mut().map(|view| &mut view.side),
             _ => None,
         }
     }
@@ -973,28 +1016,12 @@ impl App {
             }
             return false;
         }
-        // The same for the filter of the commits pane. What it shows is
-        // read again by `poll`, which sees that the text changed.
+        // The same for the filter of the commits pane.
         if refs.side.commit_filter_input {
-            match key.code {
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
-                KeyCode::Enter => refs.side.commit_filter_input = false,
-                KeyCode::Esc => {
-                    refs.side.commit_filter_input = false;
-                    refs.side.commit_filter.clear();
-                    refs.side.commit_filter_cursor = 0;
-                }
-                KeyCode::Down => refs.select_commit_by(1),
-                KeyCode::Up => refs.select_commit_by(-1),
-                _ => {
-                    let side = &mut refs.side;
-                    let edit = edit_line(&mut side.commit_filter, &mut side.commit_filter_cursor, key);
-                    // Other commits: the cursor on the newest that matches.
-                    if edit == LineEdit::Changed {
-                        side.selected = 0;
-                    }
-                }
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                return true;
             }
+            refs.type_commit_filter(key);
             return false;
         }
         // The keys every view shares (digits, arrows, U, f, F, -).
@@ -1047,6 +1074,7 @@ impl App {
                     self.refs = None;
                     self.nav.pop();
                     self.status_message = None;
+                    self.resume_compare();
                 }
             }
             KeyCode::Char('v') => {
@@ -1111,6 +1139,7 @@ impl App {
             KeyCode::Char('R') => self.ask_rename_branch(),
             KeyCode::Char('d') => self.ask_delete_branch(),
             KeyCode::Char('^') => self.ask_upstream(),
+            KeyCode::Char('|') => self.compare_key(),
             KeyCode::Char('w') => self.ask_push(),
             KeyCode::Char('X') => self.ask_delete_on_remote(),
             KeyCode::Char('c') => self.ask_pick(),
@@ -1142,6 +1171,10 @@ impl App {
             self.status_message = Some("Nothing selected.".into());
             return;
         };
+        // Something is marked to compare: only what is about the mark.
+        if self.compare_mark.is_some() {
+            return self.open_context_menu(x, y, self.compare_actions());
+        }
         let (local, remote, tag) = (
             entry.group == RefGroup::Local,
             entry.group == RefGroup::Remote,
@@ -1180,6 +1213,7 @@ impl App {
         if !remote {
             actions.push(Entry::key("Push\u{2026}  w", KeyCode::Char('w'), "remote"));
         }
+        actions.extend(self.compare_actions());
         actions.extend([
             Entry::danger_key("Delete\u{2026}  d", KeyCode::Char('d'), "deletes"),
             Entry::danger_key("Delete on the remote\u{2026}  X", KeyCode::Char('X'), "deletes"),

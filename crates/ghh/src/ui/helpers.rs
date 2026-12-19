@@ -23,6 +23,18 @@ pub fn ascii_symbols() -> bool {
     ASCII_SYMBOLS.load(Ordering::Relaxed)
 }
 
+/// In front of what is marked to compare; drawn through `display_glyph`.
+pub const MARKED: char = '\u{25C6}';
+
+/// The cell of a sign in a list row. A blank one has no colour: on the
+/// selected row it would be drawn as a coloured block.
+pub fn sign_cell(sign: char, color: Color) -> Span<'static> {
+    match sign {
+        ' ' => Span::raw(" "),
+        _ => Span::styled(sign.to_string(), Style::default().fg(color)),
+    }
+}
+
 /// Map a graph glyph to its ASCII stand-in when the fallback is active.
 pub fn display_glyph(ch: char) -> char {
     if !ascii_symbols() {
@@ -31,6 +43,7 @@ pub fn display_glyph(ch: char) -> char {
     match ch {
         '\u{25CF}' => 'o',               // ● commit
         '\u{25CB}' => 'O',               // ○ HEAD commit
+        '\u{25C6}' => '#',               // ◆ marked to compare
         '\u{25BC}' => 'v',               // ▼ merge (expanded)
         '\u{25BA}' => '>',               // ► merge (collapsed)
         '\u{256D}' | '\u{256F}' => '/',  // ╭ ╯

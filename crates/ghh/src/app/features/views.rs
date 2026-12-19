@@ -124,12 +124,22 @@ impl App {
             ".: menu".into(),
             "q: quit".into(),
         ]);
+        // Marked: what the mark waits for comes first, else before the menu.
+        let at = if self.compare_mark.is_some() { 1 } else { hints.len() - 2 };
+        hints.insert(at, self.compare_key_hint().into());
         hints
     }
 
     /// The pane of view `view` that has the keys. A side pane that is
     /// not shown cannot have them: the list has.
     pub(crate) fn hint_pane(&self, view: usize) -> HintPane {
+        if let Some(compare) = &self.compare {
+            return match compare.side.side.focus {
+                RefsFocus::Files => HintPane::Files,
+                RefsFocus::Changes => HintPane::Diff,
+                RefsFocus::List | RefsFocus::Commits => HintPane::Commits,
+            };
+        }
         let side = |focus: SideFocus| match focus {
             SideFocus::List => HintPane::List,
             SideFocus::Files => HintPane::Files,
@@ -280,6 +290,13 @@ impl App {
     /// the pane that has the keys.
     fn view_hints(&self, view: usize) -> Vec<String> {
         let pane = self.hint_pane(view);
+        if let Some(compare) = &self.compare {
+            return match pane {
+                HintPane::Commits => compare.hints(),
+                // 0: of no view, so without the keys of one.
+                _ => self.pane_hints(0, pane),
+            };
+        }
         if pane != HintPane::List {
             return self.pane_hints(view, pane);
         }
@@ -299,6 +316,7 @@ impl App {
                 let (local, tags) = (view == 2, view == 4);
                 [
                     ("h/?: help", true),
+                    (self.compare_key_hint(), self.compare_mark.is_some()),
                     ("Enter: switch", true),
                     ("-: previous", true),
                     ("b: remote", view == 2),
@@ -308,6 +326,7 @@ impl App {
                     ("c: cherry-pick", true),
                     ("B: new branch", true),
                     ("T: new tag", true),
+                    ("|: mark to compare", self.compare_mark.is_none()),
                     ("R: rename", local || tags),
                     ("d: delete", local || tags),
                     ("U: undo", true),
@@ -592,6 +611,8 @@ impl App {
             Mode::Options => Some(8),
             Mode::Repos => Some(9),
             Mode::Reflog => Some(10),
+            // It lies over the view it was opened from.
+            Mode::Compare => Some(self.base_view()),
             _ => None,
         }
     }
@@ -682,24 +703,47 @@ impl App {
     }
 
     /// The view (2 Local or 3 Remote) the key of Branches goes to: Local,
-    /// and from Local the other one.
+    /// and from Local the other one. From elsewhere Remote too when a
+    /// comparison waits there.
     pub(crate) fn branches_view(&self) -> usize {
-        if self.current_view() == Some(2) { 3 } else { 2 }
+        match (self.current_view(), &self.compare_kept) {
+            (Some(2), _) => 3,
+            (Some(3), _) => 2,
+            (_, Some((3, _))) => 3,
+            _ => 2,
+        }
     }
 
     /// Go to view `target` (1-10): by digit, letter, arrow or a click on the
     /// strip. The view that is open is left the way its `Esc` leaves it.
     /// Nothing happens in a mode that is not a view, or when the target
-    /// refuses to open (staging while the history still loads).
+    /// refuses to open (staging while the history still loads). With a
+    /// comparison that lies over the target, that is what is shown.
     pub(crate) fn switch_view_to(&mut self, target: usize) {
+        if matches!(self.mode(), Mode::Compare) && self.current_view() == Some(target) {
+            return;
+        }
+        self.switch_to_bare_view(target);
+        self.resume_compare();
+    }
+
+    /// The same for a jump to something in view `target` itself: a
+    /// comparison over it stays out of the way until the view is asked for
+    /// by its key.
+    pub(crate) fn switch_to_bare_view(&mut self, target: usize) {
         let Some(current) = self.current_view() else {
             return;
         };
-        if target == current || !(1..=VIEWS.len()).contains(&target) {
+        if !(1..=VIEWS.len()).contains(&target) {
             return;
         }
         // Before anything is closed: the view on screen stays.
         if !opens_anywhere(target) && self.refused_without_repository() {
+            return;
+        }
+        // The view under it can be the one wanted.
+        self.keep_compare();
+        if target == current {
             return;
         }
         let group = match target {

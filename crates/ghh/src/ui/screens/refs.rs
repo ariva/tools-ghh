@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::app::models::DiffLook;
 use crate::app::features::refs::{OnRemote, RefsFocus, RefsState, RemoteTags};
 use crate::git::{MergeInfo, RefEntry, RefGroup};
-use crate::ui::helpers::{display_glyph, fit_path, truncate};
+use crate::ui::helpers::{MARKED, display_glyph, fit_path, sign_cell, truncate};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -44,10 +44,11 @@ struct Columns {
 
 impl Columns {
     /// The columns for a list pane `width` wide (borders included), sized
-    /// for the rows the list shows now.
-    fn for_pane(state: &RefsState, width: u16) -> Self {
-        // Borders, the "> " cursor column and the "* ● " marker.
-        let room = usize::from(width).saturating_sub(2 + 2 + 4);
+    /// for the rows the list shows now. `marked`: one of them is marked
+    /// to compare, which takes two columns more.
+    fn for_pane(state: &RefsState, width: u16, marked: bool) -> Self {
+        // Borders, the "> " cursor column and the "* ● " or "* ● ◆ " marker.
+        let room = usize::from(width).saturating_sub(2 + 2 + if marked { 6 } else { 4 });
         let merged = (state.rows.iter())
             .map(|&index| merged_cell(state, &state.entries[index]).0.chars().count())
             .max()
@@ -126,9 +127,10 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     let Some(state) = app.refs.as_mut() else {
         return;
     };
-    render_list(frame, state, list_rect);
+    let mark = app.compare_mark.as_ref().and_then(|mark| mark.rev.as_deref());
+    render_list(frame, state, list_rect, mark);
     if preview_rect.width > 0 {
-        render_preview(frame, state, preview_rect);
+        render_preview(frame, state, preview_rect, CommitsPane { mark, ..Default::default() });
         render_changes(frame, state, changes_rect, files_pct, look);
     }
     render_details(frame, state, details_rect);
@@ -155,8 +157,27 @@ pub fn render_refs(frame: &mut Frame, app: &mut App) {
     }
 }
 
+/// The status row while the filter of a commits pane is typed.
+pub(super) fn render_commit_filter(frame: &mut Frame, state: &RefsState, row: Rect) {
+    if state.side.commit_filter_input {
+        const HINT: &str = "   Enter: keep  Esc: clear";
+        let label = "Filter commits: ";
+        let room = usize::from(row.width).saturating_sub(label.len() + HINT.len());
+        let mut spans = vec![Span::styled(label, Style::default().fg(Color::Yellow))];
+        spans.extend(crate::ui::helpers::cursor_spans(
+            &state.side.commit_filter,
+            state.side.commit_filter_cursor,
+            room,
+            Style::default(),
+        ));
+        spans.push(Span::styled(HINT, Style::default().fg(crate::ui::helpers::MUTED)));
+        frame.render_widget(ratatui::widgets::Clear, row);
+        frame.render_widget(Paragraph::new(Line::from(spans)), row);
+    }
+}
+
 /// Border of a pane: yellow with the focus, muted without.
-fn border(focused: bool) -> Style {
+pub(super) fn border(focused: bool) -> Style {
     Style::default().fg(if focused {
         Color::Yellow
     } else {
@@ -237,8 +258,10 @@ fn pad(text: &str, width: usize) -> String {
 /// The list pane: title (count, filter, sort, age of the last fetch for
 /// remote branches), a header row, then a ref a row. An empty list says
 /// why it is empty.
-fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
-    let columns = Columns::for_pane(state, rect.width);
+fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect, mark: Option<&str>) {
+    // The column of the mark is there only while a row of this list has it.
+    let marked = mark.is_some_and(|mark| state.rows.iter().any(|&index| state.entries[index].full_name == mark));
+    let columns = Columns::for_pane(state, rect.width, marked);
     let title = state.list_title(rect.width);
     let mut spans = Vec::new();
     if let Some(names) = title.names {
@@ -283,7 +306,8 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
         "Author"
     };
     let mut header = format!(
-        "      {} {} ",
+        "{}{} {} ",
+        if marked { "        " } else { "      " },
         pad("Name", columns.name),
         pad("Updated", DATE_WIDTH)
     );
@@ -319,23 +343,23 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     // ── Rows ──
     // Marker: `*` the checked-out branch, `w` checked out in another
     // worktree, `-` the branch `git switch -` would go to; after it `●`
-    // for a pinned ref.
+    // for a pinned ref, then `◆` for the one marked to compare.
     let previous = state.previous_branch().map(String::from);
     // Not `display_glyph`: there `●` is a commit, an `o`.
-    let pin = if crate::ui::helpers::ascii_symbols() { " + " } else { " \u{25CF} " };
+    let pin = if crate::ui::helpers::ascii_symbols() { '+' } else { '\u{25CF}' };
     let items: Vec<ListItem<'static>> = state
         .rows
         .iter()
         .map(|&index| {
             let entry = &state.entries[index];
             let (marker, marker_color) = if entry.is_head {
-                ("*", Color::Green)
+                ('*', Color::Green)
             } else if entry.worktree.is_some() {
-                ("w", Color::Magenta)
+                ('w', Color::Magenta)
             } else if entry.group == RefGroup::Local && previous.as_deref() == Some(&entry.name) {
-                ("-", Color::Yellow)
+                ('-', Color::Yellow)
             } else {
-                (" ", Color::Reset)
+                (' ', Color::Reset)
             };
             let name_style = if entry.is_head {
                 Style::default()
@@ -345,8 +369,17 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
                 Style::default()
             };
             let mut spans = vec![
-                Span::styled(marker, Style::default().fg(marker_color)),
-                Span::styled(if state.is_pinned(entry) { pin } else { "   " }, Style::default().fg(Color::Cyan)),
+                sign_cell(marker, marker_color),
+                Span::raw(" "),
+                sign_cell(if state.is_pinned(entry) { pin } else { ' ' }, Color::Cyan),
+                Span::raw(" "),
+            ];
+            if marked {
+                let here = mark == Some(&entry.full_name);
+                spans.push(sign_cell(if here { display_glyph(MARKED) } else { ' ' }, Color::Magenta));
+                spans.push(Span::raw(" "));
+            }
+            spans.extend([
                 Span::styled(
                     format!(
                         "{:<width$} ",
@@ -359,7 +392,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
                     format!("{} ", pad(&entry.updated_text, DATE_WIDTH)),
                     Style::default().fg(Color::Cyan),
                 ),
-            ];
+            ]);
             if columns.author {
                 spans.push(Span::styled(
                     format!("{} ", pad(&entry.author, AUTHOR_WIDTH)),
@@ -425,10 +458,21 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
     frame.render_stateful_widget(list, list_rect, &mut state.list_state);
 }
 
+/// What a view has of its own in the commits pane.
+#[derive(Default)]
+pub(super) struct CommitsPane<'a> {
+    /// The title; `None`: the name of the ref and how many are shown.
+    /// With one the pane is the main list of its view, also in a narrow
+    /// terminal: author and date then give way to the subject.
+    pub title: Option<Line<'static>>,
+    /// Full hash of the commit marked to compare.
+    pub mark: Option<&'a str>,
+}
+
 /// Beside the list: the last commits of the selected ref, with a cursor.
 /// `+` marks a commit that is not in the main branch. Keeps
 /// `state.preview_scroll` where the cursor is on screen.
-pub(crate) fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect) {
+pub(super) fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rect, pane: CommitsPane<'_>) {
     let rows = usize::from(rect.height.saturating_sub(2)).max(1);
     // The window follows the cursor.
     let selected = state.side.selected.min(state.preview.len().saturating_sub(1));
@@ -474,6 +518,17 @@ pub(crate) fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rec
         .max()
         .unwrap_or(7)
         + 1;
+    // A subject under this many columns says nothing.
+    const SUBJECT_FROM: usize = 20;
+    // The column of the mark is there only while one of them has it.
+    let is_marked = |hash: &str| pane.mark == Some(hash);
+    let any_marked = state.preview.iter().any(|commit| is_marked(&commit.hash));
+    let room = width.saturating_sub(if any_marked { 4 } else { 2 } + hash_width);
+    let author = pane.title.is_none() || room >= DATE_WIDTH + 1 + 11 + SUBJECT_FROM;
+    let date = pane.title.is_none() || room >= DATE_WIDTH + 1 + SUBJECT_FROM;
+    let subject_room = room
+        .saturating_sub(if date { DATE_WIDTH + 1 } else { 0 })
+        .saturating_sub(if author { 11 } else { 0 });
     let lines: Vec<Line<'static>> = state
         .preview
         .iter()
@@ -481,39 +536,39 @@ pub(crate) fn render_preview(frame: &mut Frame, state: &mut RefsState, rect: Rec
         .skip(state.preview_scroll)
         .take(rows)
         .map(|(row, commit)| {
-            // Mark, hash, date and author columns come off the width.
-            let subject_room = width.saturating_sub(2 + hash_width + DATE_WIDTH + 1 + 11);
             let cursor = if row == selected {
                 Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
             } else {
                 Style::default()
             };
-            Line::from(vec![
-                Span::styled(
-                    if commit.only_here { "+ " } else { "  " },
-                    Style::default().fg(Color::Yellow),
-                ),
+            let mut spans =
+                vec![sign_cell(if commit.only_here { '+' } else { ' ' }, Color::Yellow), Span::raw(" ")];
+            if any_marked {
+                let sign = if is_marked(&commit.hash) { display_glyph(MARKED) } else { ' ' };
+                spans.extend([sign_cell(sign, Color::Magenta), Span::raw(" ")]);
+            }
+            spans.extend([
                 Span::styled(
                     format!("{:<hash_width$}", commit.short_hash),
                     Style::default().fg(Color::Yellow),
                 ),
                 Span::styled(
-                    format!("{} ", commit.date),
+                    if date { format!("{} ", commit.date) } else { String::new() },
                     Style::default().fg(Color::Cyan),
                 ),
                 Span::styled(
-                    format!("{} ", pad(&commit.author, 10)),
+                    if author { format!("{} ", pad(&commit.author, 10)) } else { String::new() },
                     Style::default().fg(Color::Green),
                 ),
                 Span::raw(truncate(&commit.subject, subject_room)),
-            ])
-            .style(cursor)
+            ]);
+            Line::from(spans).style(cursor)
         })
         .collect();
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
-                .title(title)
+                .title(pane.title.unwrap_or_else(|| title.into()))
                 .borders(Borders::ALL)
                 .border_style(border(state.side.focus == RefsFocus::Commits)),
         ),
@@ -530,13 +585,15 @@ pub(crate) fn render_changes(
     files_pct: u16,
     look: &mut DiffLook,
 ) {
-    let wanted = state.preview.get(state.side.selected).is_some();
+    let wanted = state.wanted_changes().is_some();
     let shown = state.changes_shown();
     let side = &mut state.side;
     let reading = [String::from("Reading…")];
+    let same = [String::from("No file differs.")];
     // The text read is shown only while it belongs to the commit under the
     // cursor; until then "Reading…", never the changes of another commit.
     let (text, scroll) = match (wanted, shown) {
+        (true, true) if side.whole.is_some() && side.changes.is_empty() => (&same[..], 0),
         (true, true) => (side.changes.as_slice(), side.changes_scroll),
         (true, false) => (&reading[..], 0),
         (false, _) => (&[][..], 0),
@@ -944,6 +1001,41 @@ mod tests {
             screen.contains(&format!("{}2 {}1", '\u{2191}', '\u{2193}')),
             "ahead/behind the upstream\n{screen}"
         );
+    }
+
+    /// The blank cells in front of the name have no colour: the cursor
+    /// would turn it into a block. The mark has a blank on both sides.
+    #[test]
+    fn blank_sign_cells_have_no_colour_and_the_mark_has_room() {
+        let mut app = app_with_refs("signs");
+        let hash = app.refs.as_ref().unwrap().preview[0].hash.clone();
+        let side = |label: &str, rev: &str, is_ref| crate::app::features::compare::CompareSide {
+            label: label.into(),
+            rev: Some(rev.into()),
+            is_ref,
+        };
+        for (mark, signs) in [
+            (None, ["* \u{25CF} main ", "-   release/0.4", "+ 7c1d2aa"]),
+            (Some(side("main", "refs/heads/main", true)), ["* \u{25CF} \u{25C6} main ", "-     release/0.4", "+ 7c1d2aa"]),
+            (Some(side("7c1d2aa", &hash, false)), ["* \u{25CF} main ", "-   release/0.4", "+ \u{25C6} 7c1d2aa"]),
+        ] {
+            app.compare_mark = mark;
+            for name in ["main", "feature/search", "release/0.4"] {
+                app.refs.as_mut().unwrap().select_named(Some(&format!("refs/heads/{name}")));
+                let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+                terminal.draw(|frame| crate::ui::render(frame, &mut app)).unwrap();
+                let buffer = terminal.backend().buffer();
+                let rows: Vec<String> =
+                    (0..20).map(|y| (0..160).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+                for sign in signs {
+                    assert!(rows.iter().any(|row| row.contains(sign)), "{sign:?} missing in\n{}", rows.join("\n"));
+                }
+                let y = rows.iter().position(|row| row.contains("\u{2502}> ")).unwrap() as u16;
+                for x in (3..7).filter(|x| buffer[(*x, y)].symbol() == " ") {
+                    assert_eq!(buffer[(x, y)].fg, ratatui::style::Color::Reset, "{name}, column {x}: {}", rows[usize::from(y)]);
+                }
+            }
+        }
     }
 
     /// `-` in the list is the previous branch and nothing else: Details

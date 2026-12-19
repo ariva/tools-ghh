@@ -436,7 +436,11 @@ impl App {
 
     /// The full menu of a commit in the list: the copy entries, the jumps,
     /// then the search of the list and what changes the repository.
+    /// While something is marked to compare: only what is about the mark.
     pub(crate) fn commit_list_context_actions(&self) -> Vec<ContextMenuAction> {
+        if self.compare_mark.is_some() {
+            return self.compare_actions();
+        }
         let mut actions = Self::commit_copy_context_actions();
         actions.push(ContextMenuAction::GotoMergeCommit);
         actions.push(ContextMenuAction::DrillIntoMerge);
@@ -452,6 +456,7 @@ impl App {
         actions.push(ContextMenuAction::Pull);
         // A new commit on top: under "apply", above the fence.
         actions.push(ContextMenuAction::RevertCommit);
+        actions.extend(self.compare_actions());
         actions.extend(self.commit_search_actions());
         // Destructive entries go last; the renderer fences them off.
         actions.push(ContextMenuAction::EditCommit);
@@ -515,6 +520,10 @@ impl App {
             self.status_message = Some("No commit selected.".into());
             return;
         }
+        // Something is marked to compare: only what is about the mark.
+        if self.on_compare_mark().is_some() {
+            return self.open_context_menu(x, y, self.compare_actions());
+        }
         // Three sections: copy, cherry-pick, the filter of the pane.
         let mut actions = vec![
             ContextMenuAction::PaneCommitCopyHash,
@@ -522,9 +531,14 @@ impl App {
         ];
         actions.extend(self.copy_diff_entry());
         // A commit of another repository (Repositories view) is not
-        // picked into this one.
-        if !matches!(self.mode(), Mode::Repos) {
-            actions.push(ContextMenuAction::PickCommit);
+        // picked into this one, nor compared with one of it.
+        match self.mode() {
+            Mode::Repos => {}
+            Mode::Compare => actions.extend(self.compare_view_actions()),
+            _ => {
+                actions.push(ContextMenuAction::PickCommit);
+                actions.extend(self.compare_actions());
+            }
         }
         actions.push(ContextMenuAction::PaneCommitFilter);
         self.open_context_menu(x, y, actions);
@@ -542,7 +556,7 @@ impl App {
 
     /// The commit under the cursor of the commits pane: of the branches
     /// and tags views, or of the Repositories view.
-    fn pane_commit(&self) -> Option<&crate::git::RefLogLine> {
+    pub(crate) fn pane_commit(&self) -> Option<&crate::git::RefLogLine> {
         let pane = self.side_refs()?;
         pane.preview.get(pane.side.selected)
     }
@@ -678,6 +692,15 @@ impl App {
             | ContextMenuAction::ReflogCopyHash
             | ContextMenuAction::ReflogCopySelector
             | ContextMenuAction::ReflogPutBack => self.run_reflog_menu_action(action),
+            ContextMenuAction::CompareMark
+            | ContextMenuAction::CompareWithMarked
+            | ContextMenuAction::CompareMarkInstead
+            | ContextMenuAction::CompareUnmark
+            | ContextMenuAction::CompareForgetMark
+            | ContextMenuAction::CompareWithCurrent
+            | ContextMenuAction::CompareWithDisk
+            | ContextMenuAction::CompareSinceParted
+            | ContextMenuAction::CompareAsTheyAre => self.run_compare_action(action),
             ContextMenuAction::ResetSoftHere => self.ask_reset_soft_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {
@@ -759,7 +782,7 @@ impl App {
     /// open when the search has something to say (no match, still
     /// loading).
     fn find_file_in_history(&mut self, path: &str) {
-        self.switch_view_to(1);
+        self.switch_to_bare_view(1);
         if !matches!(self.mode(), Mode::Normal) {
             return;
         }

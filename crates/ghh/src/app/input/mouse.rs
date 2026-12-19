@@ -83,6 +83,7 @@ impl App {
             && !self.options_typing()
             && !self.repos_typing()
             && !self.reflog_typing()
+            && !self.compare_typing()
             && self.current_view().is_some()
         {
             let width = Self::screen_area().map_or(u16::MAX, |area| area.width);
@@ -268,6 +269,14 @@ impl App {
                 self.reflog.as_ref().zip(self.reflog_regions()).is_some_and(|(view, (list, ..))| {
                     let row = row_in(list, view.list_state.offset());
                     row.is_some() && row == view.list_state.selected()
+                }),
+                KeyCode::Enter,
+            ),
+            // Enter: the changes of this commit only, or of all again.
+            Mode::Compare if !self.compare_typing() => (
+                self.compare.as_ref().zip(self.compare_regions()).is_some_and(|(view, (commits, ..))| {
+                    let row = row_in(commits, view.side.preview_scroll);
+                    row.is_some_and(|row| row == view.side.side.selected && row < view.side.preview.len())
                 }),
                 KeyCode::Enter,
             ),
@@ -474,6 +483,15 @@ impl App {
     /// Open context menu: item click executes, elsewhere closes.
     fn mouse_on_context_menu(&mut self, mouse: MouseEvent) -> bool {
         let click = matches!(mouse.kind, MouseEventKind::Down(_));
+        // The wheel moves the cursor, and with it a menu that is cut.
+        if let Some(menu) = self.context_menu.as_mut() {
+            let last = menu.actions.len().saturating_sub(1);
+            match mouse.kind {
+                MouseEventKind::ScrollUp => menu.selected = menu.selected.saturating_sub(1),
+                MouseEventKind::ScrollDown => menu.selected = (menu.selected + 1).min(last),
+                _ => {}
+            }
+        }
         if self.context_menu.is_some() {
             let menu_rect = self.context_menu_rect();
             // The release counts too: press on the row, hold, let go on
@@ -497,7 +515,8 @@ impl App {
                     if let Some(rect) = menu_rect
                         && let Some(menu) = self.context_menu.as_mut()
                     {
-                        let item_row = mouse.row.saturating_sub(rect.y.saturating_add(1)) as usize;
+                        let item_row = mouse.row.saturating_sub(rect.y.saturating_add(1)) as usize
+                            + menu.first_row(usize::from(rect.height.saturating_sub(2)));
                         // A separator row is no item: the menu stays open.
                         if let Some(action_index) = menu.action_index_at_content_row(item_row) {
                             menu.selected = action_index;
@@ -532,14 +551,17 @@ impl App {
             return Some(false);
         }
 
-        // A commit of the commits pane (branches and tags views): the
+        // A commit of the commits pane (branches, tags, compare): the
         // click selects it, the menu is about it.
         if right_click
-            && matches!(self.mode(), Mode::Refs)
-            && let Some((_, commits_rect, ..)) = self.refs_regions()
+            && let Some(commits_rect) = match self.mode() {
+                Mode::Refs => self.refs_regions().map(|(_, commits, ..)| commits),
+                Mode::Compare if !self.compare_typing() => self.compare_regions().map(|(commits, ..)| commits),
+                _ => None,
+            }
             && Self::rect_contains(commits_rect, mouse.column, mouse.row)
             && let Some(row) = crate::app::layout::refs_commit_row_at(commits_rect, mouse.row)
-            && let Some(refs) = self.refs.as_mut()
+            && let Some(refs) = self.side_refs_mut()
             && refs.preview_scroll + row < refs.preview.len()
         {
             refs.side.focus = crate::app::features::refs::RefsFocus::Commits;
@@ -758,6 +780,16 @@ impl App {
                 }
                 (row == details.y).then_some(ResizeTarget::DetailsTop)
             }
+            Mode::Compare => {
+                let (commits, changes, details) = self.compare_regions()?;
+                if beside(commits, changes) {
+                    return Some(ResizeTarget::ListDiff);
+                }
+                if files_patch() {
+                    return Some(ResizeTarget::FilesPatch);
+                }
+                (row == details.y).then_some(ResizeTarget::DetailsTop)
+            }
             Mode::Options => {
                 let (list, about, _) = self.options_regions()?;
                 beside(list, about).then_some(ResizeTarget::ListDiff)
@@ -811,6 +843,7 @@ impl App {
             Mode::Options => Some(&mut self.splits.options),
             Mode::Repos => Some(&mut self.splits.repos),
             Mode::Reflog => Some(&mut self.splits.reflog),
+            Mode::Compare => Some(&mut self.splits.compare),
             _ => None,
         };
         if let Some(sizes) = own {
@@ -1032,6 +1065,7 @@ impl App {
             Mode::Options => self.mouse_in_options(mouse),
             Mode::Repos => self.mouse_in_repos(mouse),
             Mode::Reflog => self.mouse_in_reflog(mouse),
+            Mode::Compare => self.mouse_in_compare(mouse),
             // The commit list, also under squash and move.
             _ => self.mouse_in_list(mouse),
         }
@@ -1058,39 +1092,15 @@ impl App {
         let Some(view) = self.repos.as_mut().filter(|_| !typing) else {
             return;
         };
-        use crate::app::features::refs::RefsFocus;
-        let side = &mut view.side;
-        if Self::rect_contains(files_rect, mouse.column, mouse.row) {
-            if delta == 0 {
-                side.side.focus = RefsFocus::Files;
-            }
-            // Not while "Reading…" stands for the patch.
-            if side.changes_shown() {
-                files_column_mouse(&mut side.side.files, &mut side.side.changes_scroll, files_rect, mouse.row, delta);
-            }
-        } else if Self::rect_contains(patch_rect, mouse.column, mouse.row) {
-            if delta == 0 {
-                side.side.focus = RefsFocus::Changes;
-            }
-            let step = crate::app::layout::pane_wheel_step(patch_rect) as isize;
-            side.scroll_changes(delta * step);
-        } else if Self::rect_contains(commits_rect, mouse.column, mouse.row) {
-            if delta != 0 {
-                side.select_commit_by(delta);
-                return;
-            }
-            side.side.focus = RefsFocus::Commits;
-            if let Some(row) = crate::app::layout::refs_commit_row_at(commits_rect, mouse.row)
-                && side.preview_scroll + row < side.preview.len()
-            {
-                side.side.selected = side.preview_scroll + row;
-            }
-        } else if Self::rect_contains(list_rect, mouse.column, mouse.row) {
+        if mouse_in_side_panes(&mut view.side, [commits_rect, files_rect, patch_rect], mouse, delta) {
+            return;
+        }
+        if Self::rect_contains(list_rect, mouse.column, mouse.row) {
             if delta != 0 {
                 view.select_by(delta);
                 return;
             }
-            side.side.focus = RefsFocus::List;
+            view.side.side.focus = crate::app::features::refs::RefsFocus::List;
             // `undo_row_at` fits here too: the list has the same frame.
             if let Some(row) = crate::app::layout::undo_row_at(list_rect, mouse.row)
                 .map(|row| view.list_state.offset() + row)
@@ -1099,6 +1109,35 @@ impl App {
                 view.list_state.select(Some(row));
             }
         }
+    }
+
+    /// Compare view: a click on the name of the side that is not shown, in
+    /// the title of the commits, goes to it; the panes are those of the
+    /// branches view.
+    fn mouse_in_compare(&mut self, mouse: MouseEvent) {
+        let delta: isize = match mouse.kind {
+            MouseEventKind::ScrollUp => -1,
+            MouseEventKind::ScrollDown => 1,
+            MouseEventKind::Down(_) => 0,
+            _ => return,
+        };
+        let (Some((commits_rect, ..)), Some((files_rect, patch_rect))) =
+            (self.compare_regions(), self.files_patch_regions())
+        else {
+            return;
+        };
+        let typing = self.compare_typing();
+        let Some(view) = self.compare.as_mut().filter(|_| !typing) else {
+            return;
+        };
+        if delta == 0
+            && mouse.row == commits_rect.y
+            && view.other_side_at(commits_rect.width, mouse.column.saturating_sub(commits_rect.x))
+        {
+            view.show_other_side();
+            return;
+        }
+        mouse_in_side_panes(&mut view.side, [commits_rect, files_rect, patch_rect], mouse, delta);
     }
 
     /// The right button in the Repositories view, at cell (`column`,
@@ -1175,6 +1214,11 @@ impl App {
         let (list, details, click): (Rect, Rect, fn(&mut Self, MouseEvent)) = match self.mode() {
             Mode::Stash => match self.stash_regions() {
                 Some((list, _, details)) => (list, details, Self::mouse_in_stash),
+                None => return false,
+            },
+            // Its commits have their menu above: only the details are left.
+            Mode::Compare => match self.compare_regions() {
+                Some((_, _, details)) => (Rect::default(), details, Self::mouse_in_compare),
                 None => return false,
             },
             Mode::UndoList => match self.undo_regions() {
@@ -1333,39 +1377,15 @@ impl App {
         let Some(refs) = self.refs.as_mut() else {
             return;
         };
-        use crate::app::features::refs::RefsFocus;
-        if Self::rect_contains(files_rect, mouse.column, mouse.row) {
-            if delta == 0 {
-                refs.side.focus = RefsFocus::Files;
-            }
-            // Not while "Reading…" stands for the patch.
-            if refs.changes_shown() {
-                files_column_mouse(&mut refs.side.files, &mut refs.side.changes_scroll, files_rect, mouse.row, delta);
-            }
-        } else if Self::rect_contains(patch_rect, mouse.column, mouse.row) {
-            if delta == 0 {
-                refs.side.focus = RefsFocus::Changes;
-            }
-            let step = crate::app::layout::pane_wheel_step(patch_rect) as isize;
-            refs.scroll_changes(delta * step);
-        } else if Self::rect_contains(commits_rect, mouse.column, mouse.row) {
-            if delta != 0 {
-                refs.select_commit_by(delta);
-                return;
-            }
-            refs.side.focus = RefsFocus::Commits;
-            if let Some(row) = crate::app::layout::refs_commit_row_at(commits_rect, mouse.row) {
-                let target = refs.preview_scroll + row;
-                if target < refs.preview.len() {
-                    refs.side.selected = target;
-                }
-            }
-        } else if Self::rect_contains(list_rect, mouse.column, mouse.row) {
+        if mouse_in_side_panes(refs, [commits_rect, files_rect, patch_rect], mouse, delta) {
+            return;
+        }
+        if Self::rect_contains(list_rect, mouse.column, mouse.row) {
             if delta != 0 {
                 refs.select_by(delta);
                 return;
             }
-            refs.side.focus = RefsFocus::List;
+            refs.side.focus = crate::app::features::refs::RefsFocus::List;
             if let Some(row) = crate::app::layout::refs_row_at(list_rect, mouse.row) {
                 let target = refs.list_state.offset() + row;
                 if target < refs.rows.len() {
@@ -1701,6 +1721,49 @@ impl App {
     }
 }
 
+/// The wheel (`delta` -1 or 1) or a click (0) in the commits, the files
+/// or the patch beside a list: the branches, the repositories and the
+/// compare views. `panes`: where the three are. False: in none of them.
+fn mouse_in_side_panes(
+    state: &mut crate::app::features::refs::RefsState,
+    panes: [Rect; 3],
+    mouse: MouseEvent,
+    delta: isize,
+) -> bool {
+    use crate::app::features::refs::RefsFocus;
+    let [commits, files, patch] = panes;
+    let hit = |pane| App::rect_contains(pane, mouse.column, mouse.row);
+    if hit(files) {
+        if delta == 0 {
+            state.side.focus = RefsFocus::Files;
+        }
+        // Not while "Reading…" stands for the patch.
+        if state.changes_shown() {
+            files_column_mouse(&mut state.side.files, &mut state.side.changes_scroll, files, mouse.row, delta);
+        }
+    } else if hit(patch) {
+        if delta == 0 {
+            state.side.focus = RefsFocus::Changes;
+        }
+        let step = crate::app::layout::pane_wheel_step(patch) as isize;
+        state.scroll_changes(delta * step);
+    } else if hit(commits) {
+        if delta != 0 {
+            state.select_commit_by(delta);
+            return true;
+        }
+        state.side.focus = RefsFocus::Commits;
+        if let Some(row) = crate::app::layout::refs_commit_row_at(commits, mouse.row)
+            && state.preview_scroll + row < state.preview.len()
+        {
+            state.side.selected = state.preview_scroll + row;
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
 /// A click (`delta` 0) or a wheel step (-1 / 1) over a Files column drawn
 /// in `rect`: the click picks the row under it, the wheel moves the pick,
 /// as in the commit list. `scroll` is the first line of the patch shown.
@@ -1758,6 +1821,56 @@ mod tests {
 
     fn end_other_view(dir: &std::path::Path) {
         crate::app::layout::TEST_SCREEN.with(|area| area.set(None));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Compare view: the name of the other side is a button, a double
+    /// click on a commit is Enter, a right click its menu, and the border
+    /// between the panes is dragged.
+    #[test]
+    fn compare_is_worked_with_the_mouse() {
+        use crate::app::features::refs::RefsFocus;
+        let (mut app, dir) = other_view_app("mouse-compare");
+        app.switch_view_to(2);
+        app.refs.as_mut().unwrap().select_named(Some("refs/heads/topic"));
+        app.run_compare_action(ContextMenuAction::CompareWithCurrent);
+        let wait = |app: &mut App, done: fn(&crate::app::features::compare::CompareView) -> bool| {
+            for _ in 0..2000 {
+                app.maybe_poll_compare();
+                if done(app.compare.as_ref().unwrap()) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("not read");
+        };
+        wait(&mut app, |view| !view.facts_reading() && view.side.preview.len() == 2 && view.side.changes_shown());
+        let (commits, changes, details) = app.compare_regions().unwrap();
+        // Title: ` [topic 2]  main 1 `.
+        click(&mut app, commits.x + 3, commits.y);
+        assert!(app.compare.as_ref().unwrap().shows_to(), "the side shown stays");
+        click(&mut app, commits.x + 14, commits.y);
+        assert!(!app.compare.as_ref().unwrap().shows_to());
+        click(&mut app, commits.x + 3, commits.y);
+        wait(&mut app, |view| view.side.preview.len() == 2);
+
+        click(&mut app, commits.x + 5, commits.y + 2);
+        assert_eq!(app.compare.as_ref().unwrap().side.side.selected, 1);
+        click(&mut app, commits.x + 5, commits.y + 2);
+        assert!(app.compare.as_ref().unwrap().only_commit(), "double click: this commit only");
+
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Right), commits.x + 5, commits.y + 1);
+        assert_eq!(app.compare.as_ref().unwrap().side.side.selected, 0);
+        assert!(app.context_menu.take().unwrap().actions.contains(&ContextMenuAction::CompareAsTheyAre));
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Right), details.x + 3, details.y + 1);
+        assert_eq!(app.context_menu.take().unwrap().actions, [ContextMenuAction::CopyDetails]);
+
+        click(&mut app, changes.right() - 3, changes.y + 2);
+        assert_eq!(app.compare.as_ref().unwrap().side.side.focus, RefsFocus::Changes);
+        let before = app.splits.compare.list_pct;
+        click(&mut app, changes.x, changes.y + 4);
+        drag(&mut app, changes.x + 14, changes.y + 4);
+        assert!(app.splits.compare.list_pct > before, "{} from {before}", app.splits.compare.list_pct);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -2723,10 +2836,11 @@ mod tests {
     fn item_row(app: &App, index: usize) -> (u16, u16) {
         let rect = app.context_menu_rect().unwrap();
         let menu = app.context_menu.as_ref().unwrap();
-        let row = (0..rect.height as usize)
+        let row = (0..menu.content_line_count())
             .find(|row| menu.action_index_at_content_row(*row) == Some(index))
             .unwrap();
-        (rect.x + 3, rect.y + 1 + row as u16)
+        let first = menu.first_row(usize::from(rect.height) - 2);
+        (rect.x + 3, rect.y + 1 + (row - first) as u16)
     }
 
     /// A click on an item runs it and closes the menu; the list row under
@@ -2756,17 +2870,20 @@ mod tests {
     fn menu_items_are_drawn_on_the_rows_the_click_reads() {
         let mut app = list(10, "mouse-menu-drawn");
         right_click(&mut app, 12, 4);
-        let rows = screen(&mut app, 100, 30);
         let actions = app.context_menu.as_ref().unwrap().actions.clone();
+        let mut text = String::new();
         for (index, action) in actions.iter().enumerate() {
+            // The menu is taller than the screen: it follows its cursor.
+            app.context_menu.as_mut().unwrap().selected = index;
+            let rows = screen(&mut app, 100, 30);
             let (_, row) = item_row(&app, index);
             assert!(
                 rows[usize::from(row)].contains(action.label(false)),
                 "{action:?} not on row {row}: {:?}",
                 rows[usize::from(row)]
             );
+            text.push_str(&rows.join("\n"));
         }
-        let text = rows.join("\n");
         assert!(text.contains(" Menu "));
         assert!(text.contains("- 1 [Copy hash]"));
         assert!(text.contains("── rewrites history "), "the fence above the rewriting items");
@@ -2979,9 +3096,21 @@ mod tests {
         right_click(&mut app, 99, 2 + 17);
         let rect = app.context_menu_rect().unwrap();
         assert!(rect.right() <= 100 && rect.bottom() <= 30, "{rect:?}");
-        assert_eq!(usize::from(rect.height), 21 + 7 + 2, "items, separators, border");
-        let rows = screen(&mut app, 100, 30);
-        assert!(rows.join("\n").contains("Reset branch to here"));
+        assert_eq!(rect.height, 30, "taller than the screen");
+        let text = screen(&mut app, 100, 30).join("\n");
+        assert!(text.contains("\u{2193} more") && !text.contains("Reset branch to here"), "{text}");
+        // The wheel goes to the end; a click there runs what is drawn.
+        for _ in 0..30 {
+            mouse(&mut app, MouseEventKind::ScrollDown, rect.x + 3, rect.y + 3);
+        }
+        let text = screen(&mut app, 100, 30).join("\n");
+        assert!(text.contains("\u{2191} more") && text.contains("Reset branch to here"), "{text}");
+        assert!(!text.contains("\u{2193} more"), "{text}");
+        let actions = app.context_menu.as_ref().unwrap().actions.clone();
+        let at = actions.iter().position(|action| *action == ContextMenuAction::CompareMark).unwrap();
+        let (column, row) = item_row(&app, at);
+        click(&mut app, column, row);
+        assert!(app.context_menu.is_none() && app.compare_mark.is_some());
     }
 
     // ── Resizing panes ───────────────────────────────────────────────────

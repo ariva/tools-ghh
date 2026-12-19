@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Compare](#compare-two-commits-or-branches) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -122,6 +122,7 @@ passing both the positional path and `--path` is an error.
 The first line of the screen lists the views, each with its key; the key goes
 straight to the view, from any of the others. `→` and `←` go to the next and the previous one,
 around both ends, and a mouse click on a name in that line goes there too.
+(In a [comparison](#compare-two-commits-or-branches) the arrows go between its two sides.)
 
 ```text
 │ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  …keys of the pane that has the focus…
@@ -401,7 +402,7 @@ the diff:
   of the bottom pane. Each view keeps its own sizes — the commit list (with
   squash and move), staging, stashes, branches and tags, undo — and they
   are saved on quit and restored next time (`splits.staging`, `.stashes`,
-  `.refs`, `.undo`).
+  `.refs`, `.undo`, `.compare`).
 - `v` hides and shows the panes beside a list, and each view remembers
   its own answer: the commit list (`show_details`), local branches, remote
   branches, tags, undo, options, repositories and reflog (`side_panes`). Hiding
@@ -476,7 +477,9 @@ the diff:
   mouse, the pick stays where it is). An entry that can do nothing here
   is left out. Every menu is in sections; the line above a section names
   it (`── copy ──`, `── search ──`, `── rewrites history ──` above the
-  red entries of the commit list).
+  red entries of the commit list). A menu taller than the terminal
+  scrolls with the cursor and the mouse wheel; `↑ more` and `↓ more`
+  say where the rest is.
 
   | Menu | Entries |
   |---|---|
@@ -936,6 +939,7 @@ Changing branches:
 | `R` | rename the local branch or the tag |
 | `d` | delete the local branch or the local tag |
 | `^` | set what the local branch tracks |
+| `\|` | mark to compare; on another one: compare the two — see [Compare](#compare-two-commits-or-branches) |
 | `M` | merge or rebase: bring the checked-out branch and the selected branch or tag together |
 | `Space` | pin the branch or tag to the top of its list, or unpin it |
 | `c` | cherry-pick the commit selected in the commits pane into the checked-out branch |
@@ -1029,6 +1033,90 @@ Changing branches:
   the background; the status line names the one running. Every flow, popup
   and rule:
   [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md).
+
+## Compare two commits or branches
+
+Which commits only one of two branches has, and what differs between their
+files. Branches, tags and commits are compared, also with each other, and
+any of them with the uncommitted changes. They are chosen in the menu (`.` or a right click)
+of the commit list, of the branches and tags, and of their commits pane,
+section "compare":
+
+| Entry | What it does |
+|---|---|
+| Compare with the branch you are on | on a branch or tag, in one step: what it did since it left the branch you are on |
+| Compare with the uncommitted changes | this commit, branch or tag against the files on disk, staged or not. Untracked files are not part of it |
+| Mark to compare (`\|`) | keeps this one as the first: `◆` in front of its row, and its name on the status line. The mark stays while you go to another view |
+| Compare with the marked one (`\|`) | on the second: compares the two |
+| Mark this one instead | the mark goes to this one |
+| Unmark (`\|` on the marked one) | nothing is marked any more; so does `Esc` in the commit list, when there is nothing else for it to leave |
+
+`|` is the quick way: on the first it marks, on the second it compares, on
+the marked one it takes the mark off. It works in the commit list, in the
+branches and tags, and in their commits pane.
+
+While something is marked, the menus of these lists have only what is about
+the mark: to compare and to unmark; on the marked one also the comparison
+with the branch you are on (a branch or tag) and with the uncommitted
+changes. The other actions still have their keys, and their entries are back
+once nothing is marked.
+
+```text
+┌ [feature/search 2]  main 2 ──────────────┐┌ Files [3] ─────────┐┌ Changes [63% - 1:19 / 30] ───┐
+│  a25149d 2026-12-16 23:00 Ann  search: … ││>All files          ││  4   4  let line_4 = 4;      │
+│  962c453 2026-12-16 23:00 Ann  search: … ││ M README.md +1 -0  ││  5     -let line_5 = 5;      │
+│                                          ││ M parser.rs +1 -1  ││      5 +let line_5 = 55;     │
+│                                          ││ A search.rs +1 -0  ││  6   6  let line_6 = 6;      │
+└──────────────────────────────────────────┘└────────────────────┘└──────────────────────────────┘
+┌ Compare ───────────────────────────────────────────────────────────────────────────────────────┐
+│main → feature/search: only what feature/search did since they parted                           │
+│3 files  +3 -1 lines                                                                            │
+│main            72e4ff1 "fix: wrong limit" (Ann)                                                │
+│feature/search  a25149d "search: describe it" (Ann)                                             │
+│Parted at       43b4dd8 "add parser" (Ann)                                                      │
+└────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+On the left the commits only one side has. The title names both sides with
+their number of such commits, the one shown in brackets. On the right the
+files and the changes of the whole comparison, from the first side to the
+second.
+
+The comparison lies over the view it was opened from and stays there until
+`Esc` or `Backspace`, as a merge view does. Go to another view and come
+back, and it is as it was left: side, commit, filter, scroll position. What
+jumps to a commit of the list ("Show in the commit list", the origin of a
+line, a commit just made) shows the list itself; `1` brings the comparison
+back. There is one at a time: a new one takes its place. It is not kept when
+ghh is quit.
+
+There are two ways to compare, and the menu of the view switches between them:
+
+- **Only what it did since they parted** (`git diff a...b`): the second side
+  against the last commit both have. What the first side got meanwhile is
+  not in it. Used when one of the two is a branch or a tag.
+- **All that differs, as they are now** (`git diff a..b`): the files of one
+  against the files of the other. Used for two commits, from the older to
+  the newer one, and with the uncommitted changes.
+
+| Key | What it does |
+|---|---|
+| `Enter`, double click | on a commit: the changes of this commit only, then of the one the cursor goes to. Again: of the whole comparison |
+| `←` / `→` | between the two sides, from every pane; a click on the name in the title too. Each side keeps its cursor |
+| `I` | swap the two sides: what was added is then removed |
+| `.`, right click | the menu: copy the hash, the keys here, the other way to compare |
+| `/` | filter the commits; in the files and the changes the search of every diff |
+| `Tab` | commits / files / changes |
+| `y` | copy the hash of the commit |
+| `r` | read again: a branch that moved is compared where it is now |
+| `Esc` | to the commits, their filter off, the whole comparison, then back to the view under it |
+
+Everything is read beside the UI. Between two far apart releases the
+changes can be gigabytes: the first 8 MB of them are shown, and the bottom
+pane says so; its number of files and lines is always of all of it. On the
+Linux kernel the changes from 7.0 to today are on screen in under a second,
+those since 2.6.12 in three. Leaving the view ends git. Nothing in this view
+changes the repository.
 
 ## Message editor
 
@@ -1928,7 +2016,7 @@ Script syntax:
 |---|---|
 | Navigation | `ARROW_UP` `ARROW_DOWN` `ARROW_LEFT` `ARROW_RIGHT` `HOME` `END` `PAGE_UP` `PAGE_DOWN` |
 | Control | `ENTER` `ESC` `BACKSPACE` `DELETE` `TAB` `SPACE` |
-| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `COLON` (`:` go bar) &nbsp; `BANG` (`!` shell) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
+| Symbols | `SLASH` (`/` search) &nbsp; `BACKSLASH` (`\`) &nbsp; `COLON` (`:` go bar) &nbsp; `BANG` (`!` shell) &nbsp; `PIPE` (<code>&#124;</code> compare) &nbsp; `DOT` (`.` context menu) &nbsp; `QUESTION` (`?` help) |
 | Function | `F1` … `F12` |
 | Letters | `UPPER_A` … `UPPER_Z` &nbsp; `LOWER_A` … `LOWER_Z` |
 | Digits | `DIGIT_0` … `DIGIT_9` |

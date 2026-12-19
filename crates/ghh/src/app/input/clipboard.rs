@@ -38,16 +38,22 @@ impl App {
                 }
                 self.refresh_path_offer();
             }
-            Mode::Repos => {
-                if let Some(view) = self.repos.as_mut().filter(|view| view.side.side.commit_filter_input) {
-                    let side = &mut view.side.side;
+            // The filter of the commits pane, in the views that have one.
+            Mode::Refs | Mode::Repos | Mode::Compare
+                if self.side_refs().is_some_and(|refs| refs.side.commit_filter_input) =>
+            {
+                if let Some(refs) = self.side_refs_mut() {
+                    let side = &mut refs.side;
                     crate::app::editor::line::insert_text(
                         &mut side.commit_filter,
                         &mut side.commit_filter_cursor,
                         &text,
                     );
                     side.selected = 0;
-                } else if let Some(view) = self.repos.as_mut().filter(|view| view.filter_input) {
+                }
+            }
+            Mode::Repos => {
+                if let Some(view) = self.repos.as_mut().filter(|view| view.filter_input) {
                     crate::app::editor::line::insert_text(&mut view.filter, &mut view.filter_cursor, &text);
                     view.refresh_rows();
                 }
@@ -59,15 +65,7 @@ impl App {
                 }
             }
             Mode::Refs => {
-                if let Some(refs) = self.refs.as_mut().filter(|refs| refs.side.commit_filter_input) {
-                    let side = &mut refs.side;
-                    crate::app::editor::line::insert_text(
-                        &mut side.commit_filter,
-                        &mut side.commit_filter_cursor,
-                        &text,
-                    );
-                    side.selected = 0;
-                } else if let Some(refs) = self.refs.as_mut().filter(|refs| refs.filter_input) {
+                if let Some(refs) = self.refs.as_mut().filter(|refs| refs.filter_input) {
                     crate::app::editor::line::insert_text(
                         &mut refs.filter,
                         &mut refs.filter_cursor,
@@ -100,6 +98,7 @@ impl App {
             Mode::Refs => self.refs_filter_input(),
             Mode::Repos => self.repos_typing(),
             Mode::Reflog => self.reflog_typing(),
+            Mode::Compare => self.compare_typing(),
             _ => false,
         }
     }

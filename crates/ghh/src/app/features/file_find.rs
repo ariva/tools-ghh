@@ -153,7 +153,7 @@ impl App {
             }
             Mode::Stash => column(&self.stash.as_ref()?.files)?,
             Mode::Reflog => column(&self.reflog.as_ref().filter(|view| !view.hide_changes)?.files)?,
-            Mode::Refs | Mode::Repos => {
+            Mode::Refs | Mode::Repos | Mode::Compare => {
                 column(&self.side_refs().filter(|refs| !refs.side.hidden && refs.changes_shown())?.side.files)?
             }
             Mode::UndoList => {
@@ -171,7 +171,7 @@ impl App {
             Mode::Staging => self.staging.as_ref().is_some_and(|staging| staging.focus == StagingFocus::FileList),
             Mode::Stash => self.stash.as_ref().is_some_and(|stash| stash.focus == SideFocus::Files),
             Mode::Reflog => self.reflog.as_ref().is_some_and(|view| view.focus == SideFocus::Files),
-            Mode::Refs | Mode::Repos => self.side_refs().is_some_and(|refs| refs.side.focus == RefsFocus::Files),
+            Mode::Refs | Mode::Repos | Mode::Compare => self.side_refs().is_some_and(|refs| refs.side.focus == RefsFocus::Files),
             Mode::UndoList => self.undo_view.as_ref().is_some_and(|view| view.focus == SideFocus::Files),
             _ => false,
         }
@@ -196,7 +196,7 @@ impl App {
                     view.focus = SideFocus::Files;
                 }
             }
-            Mode::Refs | Mode::Repos => {
+            Mode::Refs | Mode::Repos | Mode::Compare => {
                 if let Some(refs) = self.side_refs_mut() {
                     refs.side.focus = RefsFocus::Files;
                 }
@@ -233,7 +233,7 @@ impl App {
                     view.files.select_row(row, &mut view.diff_scroll);
                 }
             }
-            Mode::Refs | Mode::Repos => {
+            Mode::Refs | Mode::Repos | Mode::Compare => {
                 if let Some(refs) = self.side_refs_mut() {
                     refs.side.files.select_row(row, &mut refs.side.changes_scroll);
                 }

@@ -12,7 +12,7 @@ use std::str::FromStr;
 ///              HOME  END  PAGE_UP  PAGE_DOWN
 /// Control    : ENTER  ESC / ESCAPE  BACKSPACE  DELETE / DEL  TAB  SPACE
 /// Symbols    : SLASH (/)  DOT (.)  QUESTION (?)  — search, context menu, help
-///              BACKSLASH (\)  COLON (:)  BANG (!)
+///              BACKSLASH (\)  COLON (:)  BANG (!)  PIPE (|)
 /// Function   : F1 … F12
 /// Letters    : UPPER_A … UPPER_Z   (Shift + letter)
 ///              LOWER_A … LOWER_Z   (plain letter)
@@ -41,6 +41,7 @@ pub enum Key {
     Backslash, // untracked folders folded or not
     Colon,    // opens the go bar
     Bang,     // opens the shell
+    Pipe,     // marks to compare, compares
     Dot,      // opens context menu
     Question, // opens help
     // ── function keys ──────────────────────────────────────────────────────
@@ -81,6 +82,7 @@ impl Key {
             Key::Backslash => KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::NONE),
             Key::Colon => KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE),
             Key::Bang => KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE),
+            Key::Pipe => KeyEvent::new(KeyCode::Char('|'), KeyModifiers::NONE),
             Key::Dot => KeyEvent::new(KeyCode::Char('.'), KeyModifiers::NONE),
             Key::Question => KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
             Key::F(n) => KeyEvent::new(KeyCode::F(n), KeyModifiers::NONE),
@@ -129,6 +131,7 @@ impl FromStr for Key {
             "BACKSLASH" => return Ok(Key::Backslash),
             "COLON" => return Ok(Key::Colon),
             "BANG" => return Ok(Key::Bang),
+            "PIPE" => return Ok(Key::Pipe),
             "DOT" => return Ok(Key::Dot),
             "QUESTION" => return Ok(Key::Question),
             "F1" => return Ok(Key::F(1)),

@@ -683,7 +683,7 @@ impl App {
             ));
             return;
         };
-        self.switch_view_to(1);
+        self.switch_to_bare_view(1);
         self.select_commit_idx(index);
         let found = self.selected_commit().is_some_and(|commit| commit.hash == hash);
         self.status_message = Some(match found {

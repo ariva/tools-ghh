@@ -228,6 +228,12 @@ Beside the list are the last commits of the selected branch or tag — also of o
 
 <p><img src="assets/features/branches-commits-changes.png" alt="Commits of the selected branch and the changes of one commit" width="860"></p>
 
+### Compare two branches, tags or commits
+
+Keys: `|`, or `.` and the section "compare"
+
+One entry of the menu compares a branch with the one you are on: the commits only it has, the files and the changes since the two parted. `←` and `→` go between the commits of the two sides, `Enter` shows one commit alone, `I` swaps the sides. It stays until `Esc`, also while you look at another view. Any two commits, branches or tags are compared with `|` on the first and `|` on the second, and each of them with the uncommitted changes. The comparison says in words what is compared, how many files and lines differ, and where the two parted. Releases of a huge repository are read beside the UI.
+
 ### Switch branches without losing work
 
 Keys: `Enter`, `-`

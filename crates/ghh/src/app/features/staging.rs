@@ -1211,6 +1211,7 @@ impl App {
                         self.staging = None;
                         self.nav.pop();
                         self.refresh_working_tree();
+                        self.resume_compare();
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => staging.select_by(&repo_path, 1),

@@ -294,7 +294,7 @@ impl App {
 
     /// A view whose diff can be searched is on screen, with its diff.
     fn find_view(&self) -> bool {
-        matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog)
+        matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog | Mode::Compare)
             && self.diff_on_screen()
     }
 
@@ -310,7 +310,7 @@ impl App {
             Mode::Staging => &self.staging.as_ref()?.diff_lines,
             Mode::Stash => &self.stash.as_ref()?.diff_lines,
             Mode::Reflog => &self.reflog.as_ref()?.diff_lines,
-            Mode::Refs | Mode::Repos => &self.side_refs().filter(|refs| refs.changes_shown())?.side.changes,
+            Mode::Refs | Mode::Repos | Mode::Compare => &self.side_refs().filter(|refs| refs.changes_shown())?.side.changes,
             Mode::UndoList => &self.undo_view.as_ref().filter(|view| view.changes_shown())?.changes,
             _ => return None,
         };
@@ -326,7 +326,7 @@ impl App {
             Mode::Staging => self.staging.as_ref().map(|staging| staging.diff_lines.as_slice()),
             Mode::Stash => self.stash.as_ref().map(|stash| stash.files.shown(&stash.diff_lines)),
             Mode::Reflog => self.reflog.as_ref().map(|view| view.shown_lines()),
-            Mode::Refs | Mode::Repos => (self.side_refs())
+            Mode::Refs | Mode::Repos | Mode::Compare => (self.side_refs())
                 .filter(|refs| refs.changes_shown())
                 .map(|refs| refs.side.files.shown(&refs.side.changes)),
             Mode::UndoList => (self.undo_view.as_ref())
@@ -343,7 +343,7 @@ impl App {
             Mode::Staging => self.staging.as_mut().map(|staging| &mut staging.diff_scroll),
             Mode::Stash => self.stash.as_mut().map(|stash| &mut stash.diff_scroll),
             Mode::Reflog => self.reflog.as_mut().map(|view| &mut view.diff_scroll),
-            Mode::Refs | Mode::Repos => self.side_refs_mut().map(|refs| &mut refs.side.changes_scroll),
+            Mode::Refs | Mode::Repos | Mode::Compare => self.side_refs_mut().map(|refs| &mut refs.side.changes_scroll),
             Mode::UndoList => self.undo_view.as_mut().map(|view| &mut view.changes_scroll),
             _ => None,
         }
@@ -359,7 +359,7 @@ impl App {
             Mode::Staging => self.staging.as_ref().is_some_and(|staging| staging.focus == StagingFocus::Diff),
             Mode::Stash => self.stash.as_ref().is_some_and(|stash| stash.focus == SideFocus::Changes),
             Mode::Reflog => self.reflog.as_ref().is_some_and(|view| view.focus == SideFocus::Changes),
-            Mode::Refs | Mode::Repos => self.side_refs().is_some_and(|refs| refs.side.focus == RefsFocus::Changes),
+            Mode::Refs | Mode::Repos | Mode::Compare => self.side_refs().is_some_and(|refs| refs.side.focus == RefsFocus::Changes),
             Mode::UndoList => self.undo_view.as_ref().is_some_and(|view| view.focus == SideFocus::Changes),
             _ => false,
         }
@@ -395,7 +395,7 @@ impl App {
                     view.focus = SideFocus::Changes;
                 }
             }
-            Mode::Refs | Mode::Repos => {
+            Mode::Refs | Mode::Repos | Mode::Compare => {
                 if let Some(refs) = self.side_refs_mut() {
                     refs.side.focus = RefsFocus::Changes;
                 }

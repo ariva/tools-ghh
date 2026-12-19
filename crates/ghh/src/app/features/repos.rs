@@ -415,27 +415,9 @@ impl App {
             }
             return false;
         }
-        // The same for the filter of the commits pane. What it shows is
-        // read again by `poll`, which sees that the text changed.
+        // The same for the filter of the commits pane.
         if view.side.side.commit_filter_input {
-            let side = &mut view.side;
-            match key.code {
-                KeyCode::Enter => side.side.commit_filter_input = false,
-                KeyCode::Esc => {
-                    side.side.commit_filter_input = false;
-                    side.side.commit_filter.clear();
-                    side.side.commit_filter_cursor = 0;
-                }
-                KeyCode::Down => side.select_commit_by(1),
-                KeyCode::Up => side.select_commit_by(-1),
-                _ => {
-                    let pane = &mut side.side;
-                    // Other commits: the cursor on the newest that matches.
-                    if edit_line(&mut pane.commit_filter, &mut pane.commit_filter_cursor, key) == LineEdit::Changed {
-                        pane.selected = 0;
-                    }
-                }
-            }
+            view.side.type_commit_filter(key);
             return false;
         }
         // The keys every view shares (digits, arrows, U, f, F).

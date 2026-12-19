@@ -234,6 +234,9 @@ pub enum Mode {
     Repos,
     /// Key `6`: the reflog of HEAD or of a branch (`App::reflog`).
     Reflog,
+    /// Two commits, branches or tags compared, over the view they were
+    /// chosen in (`App::compare`).
+    Compare,
     /// Popup with several answers and, for some, a name to type
     /// (`App::ref_choice`): switch with changes, new branch, rename.
     RefChoice,
@@ -619,6 +622,21 @@ pub enum ContextMenuAction {
     ViewKey(MenuKey),
     /// Move the checked-out branch to the commit of the entry; asks first.
     ReflogPutBack,
+    /// Keep this commit, branch or tag as the first of a comparison.
+    CompareMark,
+    CompareWithMarked,
+    /// The same as `CompareMark`, while another one is marked.
+    CompareMarkInstead,
+    /// Drop the mark, on the marked one: there `|` does it too.
+    CompareUnmark,
+    /// Drop the mark, on another one.
+    CompareForgetMark,
+    /// The branch under the cursor with the one checked out.
+    CompareWithCurrent,
+    CompareWithDisk,
+    /// Compare view: the other way to compare the same two.
+    CompareSinceParted,
+    CompareAsTheyAre,
 }
 
 impl ContextMenuAction {
@@ -686,6 +704,15 @@ impl ContextMenuAction {
             Self::ReflogPick | Self::ReflogSwitch => "apply",
             Self::ReflogShowInList | Self::ReflogEntryDiff => "view",
             Self::ReflogPutBack => "rewrites history",
+            Self::CompareMark
+            | Self::CompareWithMarked
+            | Self::CompareMarkInstead
+            | Self::CompareUnmark
+            | Self::CompareForgetMark
+            | Self::CompareWithCurrent
+            | Self::CompareWithDisk
+            | Self::CompareSinceParted
+            | Self::CompareAsTheyAre => "compare",
             Self::RepoOpen | Self::RepoAdd | Self::RepoForget => "repository",
             Self::GotoMergeCommit | Self::DrillIntoMerge => "merge",
             Self::ViewDetails
@@ -814,6 +841,15 @@ impl ContextMenuAction {
             Self::CopyStagedDiff => "Copy all staged changes",
             Self::CopyUnstagedDiff => "Copy all unstaged changes",
             Self::ViewKey(key) => key.label,
+            Self::CompareMark => "Mark to compare  |",
+            Self::CompareWithMarked => "Compare with the marked one  |",
+            Self::CompareMarkInstead => "Mark this one instead",
+            Self::CompareUnmark => "Unmark  |",
+            Self::CompareForgetMark => "Unmark",
+            Self::CompareWithCurrent => "Compare with the branch you are on",
+            Self::CompareWithDisk => "Compare with the uncommitted changes",
+            Self::CompareSinceParted => "Only what it did since they parted",
+            Self::CompareAsTheyAre => "All that differs, as they are now",
             Self::ReflogPutBack => "Put the current branch back to this entry\u{2026}",
             Self::ViewDetails => "View details",
             Self::HideDetails => "Hide details",
@@ -896,6 +932,14 @@ impl ContextMenuState {
             }
         }
         None
+    }
+
+    /// The first content row drawn when `height` rows fit inside the
+    /// border: a menu taller than the screen moves with its cursor.
+    pub fn first_row(&self, height: usize) -> usize {
+        let rows = self.content_line_count();
+        let selected = (0..rows).find(|row| self.action_index_at_content_row(*row) == Some(self.selected));
+        selected.unwrap_or(0).saturating_sub(height / 2).min(rows.saturating_sub(height))
     }
 
     /// The number key of entry `index`. Entries count from 1; a dynamic
@@ -1284,6 +1328,15 @@ mod menu_and_view_tests {
             CopyFileDiff,
             CopyStagedDiff,
             CopyUnstagedDiff,
+            CompareMark,
+            CompareWithMarked,
+            CompareMarkInstead,
+            CompareUnmark,
+            CompareForgetMark,
+            CompareWithCurrent,
+            CompareWithDisk,
+            CompareSinceParted,
+            CompareAsTheyAre,
             ContextMenuAction::key("Apply  a", crossterm::event::KeyCode::Char('a'), "apply"),
         ];
         let mut labels = std::collections::HashSet::new();

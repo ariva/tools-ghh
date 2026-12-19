@@ -2,6 +2,7 @@
 //! takes its geometry from `app::layout`, so the mouse tests the same rects.
 
 pub(crate) mod commit_list;
+mod compare;
 pub(crate) mod debugger;
 pub mod details;
 pub(crate) mod diff;
@@ -16,6 +17,7 @@ mod stash;
 mod undo;
 
 pub use commit_list::render_normal;
+pub use compare::render_compare;
 pub use debugger::render_debugger;
 pub use options::render_options;
 pub use refs::render_refs;
@@ -38,6 +40,7 @@ pub(crate) fn details_text(app: &crate::app::App) -> Option<String> {
             let view = app.reflog.as_ref()?;
             reflog::details_lines(view, view.selected()?)
         }
+        Mode::Compare => compare::details_lines(app.compare.as_ref()?),
         _ => return None,
     };
     (!lines.is_empty()).then(|| lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))

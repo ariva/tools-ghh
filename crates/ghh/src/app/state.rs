@@ -163,6 +163,15 @@ pub struct App {
     /// The open Reflog view (`Mode::Reflog`). It stays while a popup it
     /// opened is on top.
     pub reflog: Option<crate::app::features::reflog::ReflogState>,
+    /// The open Compare view (`Mode::Compare`), over the view it was
+    /// opened from.
+    pub compare: Option<crate::app::features::compare::CompareView>,
+    /// A comparison left for another view, with the number of the view it
+    /// lies over: it is on screen again with that one.
+    pub compare_kept: Option<(usize, crate::app::features::compare::CompareView)>,
+    /// "Mark to compare": what the next "Compare with the marked one"
+    /// starts from.
+    pub compare_mark: Option<crate::app::features::compare::CompareSide>,
     /// The file the list of repositories is kept in (`recent::file`).
     pub repos_file: PathBuf,
     /// Asked for by the Repositories view: the root of the repository to
@@ -493,6 +502,9 @@ impl App {
             options: None,
             repos: None,
             reflog: None,
+            compare: None,
+            compare_kept: None,
+            compare_mark: None,
             repos_file: crate::recent::file(),
             switch_request: None,
             switch_pending: None,
@@ -983,6 +995,7 @@ impl App {
             ) => ScreenId::Options,
             Mode::Repos => ScreenId::Repos,
             Mode::Reflog => ScreenId::Reflog,
+            Mode::Compare => ScreenId::Compare,
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,
             Mode::Squash => ScreenId::SquashPicker,
             Mode::Move

@@ -271,6 +271,26 @@ pub fn status_line_content(app: &App) -> Line<'static> {
 /// command, file search, then the messages.
 fn status_line(app: &App, commit_list: bool) -> Line<'static> {
     let mut line = status_line_messages(app, commit_list);
+    // Behind what was said: the mark waits, and the row is short.
+    if let Some(mark) = &app.compare_mark
+        && app.compare.is_none()
+    {
+        if !line.spans.is_empty() {
+            line.spans.push(Span::styled("  |  ", Style::default().fg(crate::ui::helpers::MUTED)));
+        }
+        line.spans.push(Span::styled(
+            format!(
+                "{} {} marked to compare",
+                crate::ui::helpers::display_glyph(crate::ui::helpers::MARKED),
+                crate::ui::helpers::truncate(&mark.label, 30)
+            ),
+            Style::default().fg(Color::Magenta),
+        ));
+        line.spans.push(Span::styled(
+            format!("  {}", app.compare_key_hint()),
+            Style::default().fg(crate::ui::helpers::MUTED),
+        ));
+    }
     // A file search git is working on: said in every view, with the key
     // that stops it where that key does so.
     if let Some(job) = &app.file_search_job {

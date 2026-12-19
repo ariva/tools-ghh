@@ -50,6 +50,8 @@ pub struct Splits {
     pub repos: PaneSizes,
     /// Reflog view.
     pub reflog: PaneSizes,
+    /// Compare view: the list is the commits of one side.
+    pub compare: PaneSizes,
 }
 
 /// Sizes of one view other than the commit list. A view uses the ones it
@@ -112,6 +114,8 @@ impl Splits {
         repos: PaneSizes::new(55, 8),
         // Number, date, kind and text of an entry need the width.
         reflog: PaneSizes::new(50, 6),
+        // Five lines of details: what is compared, how much, the sides.
+        compare: PaneSizes::new(40, 7),
     };
 }
 
@@ -137,6 +141,7 @@ impl Splits {
             options: self.options.clamped(),
             repos: self.repos.clamped(),
             reflog: self.reflog.clamped(),
+            compare: self.compare.clamped(),
         }
     }
 }
@@ -1342,6 +1347,7 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
       undo:    { list_pct: 40, top_pct: 40, details_height: 10 },
       repos:   { list_pct: 55, top_pct: 40, details_height: 8 },   // the Repositories view
       reflog:  { list_pct: 50, top_pct: 40, details_height: 6 },   // the Reflog view
+      compare: { list_pct: 40, top_pct: 40, details_height: 7 },   // the Compare view
       options: { list_pct: 55 },   // the Options view: its list width only
     },
 

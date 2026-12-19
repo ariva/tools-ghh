@@ -136,7 +136,8 @@ pub fn list_markdown(list: &List) -> String {
             "| [{}]({up}docs/FEATURES.md#{}) | {} | {} |\n",
             feature.title,
             anchor(&feature.title),
-            feature.keys,
+            // The key `|` would end the cell.
+            feature.keys.replace('|', "\\|"),
             if feature.in_demo { "yes" } else { "" }
         ));
     }

@@ -3,6 +3,7 @@
 //! no git plumbing (`git/`).
 
 pub mod commit_list;
+pub mod compare;
 pub mod context_menu;
 pub mod diff_files;
 pub mod diff_find;

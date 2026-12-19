@@ -236,6 +236,10 @@ impl App {
     /// top of the pane), as a place in the whole diff, where its origin
     /// can be looked for: in the commit list and in staging.
     pub(crate) fn origin_line_at(&self, shown_line: usize) -> Option<usize> {
+        // `current_view` is the view under a comparison.
+        if self.compare.is_some() {
+            return None;
+        }
         let line = match self.current_view()? {
             1 => shown_line + self.shown_diff_range()?.start,
             5 => shown_line,
@@ -346,7 +350,7 @@ impl App {
         let Some(commit) = self.commit_position(&origin.hash) else {
             return self.say_in_staging(format!("{written_by} wrote this line; it is not in the commit list."));
         };
-        self.switch_view_to(1);
+        self.switch_to_bare_view(1);
         let Ok(note) = self.reveal_and_select_commit(commit) else {
             self.status_message = Some(format!("{written_by} wrote this line; it is not in the current view."));
             return;

@@ -173,6 +173,7 @@ impl App {
                 self.nav.pop();
                 self.status_message = None;
                 self.refresh_working_tree();
+                self.resume_compare();
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 stash.focus = stash.focus.next(key.code == KeyCode::Tab)

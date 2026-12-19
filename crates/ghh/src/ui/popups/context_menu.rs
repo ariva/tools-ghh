@@ -72,7 +72,19 @@ pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuStat
         }
     }
 
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    // Taller than the screen: the part around the cursor, and that there
+    // is more above or below.
+    let height = usize::from(area.height.saturating_sub(2));
+    let first = menu.first_row(height);
+    let more = |sign: char| Line::from(format!(" {} more ", crate::ui::helpers::display_glyph(sign))).right_aligned();
+    let mut block = block;
+    if first > 0 {
+        block = block.title_top(more('\u{2191}'));
+    }
+    if first + height < menu.content_line_count() {
+        block = block.title_bottom(more('\u{2193}'));
+    }
+    frame.render_widget(Paragraph::new(lines).scroll((first as u16, 0)).block(block), area);
 }
 
 #[cfg(test)]

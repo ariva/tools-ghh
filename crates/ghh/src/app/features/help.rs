@@ -99,6 +99,7 @@ impl App {
             Mode::Options => "Options Help",
             Mode::Repos => "Repositories Help",
             Mode::Reflog => "Reflog Help",
+            Mode::Compare => "Compare Help",
             Mode::Squash => "Squash Help",
             Mode::Move => "Move Commit Help",
             Mode::Edit => "Edit Help",
@@ -129,6 +130,7 @@ impl App {
                 | Mode::Options
                 | Mode::Repos
                 | Mode::Reflog
+                | Mode::Compare
                 | Mode::Squash
                 | Mode::Move
         ) {
@@ -213,6 +215,11 @@ impl App {
                         "O          commit order: topological / strictly by date",
                         ".          open pane context menu (copy, new branch / tag here,",
                         "           branches at this commit, edit, squash)",
+                        "           section compare: this commit with the uncommitted",
+                        "           changes",
+                        "|          compare two: mark this commit (◆), then | on another",
+                        "           commit, branch or tag. On the marked one: unmark. While",
+                        "           one is marked the menu has only what is about it",
                         "── Commit, rewrite, stash ──",
                         "e          edit selected commit",
                         "E          move commit up/down (rewrites history)",
@@ -805,6 +812,47 @@ impl App {
                 "h / ?      open help".into(),
                 "q          quit".into(),
             ],
+            Mode::Compare => vec![
+                "── What is on screen ──".into(),
+                "left       the commits only one side has; the title names both".into(),
+                "           sides with their number, the one shown in brackets".into(),
+                "right      the files that differ and the changes, of the whole".into(),
+                "           comparison: from the first side to the second".into(),
+                "bottom     what is compared, in words; how many files and lines;".into(),
+                "           the two sides; the last commit both have".into(),
+                "── Compare ──".into(),
+                "Enter      on a commit: the changes of this commit only, then of".into(),
+                "           the one under the cursor; again (or Esc): of all".into(),
+                "← / →      the commits of the other side (also a click on its name);".into(),
+                "           each side keeps its cursor".into(),
+                "I          swap the two sides: what was added is then removed".into(),
+                ".          menu: the two ways to compare, what else the keys do.".into(),
+                "           Only what it did since they parted (branches, tags) or".into(),
+                "           all that differs, as they are now (two commits)".into(),
+                "r          read again, where the branches are now".into(),
+                "y          copy the hash of the commit".into(),
+                "── Move around ──".into(),
+                "j/k, ↑/↓   select a commit, pick a file, scroll the changes:".into(),
+                "           the pane that has the focus".into(),
+                "PgUp/PgDn  page it (also P / p); g / G first / last".into(),
+                "Tab        focus: commits / files / changes (Shift+Tab back)".into(),
+                "/          commits: filter them; files: find one; changes: find a".into(),
+                "           text. n / N, z and Z as in every diff".into(),
+                ":          in the changes: go to a line of the file shown".into(),
+                "~ #        wrap long lines; hide / show the line numbers".into(),
+                "Shift+←/→  the changes sideways while long lines are cut".into(),
+                "mouse      double click on a commit is Enter; wheel scrolls; drag".into(),
+                "           a border between panes to resize, saved on quit".into(),
+                "── Other ──".into(),
+                "1-6, b t s S u o i   another view. The comparison stays: it is".into(),
+                "           there again in the view it was opened from".into(),
+                "Esc, Bksp  to the commits, the filter off, all changes, then back".into(),
+                "           to the view it was opened from".into(),
+                "h / ?      open help".into(),
+                "q          quit".into(),
+                "           A very large patch is read to its first 8 MB; the".into(),
+                "           numbers at the bottom are always of all of it".into(),
+            ],
             Mode::Refs => vec![
                 "── Move around ──".into(),
                 "j/k, ↑/↓   select a ref; with the focus on the commits: select".into(),
@@ -865,6 +913,13 @@ impl App {
                 ".          with the keys on the commits: the menu of that commit,".into(),
                 "           also by a right click on it: copy the hash or the".into(),
                 "           subject, cherry-pick, filter".into(),
+                "── Compare ──".into(),
+                ".          the menu, section compare: the selected branch or tag with".into(),
+                "           the branch you are on, or with the uncommitted changes".into(),
+                "|          compare two: mark this branch, tag or commit (◆), then |".into(),
+                "           on another, in any of these lists or the commit list. On".into(),
+                "           the marked one: unmark. While one is marked the menu has".into(),
+                "           only what is about it".into(),
                 "── Create, rename, delete ──".into(),
                 "B          new branch at the selected ref".into(),
                 "T          new tag at the selected ref (lightweight or annotated)".into(),
@@ -1118,6 +1173,7 @@ mod tests {
             Mode::Options,
             Mode::Repos,
             Mode::Reflog,
+            Mode::Compare,
             Mode::Refs,
             Mode::Edit,
             Mode::Move,
@@ -1180,6 +1236,7 @@ mod content_tests {
             Mode::Options,
             Mode::Repos,
             Mode::Reflog,
+            Mode::Compare,
             Mode::RefChoice,
             Mode::EditCommitMessage,
             Mode::EditCommitField,
@@ -1201,6 +1258,7 @@ mod content_tests {
                 | Mode::Options
                 | Mode::Repos
                 | Mode::Reflog
+                | Mode::Compare
                 | Mode::RefChoice
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField

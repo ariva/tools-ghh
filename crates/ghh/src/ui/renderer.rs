@@ -251,7 +251,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
 
     // The Refs screen stays behind its popups (choice, confirm, help): its
     // state exists exactly while the screen is open.
-    if app.reflog.is_some() {
+    if app.compare.is_some() {
+        super::screens::render_compare(frame, app);
+    } else if app.reflog.is_some() {
         super::screens::render_reflog(frame, app);
     } else if app.repos.is_some() {
         super::screens::render_repos(frame, app);

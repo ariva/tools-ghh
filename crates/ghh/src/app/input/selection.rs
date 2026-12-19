@@ -66,6 +66,11 @@ impl App {
                     regions.extend([list, commits, details]);
                 }
             }
+            Mode::Compare => {
+                if let Some((commits, _, details)) = self.compare_regions() {
+                    regions.extend([commits, details]);
+                }
+            }
             _ => {}
         }
         // The Files column and the patch of those views.
@@ -106,7 +111,7 @@ impl App {
     pub(crate) fn selection_is_cells_only(&self) -> bool {
         matches!(
             self.mode(),
-            Mode::Options | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog | Mode::Debugger
+            Mode::Options | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog | Mode::Compare | Mode::Debugger
         )
     }
 

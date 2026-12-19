@@ -57,7 +57,9 @@ pub fn parse(source: &str) -> Vec<Section> {
             continue;
         };
         if let Some(cells) = line.strip_prefix('|') {
-            let cells: Vec<&str> = cells.split('|').map(str::trim).collect();
+            // `\|` is a `|` inside a cell, as Markdown has it.
+            let cells = cells.replace("\\|", "\0");
+            let cells: Vec<String> = cells.split('|').map(|cell| cell.trim().replace('\0', "|")).collect();
             // Only `N.M` in the first cell makes a row: the table header and
             // the `|---|` line under it are skipped.
             let is_row = cells.len() >= 3
@@ -280,6 +282,8 @@ mod tests {
         assert!(found(&["stashes"]).contains(&"4.1".to_string()), "title");
         assert!(found(&["nosuchword"]).is_empty());
         // A key: named in the answer, case kept. `E` moves, `e` edits.
+        // `\|` in the table is the key `|`, not the end of the cell.
+        assert_eq!(found(&["`|`"]), ["1.75"]);
         let upper = found(&["`E`"]);
         let lower = found(&["`e`"]);
         assert!(upper.contains(&"3.6".to_string()) && !upper.contains(&"3.1".to_string()));

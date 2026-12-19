@@ -139,6 +139,12 @@ pub(crate) fn reflog_regions_in(area: Rect, splits: Splits, show_changes: bool) 
     list_side_details(area, splits.reflog, show_changes)
 }
 
+/// Compare view: the commits of one side, the changes, the details. The
+/// changes are what one came for: shown in a narrow terminal too.
+pub(crate) fn compare_regions_in(area: Rect, splits: Splits) -> (Rect, Rect, Rect) {
+    list_side_details(area, splits.compare, true)
+}
+
 /// Below this width the views strip shows numbers only, with the name
 /// of the view on screen spelled out.
 const COMPACT_STRIP_BELOW: u16 = 110;
@@ -536,6 +542,10 @@ impl App {
         Some(reflog_regions_in(Self::screen_area()?, self.splits, show))
     }
 
+    pub(crate) fn compare_regions(&self) -> Option<(Rect, Rect, Rect)> {
+        Some(compare_regions_in(Self::screen_area()?, self.splits))
+    }
+
     /// The pane of the view on screen that holds a Files column and a
     /// patch side by side: the diff column's lower part in the commit
     /// list, the Changes pane of the Stashes, Undo and Refs views. `None`
@@ -553,6 +563,7 @@ impl App {
             Mode::UndoList => self.undo_regions()?.1,
             Mode::Refs => self.refs_regions()?.2,
             Mode::Repos => self.repos_regions()?.2,
+            Mode::Compare => self.compare_regions()?.1,
             _ => return None,
         };
         (pane.width > 0).then_some(pane)

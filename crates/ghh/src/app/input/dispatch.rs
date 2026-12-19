@@ -99,7 +99,7 @@ impl App {
     pub(crate) fn diff_on_screen(&self) -> bool {
         match self.mode() {
             Mode::Normal | Mode::Squash | Mode::Move => self.show_commit_diff,
-            Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Reflog => true,
+            Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Reflog | Mode::Compare => true,
             Mode::Refs => self.refs.as_ref().is_some_and(|refs| !refs.side.hidden),
             Mode::Repos => self.repos.as_ref().is_some_and(|view| !view.side.side.hidden),
             _ => false,
@@ -346,7 +346,8 @@ impl App {
         ) || self.refs_filter_input()
             || self.options_typing()
             || self.repos_typing()
-            || self.reflog_typing();
+            || self.reflog_typing()
+            || self.compare_typing();
         if is_debugger_key(key) && !typing {
             self.toggle_debugger();
             return false;
@@ -386,6 +387,7 @@ impl App {
             Mode::Options => self.handle_options(key),
             Mode::Repos => self.handle_repos(key),
             Mode::Reflog => self.handle_reflog(key),
+            Mode::Compare => self.handle_compare(key),
             Mode::Squash => self.handle_squash(key),
             Mode::Move => self.handle_move(key),
             Mode::SquashMessage => self.handle_squash_message(key),
@@ -441,6 +443,8 @@ impl App {
                 self.mark_perf_action("commit_list.action.drill_back");
                 self.drill_back()
             }
+            // Nothing else to leave: the mark of a comparison.
+            KeyCode::Esc if self.compare_mark.is_some() => self.forget_compare_mark(),
             KeyCode::BackTab if panes_to_cycle => self.cycle_commit_diff_focus(false),
             // Some terminals send Tab with Shift held instead of BackTab.
             KeyCode::Tab if panes_to_cycle && key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -577,6 +581,7 @@ impl App {
             }
             // `M`: back from `m`. (It was `b`, and `M` the merge view: that
             // is `\` now, so `b` and `t` could make a branch and a tag; those are `B` and `T` now.)
+            KeyCode::Char('|') => self.compare_key(),
             KeyCode::Char('M') if self.commit_list_focus == CommitListFocus::List => {
                 self.jump_back();
                 self.mark_perf_action("commit_list.action.jump_back_from_merge_point");
@@ -2812,6 +2817,8 @@ mod commit_list_tests {
                 PushUpToHere,
                 Pull,
                 RevertCommit,
+                CompareWithDisk,
+                CompareMark,
                 SearchCommits,
                 GoTo,
                 EditCommit,
@@ -2902,7 +2909,7 @@ mod commit_list_tests {
     fn menu_page_and_end_keys_stop_at_the_ends() {
         let mut app = menu(3, "keys-menu-pages");
         let last = app.context_menu.as_ref().unwrap().actions.len() - 1;
-        assert_eq!(last, 20);
+        assert_eq!(last, 22);
         press(&mut app, KeyCode::PageDown);
         assert_eq!(menu_selected(&app), 5);
         press(&mut app, KeyCode::Char('p'));
@@ -2910,9 +2917,9 @@ mod commit_list_tests {
         press_all(&mut app, &[KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageDown]);
         assert_eq!(menu_selected(&app), last, "stops at the last item");
         press(&mut app, KeyCode::PageUp);
-        assert_eq!(menu_selected(&app), 15);
+        assert_eq!(menu_selected(&app), last - 5);
         press(&mut app, KeyCode::Char('P'));
-        assert_eq!(menu_selected(&app), 10);
+        assert_eq!(menu_selected(&app), last - 10);
         press_all(&mut app, &[KeyCode::PageUp, KeyCode::PageUp, KeyCode::PageUp]);
         assert_eq!(menu_selected(&app), 0, "stops at the first item");
         for (end, home) in [

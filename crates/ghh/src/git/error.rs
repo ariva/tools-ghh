@@ -47,6 +47,9 @@ pub enum Error {
     /// above it. `by`: hash and subject of the commit in the way.
     #[error("Does not fit into {target}: {by} changed {path} after it. Nothing done.")]
     DoesNotFit { target: String, path: String, by: String },
+    /// Two histories without a common commit: they never parted.
+    #[error("The two have no commit in common. They can only be compared as they are now (. menu).")]
+    NothingInCommon,
     #[error("The branch moved since the question.")]
     HeadMoved,
     /// The edit would mix two encodings in one commit.

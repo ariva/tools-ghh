@@ -859,6 +859,8 @@ fn event_loop(
 
     // ── interactive loop ────────────────────────────────────────────────────
     let mut was_popup_visible = false;
+    // True at the start: keys typed during the question to the terminal.
+    let mut more_input = true;
     'main_loop: loop {
         Stage::Turn.enter();
         heartbeat.store(
@@ -939,9 +941,16 @@ fn event_loop(
         Stage::Input.enter();
         let has_event = match waited {
             TerminalWait::Gone => break,
-            TerminalWait::There => event::poll(INPUT_ASK)?,
+            // Nothing came: crossterm is asked without time, for what it
+            // already holds. `INPUT_ASK` would cost its whole millisecond
+            // of processor time on every turn (see there).
+            TerminalWait::There if !more_input => event::poll(std::time::Duration::ZERO)?,
+            TerminalWait::Input | TerminalWait::There => event::poll(INPUT_ASK)?,
             TerminalWait::NotWatched => event::poll(std::time::Duration::from_millis(u64::from(wait)))?,
         };
+        // After input there may be more of it inside crossterm (a batch
+        // that was cut short): the next turn asks with time.
+        more_input = has_event;
         if let Some(perf) = perf.as_deref_mut() {
             perf.record_poll(poll_started.elapsed());
         }
@@ -1090,7 +1099,8 @@ fn terminal_gone() -> bool {
 
 /// How long crossterm gets to hand over input that has already arrived.
 /// Not zero: its reader (`use-dev-tty`, see `Cargo.toml`) does not look at
-/// the terminal then.
+/// the terminal then. Asked only when input waits: on Linux the reader
+/// does not sleep through a time under a millisecond, it spins.
 const INPUT_ASK: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// What [`wait_on_terminal`] found.
@@ -1098,7 +1108,9 @@ const INPUT_ASK: std::time::Duration = std::time::Duration::from_millis(1);
 enum TerminalWait {
     /// The terminal is gone.
     Gone,
-    /// It is there; the wait ended on input, a signal or the time.
+    /// It is there and input is waiting.
+    Input,
+    /// It is there; the wait ended on a signal or the time.
     There,
     /// Input is no terminal (a file, /dev/null), or this is no Unix:
     /// nothing was waited for, the caller waits in crossterm.
@@ -1124,10 +1136,12 @@ fn wait_on_terminal(millis: u16) -> TerminalWait {
         revents: 0,
     };
     let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
-    if ready > 0 && stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+    if ready <= 0 {
+        TerminalWait::There
+    } else if stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
         TerminalWait::Gone
     } else {
-        TerminalWait::There
+        TerminalWait::Input
     }
 }
 
@@ -1312,6 +1326,9 @@ fn force_restore_and_exit(reason: &str) -> ! {
     // Not `eprintln!`: it panics when it cannot write, and this thread
     // would end without the process.
     let _ = writeln!(io::stderr(), "ghh: force exit — {reason}.");
+    // `exit` does not flush the log: its thread gets a moment for the
+    // line above.
+    std::thread::sleep(std::time::Duration::from_millis(FORCED_EXIT_LOG_MS));
     std::process::exit(130);
 }
 

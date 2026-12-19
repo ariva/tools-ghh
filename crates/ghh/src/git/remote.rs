@@ -438,9 +438,10 @@ mod tests {
         let url = dir.parent().unwrap().join("origin.git");
         let url = url.to_str().unwrap();
         run(&dir, &["remote", "add", "team", url]);
-        // Written into the configuration: since 2.54 `git remote add`
-        // refuses a name that begins with another remote's name and a
-        // slash, and repositories made before that still have such pairs.
+        // Written into the configuration: newer git (seen with 2.56)
+        // refuses in `git remote add` a name that begins with another
+        // remote's name and a slash, and repositories made with an older
+        // git still have such pairs.
         run(&dir, &["config", "remote.team/fork.url", url]);
         run(&dir, &["config", "remote.team/fork.fetch", "+refs/heads/*:refs/remotes/team/fork/*"]);
         assert_eq!(default_remote(&dir).as_deref(), Some("origin"));

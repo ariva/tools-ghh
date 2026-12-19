@@ -399,6 +399,11 @@ pub struct RepoSettings {
     /// or "fixup" (the staged changes go into the last commit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_mode: Option<String>,
+    /// The committer of the copy a cherry-pick makes: "keep" (default:
+    /// name, email and date of the source commit), "keep_date" (you,
+    /// with the date of the source) or "git" (you, now).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cherry_pick_committer: Option<String>,
     /// How the lists of uncommitted files show untracked files: "folders"
     /// (default: a folder git knows no file of is one row, as `git status`
     /// prints it) or "files" (each on its own row).
@@ -496,6 +501,7 @@ impl RepoSettings {
         take!(undo_keep);
         take!(menu);
         take!(commit_mode);
+        take!(cherry_pick_committer);
         take!(staging_untracked);
         take!(delete_untracked_big_mb);
         take!(delete_untracked_big);
@@ -928,6 +934,9 @@ fn strip_inherited(mut entry: RepoSettings, defaults: &RepoSettings) -> RepoSett
     }
     if same(&entry.commit_mode, &defaults.commit_mode, "new".into()) {
         entry.commit_mode = None;
+    }
+    if same(&entry.cherry_pick_committer, &defaults.cherry_pick_committer, "keep".into()) {
+        entry.cherry_pick_committer = None;
     }
     if same(&entry.staging_untracked, &defaults.staging_untracked, "folders".into()) {
         entry.staging_untracked = None;
@@ -1450,6 +1459,13 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     // commit instead (git commit --amend --no-edit), after asking. With
     // either, m does the fixup and c the new commit.
     commit_mode: "new",
+
+    // The committer of the commit a cherry-pick makes (author and
+    // message are always those of the source commit): "keep" (default)
+    // takes name, email and date of the source, so the copy differs only
+    // in parent and hash; "keep_date" names you, with the date of the
+    // source; "git" is what git cherry-pick does: you, now.
+    cherry_pick_committer: "keep",
 
     // Untracked files in staging and in the "Uncommitted changes" row:
     // "folders" (default) shows a folder git knows no file of as one

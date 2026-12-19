@@ -348,7 +348,7 @@ Keys: `E`, `j` `k`, `Enter`
 
 Keys: `Tab`, `c`
 
-In the branches views, `Tab` to the commits of a branch or tag and press `c` on one: ghh asks, naming the commit and the branch you are on, then copies the commit onto that branch. Uncommitted changes are stashed first and put back afterwards. A conflict stops the pick without losing anything: resolve it, mark the files resolved in staging, and `c` continues or cancels back to exactly before. `U` undoes a pick.
+In the branches views, `Tab` to the commits of a branch or tag and press `c` on one: ghh asks, naming the commit and the branch you are on, then copies the commit onto that branch, with the author, the committer and the dates of the source (setting `cherry_pick_committer`). Uncommitted changes are stashed first and put back afterwards. A conflict stops the pick without losing anything: resolve it, mark the files resolved in staging, and `c` continues or cancels back to exactly before. `U` undoes a pick.
 
 <p><img src="assets/features/cherry-pick.png" alt="c on a commit of a branch: the question names the commit and the branch it goes to" width="860"></p>
 

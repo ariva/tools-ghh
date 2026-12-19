@@ -10,10 +10,16 @@ use std::process::Command;
 /// an error of ghh, the caller looks at the repository to see what
 /// happened. `Err` only when git could not be run.
 pub(super) fn run(repo_path: &Path, args: &[&str]) -> Result<String> {
+    run_with(repo_path, args, &[])
+}
+
+/// `run` with environment variables on top of ghh's own.
+pub(super) fn run_with(repo_path: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo_path)
         .args(args)
+        .envs(env.iter().map(|(name, value)| (name, value)))
         // Never an editor behind the TUI: messages are taken as they are.
         .env("GIT_EDITOR", "true")
         .stdin(std::process::Stdio::null())

@@ -172,6 +172,15 @@ pub const SETTINGS: &[Setting] = &[
         text: "new: Enter opens the message editor and makes a new commit. fixup: Enter puts the staged changes into the last commit instead, which keeps its message and gets a new hash (git commit --amend --no-edit); it asks first, as a DANGER question when that commit is already on the remote. With either, m does the fixup and c the new commit.",
     },
     Setting {
+        key: "cherry_pick_committer",
+        group: "Commit and input",
+        label: "Cherry-pick: committer of the copy",
+        kind: Kind::Choice(&["keep", "keep_date", "git"]),
+        default: "keep",
+        at_once: true,
+        text: "Who the commit made by a cherry-pick (c) names as committer, and when; author and message are always those of the source commit. keep: committer and committer date of the source, so the copy differs only in parent and hash. keep_date: you as committer, with the date of the source. git: what git cherry-pick does, you and now. A revert is always your own commit.",
+    },
+    Setting {
         key: "staging_untracked",
         group: "Commit and input",
         label: "Untracked files in staging",

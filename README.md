@@ -1001,8 +1001,10 @@ Changing branches:
   "Cherry-pick into the current branch…". From the list of refs `c` and
   `.` are about the commit selected in the pane (the newest at first). ghh asks, naming the commit and
   the branch you are on, then copies the commit onto that branch
-  (`git cherry-pick <commit>`). Uncommitted changes are stashed first and
-  put back afterwards. A merge commit is not picked; a commit whose
+  (`git cherry-pick <commit>`). The copy keeps author, message, committer
+  and both dates of its source: only parent and hash differ (the setting
+  `cherry_pick_committer` can name you as committer instead, as git does).
+  Uncommitted changes are stashed first and put back afterwards. A merge commit is not picked; a commit whose
   changes the branch already has makes no empty commit. A conflict stops
   the pick without losing anything: resolve in your editor, mark resolved
   in staging (`Space`), then `c` — in any view; in staging `Enter` too —

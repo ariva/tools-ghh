@@ -366,9 +366,9 @@ mod tests {
         assert_eq!(text("HEAD"), "žą subject\n\nbody ž", "amend");
         let declared = hash(&dir, "HEAD");
         run(&dir, &["reset", "-q", "--hard", "HEAD~2"]);
-        crate::git::cherry_pick(&dir, Default::default(), &declared).unwrap();
+        crate::git::cherry_pick(&dir, Default::default(), &declared, Default::default()).unwrap();
         assert_eq!(text("HEAD"), "žą subject\n\nbody ž", "cherry-pick");
-        crate::git::cherry_pick(&dir, Default::default(), &base).unwrap();
+        crate::git::cherry_pick(&dir, Default::default(), &base, Default::default()).unwrap();
         let todo = [hash(&dir, "HEAD"), hash(&dir, "HEAD~1")];
         crate::git::move_commit(&dir, &todo[1], &todo).unwrap();
         assert_eq!((text("HEAD").as_str(), text("HEAD~1").as_str()), ("žą subject\n\nbody ž", "two"), "move");

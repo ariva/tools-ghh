@@ -351,8 +351,9 @@ impl App {
             Operation::Pick => format!("Cherry-picking {} into {branch}", short(&hash)),
             Operation::Revert => format!("Reverting {} on {branch}", short(&hash)),
         };
+        let committer = self.pick_committer();
         self.start_net_job(label, NetDone::PickStep, move |repo| {
-            git::cherry_pick(repo, operation, &hash)
+            git::cherry_pick(repo, operation, &hash, committer)
         });
     }
 
@@ -494,6 +495,15 @@ impl App {
         });
     }
 
+    /// The setting `cherry_pick_committer`; not set or unknown: keep.
+    fn pick_committer(&self) -> git::Committer {
+        match self.settings.resolved.cherry_pick_committer.as_deref() {
+            Some("keep_date") => git::Committer::KeepDate,
+            Some("git") => git::Committer::Git,
+            _ => git::Committer::Keep,
+        }
+    }
+
     /// "Continue" in the conflict popup.
     pub(crate) fn continue_pick(&mut self) {
         let Some(state) = self.pick_state.clone() else {
@@ -509,10 +519,11 @@ impl App {
                 }
             )));
         }
+        let committer = self.pick_committer();
         self.start_net_job(
             format!("{}: continuing", heading(state.operation, &state.branch)),
             NetDone::PickStep,
-            move |repo| git::continue_pick(repo, state.operation),
+            move |repo| git::continue_pick(repo, state.operation, committer),
         );
     }
 
@@ -640,6 +651,51 @@ mod tests {
             Mode::Confirm(ConfirmAction::RefOp { lines, danger: false, .. }, yes) => (lines.join("\n"), *yes),
             _ => panic!("no question: {}", status(app)),
         }
+    }
+
+    /// The copy names the committer of its source and that one's date;
+    /// with `cherry_pick_committer: "git"` the user, now.
+    #[test]
+    fn the_setting_decides_the_committer_of_the_copy() {
+        let dir = repo("pick-committer");
+        let before = head(&dir);
+        // The commits of topic once more, committed by Bob long ago.
+        let rewritten = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rebase", "-q", "--force-rebase", "main", "topic"])
+            .env("GIT_COMMITTER_NAME", "Bob")
+            .env("GIT_COMMITTER_EMAIL", "bob@b")
+            .env("GIT_COMMITTER_DATE", "@1100000000 -0500")
+            .status()
+            .unwrap();
+        assert!(rewritten.success());
+        run(&dir, &["checkout", "-q", "main"]);
+        let committer = |rev: &str| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["show", "-s", "--date=raw", "--format=%cn %ce %cd", rev])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(committer("topic~1"), "Bob bob@b 1100000000 -0500");
+
+        for (setting, same) in [(None, true), (Some("git"), false)] {
+            crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 160, 40))));
+            let mut app = fresh(&dir);
+            app.settings.resolved.cherry_pick_committer = setting.map(String::from);
+            on_commit(&mut app, "topic", 1);
+            press(&mut app, KeyCode::Char('c'));
+            press(&mut app, KeyCode::Enter);
+            finish(&mut app);
+            assert!(status(&app).starts_with("Picked "), "{}", status(&app));
+            assert_eq!(committer("main") == committer("topic~1"), same, "{setting:?}: {}", committer("main"));
+            assert_eq!(committer("main").starts_with("Tester t@t "), !same, "{setting:?}");
+            run(&dir, &["reset", "-q", "--hard", &before]);
+        }
+        cleanup(&dir);
     }
 
     /// `c` on a commit of another branch asks, picks it, keeps the

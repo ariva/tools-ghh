@@ -451,7 +451,7 @@
           id: "cherry-pick",
           title: "Cherry-pick a commit of another branch",
           keys: "`Tab`, `c`",
-          text: "In the branches views, `Tab` to the commits of a branch or tag and press `c` on one: ghh asks, naming the commit and the branch you are on, then copies the commit onto that branch. Uncommitted changes are stashed first and put back afterwards. A conflict stops the pick without losing anything: resolve it, mark the files resolved in staging, and `c` continues or cancels back to exactly before. `U` undoes a pick.",
+          text: "In the branches views, `Tab` to the commits of a branch or tag and press `c` on one: ghh asks, naming the commit and the branch you are on, then copies the commit onto that branch, with the author, the committer and the dates of the source (setting `cherry_pick_committer`). Uncommitted changes are stashed first and put back afterwards. A conflict stops the pick without losing anything: resolve it, mark the files resolved in staging, and `c` continues or cancels back to exactly before. `U` undoes a pick.",
           stills: [
             { file: "cherry-pick.png", alt: "c on a commit of a branch: the question names the commit and the branch it goes to" },
             { file: "cherry-pick-done.png", alt: "The picked commit on top of the current branch" },

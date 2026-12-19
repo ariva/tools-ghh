@@ -537,6 +537,17 @@ commit before anything happens.
 - Uncommitted changes are stashed before the pick and put back when it
   ends, whichever way. A stash that does not go back stays in the stash
   list and the status line names it (`S`).
+- The copy keeps everything of its source but parent and hash: author,
+  author date and message as git does, and committer and committer date
+  too, which plain `git cherry-pick` replaces with you and now. So the
+  copy stands in a list sorted by date where its source stands. The
+  setting [`cherry_pick_committer`](SETTINGS.md) changes that:
+  `"keep_date"` names you with the date of the source, `"git"` you and
+  now. A pick continued after a conflict follows it as well; a revert is
+  always your own commit. A signature is never copied: when git signs
+  your commits, it signs the copy with your key, and a host may then
+  show it as not verified because the committer is somebody else —
+  `"git"` is the value for that.
 - It runs in the background: `Cherry-picking 7c1d2aa into main… (1 s)`,
   then `Picked 7c1d2aa into main (now 3f9e2b1). U: undo`. The screen
   stays on the branch and the commit, for the next one.

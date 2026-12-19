@@ -1117,11 +1117,44 @@ fn wait_on_terminal(millis: u16) -> TerminalWait {
         revents: 0,
     };
     let ready = unsafe { libc::poll(&mut stdin, 1, i32::from(millis)) };
-    if ready > 0 && stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+    // TEMPORARY (flaky-terminal-gone): what the last wait saw.
+    LAST_WAIT.store((i64::from(ready) << 32) | i64::from(stdin.revents as u16), Ordering::Relaxed);
+    if ready <= 0 {
+        return TerminalWait::There;
+    }
+    if stdin.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 || end_of_input() {
         TerminalWait::Gone
     } else {
         TerminalWait::There
     }
+}
+
+/// TEMPORARY (flaky-terminal-gone): `ready << 32 | revents` of the last poll.
+static LAST_WAIT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Input is ready and there is nothing to read: the end of input. macOS
+/// can report a closed terminal like this, without `POLLHUP`, and
+/// crossterm must not be handed it (see [`terminal_gone`]).
+///
+/// Looked at twice: the hang watchdog reads input too, and may have taken
+/// what the first look saw.
+#[cfg(unix)]
+fn end_of_input() -> bool {
+    (0..2).all(|_| {
+        let mut stdin = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut waiting: libc::c_int = 0;
+        // SAFETY: poll gets a pointer to one pollfd and ioctl a pointer to
+        // one int, both on this stack frame.
+        unsafe {
+            libc::poll(&mut stdin, 1, 0) > 0
+                && stdin.revents & libc::POLLIN != 0
+                && (libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &mut waiting) != 0 || waiting == 0)
+        }
+    })
 }
 
 /// Elsewhere a closed console ends the process by itself.
@@ -1165,6 +1198,8 @@ fn spawn_terminal_watch(shutdown_requested: Arc<AtomicBool>) {
 /// by a thread of its own: it gets a moment for that line.
 fn exit_without_terminal(reason: &str) -> ! {
     tracing::error!("forced exit: {reason}; the main thread is in {}", Stage::now());
+    #[cfg(unix)]
+    tracing::error!("TEMPORARY last wait: {:#x}, end of input now: {}", LAST_WAIT.load(Ordering::Relaxed), end_of_input());
     std::thread::sleep(std::time::Duration::from_millis(FORCED_EXIT_LOG_MS));
     #[cfg(unix)]
     // SAFETY: `_exit` takes no pointers and does not return.

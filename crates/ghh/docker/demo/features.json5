@@ -608,6 +608,13 @@
           scene: "help",
         },
         {
+          id: "debug-log",
+          title: "What ghh did, and how long it took",
+          keys: "`F12`, then `/`",
+          text: "`F12` in any view, also while text is typed, lists what happened: which key did what, which screen was opened, every message of the status line, what was read and how long each took. `/` keeps the rows with the words typed, `slow` those that took 100 ms and more; `y` copies them, `w` saves them to a file, and `ghh --debug-log <file or pipe>` writes every event there while ghh runs. Typed text is only counted and passwords in addresses are left out. The last 5000 events are kept, or 2000 to 20000 by the setting `debug.max_events`.",
+          scene: "help",
+        },
+        {
           id: "session",
           title: "ghh starts where you left it",
           keys: "",

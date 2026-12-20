@@ -112,7 +112,9 @@ RUST_LOG=debug just run ~/some/repo --logs /tmp/ghh.log    # terminal 1
 tail -f /tmp/ghh.log                                       # terminal 2
 ```
 
-Inside the app, `Ctrl+J` (or `Ctrl+Shift+J`) opens the same event stream. Never debug with
+Inside the app, `F12` (or `Ctrl+J`) opens the same event stream;
+`--debug-log <file or pipe>` writes it as the screen shows it, with the time each
+thing took. Never debug with
 `println!`: it writes over the screen.
 
 ## Pictures, the features document and the demo
@@ -189,7 +191,7 @@ A feature is one file per layer.
 6. `ui/screens/<x>.rs` or `ui/popups/<x>.rs`: a `render_*` function,
    called from `ui/renderer.rs`.
 7. `app/features/help.rs`: the keys, for the help popup.
-8. `events/models.rs`: a `ScreenId` for the debugger.
+8. `events/models.rs`: a `ScreenId` with its name for the debug log.
 9. Docs: the README section, a row in [FAQ.md](FAQ.md) (at the end of
    its section; `ghh faq` prints that file and a test checks the
    numbering), a row in the module table of

@@ -88,7 +88,7 @@ layers, each knowing only the ones below it:
 | `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `reflog`, `compare`, `debugger` |
 | `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `shell`, `help` |
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
-| `events/` | `AppEvent`, `EventBus` (ring buffer of the last 500 events) |
+| `events/` | `AppEvent`, `EventBus` (ring buffer of the last 5000 events, `debug.max_events`) |
 | `tracer.rs` | `tracing` setup: log file plus a layer that forwards into the event bus |
 | `settings.rs` | global and per-repository settings ([SETTINGS.md](SETTINGS.md)): files, merge order, the file of a repository found again after a move (`find_repo_file`), `changed_on_disk` |
 | `settings_list.rs` | the list of settings (key, label, kind, range, default, text) and `get` / `set` by key; `app/features/options.rs` is the view over it |
@@ -352,8 +352,8 @@ All three are used on purpose.
 - A hidden setting for diagnosis, in no list, example or settings doc:
   `"history_reader": "libgit2"` in the settings file (under `defaults`
   or a repository) makes libgit2 read all commits again, as before
-  gitoxide. `"gitoxide"` or nothing is the default. The Debug screen
-  (`D`) and the log say which library read
+  gitoxide. `"gitoxide"` or nothing is the default. The debug log
+  (`F12`) and the log file say which library read
   (`history: N commits read by gitoxide`).
 - The `git` command: streaming `rev-list` for the history (faster than
   walking in-process on large repositories and easy to read in
@@ -380,15 +380,37 @@ Settings are the exception by design: an unreadable or corrupt file
 falls back to defaults and a failed save is ignored. Settings must
 never block start or exit.
 
-## Events, logging, debugger
+## Events, logging, debug log
 
-Every key press, screen change and action is an `AppEvent` sent through
-the `EventBus` (`events/`). The bus keeps the last 500 in memory for
-the in-app debugger (`Ctrl+J` or `Ctrl+Shift+J`) and writes each one through `tracing`.
-In the debugger `y` copies the events listed, `.` or a right click opens
-its menu (copy, clear), and text is selected with the mouse.
+Every key, screen change, status message, reading and action is an
+`AppEvent` sent through the `EventBus` (`events/`). The bus keeps the last
+5000 (`debug.max_events`) in memory for the debug log (`F12`, `Ctrl+J`) and
+writes each one through `tracing`. Where they come from
+(`app/features/debug_log.rs`):
+
+- keys: `process_key` logs each with what it does (the name given to
+  `mark_perf_action`, else the help of the view) and then how long it took;
+  text typed into a field is only counted.
+- screens: when `current_screen` is another one after a key; the main loop
+  (`draw`) adds the time of the first frame.
+- status messages: `log_status` compares the message with the last one
+  before each frame. Code that sets `status_message` does nothing for it.
+- readings on a thread: `being_read` names those under way; one that ended
+  is an event. The thread measures itself with `events::timed`. A new one
+  is added to `being_read`.
+- `push_perf_metric` timings: those worth a row (`timing_row`).
+
+`--debug-log` writes the rows of the debug log to a file or a pipe
+(`events/stream.rs`). `stream_events` hands over what came since the last
+frame; a thread writes, behind a queue of 10000 lines. The main loop never
+waits for it: a full queue drops lines and counts them. The stream moves to
+the new `App` when the repository is switched.
+
+Events go to the log file: none may carry a password or typed text.
+`without_passwords` cleans messages and traces on the bus; a `tracing` call
+that prints what git said about a remote has to call it itself.
 `tracer.rs` sets up the log file and a layer that forwards ordinary
-`tracing::info!` calls back into the bus, so the debugger and the file
+`tracing::info!` calls back into the bus, so the debug log and the file
 show the same stream. The bus's own log target is filtered out of that
 layer to avoid a loop.
 

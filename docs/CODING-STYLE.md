@@ -134,7 +134,7 @@ tells the reader the same as before, the sentence goes.
 
 Never `println!`/`eprintln!` while the TUI is running — it corrupts the screen.
 Use `tracing::{debug,info,warn}!` or emit an `AppEvent`; both end up in the log
-file and the in-app debugger.
+file and the debug log (`F12`). Neither may carry a password or typed text.
 
 ## Tooling
 

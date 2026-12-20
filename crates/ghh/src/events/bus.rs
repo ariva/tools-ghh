@@ -2,9 +2,49 @@
 //! through it. It keeps the last ones in memory for the debugger screen and
 //! copies each to the log file through `tracing`.
 
-use crate::events::models::{AppEvent, EventTime, TraceLevel};
+use crate::events::models::{AppEvent, EventTime, ScreenId, TraceLevel, took_text, without_passwords};
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// From here on a time counts as slow: it is coloured in the debug log, and
+/// the log file gets it.
+pub const SLOW: Duration = Duration::from_millis(100);
+
+/// What threads have read since `forget_timed`, and how long each took.
+static TIMED: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
+/// Do `work` on this thread and keep how long it took under the name
+/// `what`. The main loop sees only every 50 ms that something has come, which
+/// is long beside a short reading.
+pub fn timed<T>(what: String, work: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let result = work();
+    note_timed(what, started.elapsed());
+    result
+}
+
+/// `what` was read in `took`, measured elsewhere.
+pub fn note_timed(what: String, took: Duration) {
+    if let Ok(mut done) = TIMED.lock() {
+        done.push((what, took));
+    }
+}
+
+/// How long the reading `what` took, all its parts together, when its
+/// thread measured it.
+pub fn take_timed(what: &str) -> Option<Duration> {
+    let mut done = TIMED.lock().ok()?;
+    let parts = done.extract_if(.., |(name, _)| name == what);
+    parts.map(|(_, took)| took).reduce(|all, took| all + took)
+}
+
+/// Drop what nobody asked about: readings that were no longer wanted.
+pub fn forget_timed() {
+    if let Ok(mut done) = TIMED.lock() {
+        done.clear();
+    }
+}
 
 /// Side-effect handler — implement this to write events to a file, network, etc.
 #[allow(dead_code)]
@@ -26,18 +66,37 @@ pub struct EventBus {
     /// (0: the newest is at the bottom). May be larger than the log; the
     /// renderer stops at the oldest row.
     pub scroll: usize,
+    /// Events emitted since the start, the dropped ones too. The debug log
+    /// sees by it how many rows came in below a view that is scrolled back.
+    pub emitted: usize,
+    /// When the key or click came that went to a screen no frame was drawn
+    /// of yet.
+    undrawn: Option<Instant>,
 }
 
 impl EventBus {
     /// An empty bus that keeps the newest `capacity` events.
     pub fn new(capacity: usize) -> Self {
         Self {
-            log: VecDeque::with_capacity(capacity),
+            log: VecDeque::new(),
             capacity,
             handlers: Vec::new(),
             started_at: Instant::now(),
             scroll: 0,
+            emitted: 0,
+            undrawn: None,
         }
+    }
+
+    /// How many events are kept.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Keep the newest `capacity` events from now on.
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity;
+        self.log.drain(..self.log.len().saturating_sub(capacity));
     }
 
     /// Register a side-effect handler (file logger, etc.).
@@ -50,34 +109,102 @@ impl EventBus {
     ///
     /// Uses `target: "events::bus"` for tracing calls so that `EventBusLayer`
     /// can filter them out and break the recursion cycle.
-    pub fn emit(&mut self, event: AppEvent) {
-        // Log every event via tracing so it appears in the log file with a
-        // consistent format alongside other tracing output.
-        match &event {
-            AppEvent::KeyPress {
-                display: key_str,
-                screen,
-                ..
-            } => tracing::debug!(target: "events::bus",
-                    screen = screen.as_str(), key = key_str.as_str(), "event: key-press"),
-            AppEvent::ScreenChange { from, to, .. } => tracing::info!(target: "events::bus",
-                    from = from.as_str(), to = to.as_str(), "event: screen-change"),
-            AppEvent::Action { kind, screen, .. } => tracing::info!(target: "events::bus",
-                    screen = screen.as_str(), action = %kind.as_str(), "event: action"),
-            AppEvent::Trace { level, msg, .. } => tracing::debug!(target: "events::bus",
-                    level = level.as_str(), message = msg.as_str(), "event: trace"),
+    pub fn emit(&mut self, mut event: AppEvent) {
+        if let AppEvent::Status { text, .. } | AppEvent::Trace { msg: text, .. } = &mut event
+            && text.contains("://")
+        {
+            *text = without_passwords(text);
         }
-
+        // A run of typed keys is written once it is over.
+        if let Some(typed @ AppEvent::Typed { .. }) = self.log.back() {
+            Self::write_to_file(typed);
+        }
+        if !matches!(event, AppEvent::Typed { .. }) {
+            Self::write_to_file(&event);
+        }
         for h in &mut self.handlers {
             h.handle(&event);
         }
-        // Full: the oldest event goes. A view scrolled back is counted from
-        // the newest row, so one step less keeps the same rows on screen.
-        if self.log.len() == self.capacity {
+        // Full: the oldest event goes.
+        if self.log.len() >= self.capacity {
             self.log.pop_front();
-            self.scroll = self.scroll.saturating_sub(1);
         }
         self.log.push_back(event);
+        self.emitted += 1;
+    }
+
+    /// One line of the log file: every event in the same form.
+    fn write_to_file(event: &AppEvent) {
+        let took = event.took().map(|took| format!("  ({})", took_text(took))).unwrap_or_default();
+        let line = format!("{}: {}{took}", event.kind(), event.text(true));
+        match event {
+            AppEvent::KeyPress { .. } | AppEvent::Typed { .. } | AppEvent::Trace { .. } => {
+                tracing::debug!(target: "events::bus", "{line}");
+            }
+            _ => tracing::info!(target: "events::bus", "{line}"),
+        }
+    }
+
+    /// The key or click logged last was handled: what it did, when that is
+    /// known better than before, and how long it took.
+    pub fn finish_key(&mut self, done: Option<String>, spent: Duration) {
+        let key = self.log.iter_mut().rev().find(|event| matches!(event, AppEvent::KeyPress { .. }));
+        let Some(event) = key else {
+            return;
+        };
+        if let AppEvent::KeyPress { does, took, .. } = event
+            && took.is_none()
+        {
+            *took = Some(spent);
+            if done.is_some() {
+                *does = done;
+            }
+            // The file has its line from before it was handled, in case
+            // that never ended.
+            if spent >= SLOW {
+                Self::write_to_file(event);
+            }
+        }
+    }
+
+    /// `count` keys were typed into a text field of `screen`; one event for
+    /// all typed in a row.
+    pub fn typed(&mut self, count: usize, screen: ScreenId) {
+        if let Some(AppEvent::Typed { count: before, screen: on, .. }) = self.log.back_mut()
+            && *on == screen
+        {
+            *before += count;
+        } else if count > 0 {
+            self.emit(AppEvent::Typed { count, screen, at: EventTime::now() });
+        }
+    }
+
+    /// The app went to another screen, by a key or click that came at `since`.
+    pub fn screen_changed(&mut self, from: ScreenId, to: ScreenId, since: Instant) {
+        self.emit(AppEvent::ScreenChange { from, to, drawn: None, at: EventTime::now() });
+        self.undrawn = Some(since);
+    }
+
+    /// A frame of `screen` was drawn in `took`. The first one after a
+    /// switch tells how long the switch took; any other is an event only
+    /// when it was slow.
+    pub fn frame_drawn(&mut self, screen: &ScreenId, took: Duration) {
+        if let Some(since) = self.undrawn.take() {
+            let change = self.log.iter_mut().rev().find_map(|event| match event {
+                AppEvent::ScreenChange { drawn, .. } => Some(drawn),
+                _ => None,
+            });
+            if let Some(drawn) = change {
+                *drawn = Some(since.elapsed());
+            }
+        } else if took >= SLOW {
+            self.timing(format!("drawing {screen}"), took);
+        }
+    }
+
+    /// Something was read or computed in `took`.
+    pub fn timing(&mut self, what: impl Into<String>, took: Duration) {
+        self.emit(AppEvent::Timing { what: what.into(), took, at: EventTime::now() });
     }
 
     /// Convenience: emit a Trace event at Debug level.
@@ -159,13 +286,14 @@ impl EventBus {
 #[cfg(test)]
 mod tests {
     use super::{EventBus, EventHandler};
-    use crate::events::models::{AppEvent, TraceLevel};
+    use crate::events::models::{AppEvent, EventTime, ScreenId, TraceLevel};
+    use std::time::{Duration, Instant};
     use std::cell::RefCell;
     use std::rc::Rc;
 
     /// The description of every kept event, oldest first.
     fn messages(bus: &EventBus) -> Vec<String> {
-        bus.events().iter().map(AppEvent::description).collect()
+        bus.events().iter().map(|event| format!("{} {}", event.kind(), event.text(false))).collect()
     }
 
     #[test]
@@ -173,25 +301,71 @@ mod tests {
         let mut bus = EventBus::new(10);
         bus.trace("one");
         bus.trace_level(TraceLevel::Error, "two");
-        assert_eq!(messages(&bus), vec!["[DBG] one", "[ERR] two"]);
+        assert_eq!(messages(&bus), vec!["debug one", "error two"]);
     }
 
-    /// The log is a ring: at capacity the oldest event goes, and a scrolled
-    /// view moves with it so it keeps showing the same rows.
+    /// The log is a ring: at capacity the oldest event goes.
     #[test]
-    fn full_log_drops_the_oldest_event_and_keeps_the_scrolled_rows() {
+    fn full_log_drops_the_oldest_event() {
         let mut bus = EventBus::new(3);
-        for i in 0..3 {
+        for i in 0..4 {
             bus.trace(format!("m{i}"));
         }
-        bus.scroll = 2;
-        bus.trace("m3");
-        assert_eq!(messages(&bus), vec!["[DBG] m1", "[DBG] m2", "[DBG] m3"]);
-        assert_eq!(bus.scroll, 1, "one row went away under the view");
-        bus.scroll = 0;
+        assert_eq!(messages(&bus), vec!["debug m1", "debug m2", "debug m3"]);
+        assert_eq!(bus.emitted, 4, "the dropped one counts");
+        // Setting `debug.max_events`, changed while running.
+        bus.set_capacity(2);
+        assert_eq!(messages(&bus), vec!["debug m2", "debug m3"]);
         bus.trace("m4");
-        assert_eq!(bus.events().len(), 3);
-        assert_eq!(bus.scroll, 0, "at the newest row: stays there");
+        assert_eq!(messages(&bus), vec!["debug m3", "debug m4"]);
+    }
+
+    /// Keys typed in a row are one event with their number; another event
+    /// or another screen begins a new one.
+    #[test]
+    fn typed_keys_are_counted_in_one_event() {
+        let mut bus = EventBus::new(10);
+        bus.typed(0, ScreenId::Staging);
+        for _ in 0..3 {
+            bus.typed(1, ScreenId::Staging);
+        }
+        bus.trace("between");
+        bus.typed(1, ScreenId::Staging);
+        bus.typed(5, ScreenId::Tags);
+        assert_eq!(
+            messages(&bus),
+            ["typed 3 keys typed", "debug between", "typed 1 key typed", "typed 5 keys typed"]
+        );
+    }
+
+    /// The time of a key goes to the key, also when what it did was logged
+    /// after it; the time of a switch is that of its first frame.
+    #[test]
+    fn times_are_added_to_the_event_they_belong_to() {
+        let mut bus = EventBus::new(10);
+        let key = |display: &str| AppEvent::KeyPress {
+            display: display.into(),
+            click: false,
+            screen: ScreenId::CommitList,
+            does: None,
+            took: None,
+            at: EventTime::now(),
+        };
+        let ms = Duration::from_millis;
+        bus.finish_key(None, ms(1)); // Nothing logged: nothing happens.
+        bus.emit(key("b"));
+        bus.screen_changed(ScreenId::CommitList, ScreenId::Refs, Instant::now());
+        bus.finish_key(Some("branches".into()), ms(3));
+        bus.finish_key(None, ms(99));
+        assert_eq!(bus.events()[0].took(), Some(ms(3)), "only once");
+        assert_eq!(bus.events()[0].text(false), "b          branches");
+        assert_eq!(bus.events()[1].took(), None, "no frame yet");
+        bus.frame_drawn(&ScreenId::Refs, ms(5));
+        assert!(bus.events()[1].took().is_some());
+        bus.frame_drawn(&ScreenId::Refs, ms(5));
+        assert_eq!(bus.events().len(), 2, "a frame like any other");
+        bus.frame_drawn(&ScreenId::Refs, ms(250));
+        assert_eq!(messages(&bus)[2], "load drawing Branches");
     }
 
     /// Every scroll helper: down stops at 0, up and page-up never overflow,
@@ -231,7 +405,7 @@ mod tests {
         assert!(bus.events().is_empty());
         assert_eq!(bus.scroll, 0);
         bus.trace("two");
-        assert_eq!(messages(&bus), vec!["[DBG] two"], "usable after a clear");
+        assert_eq!(messages(&bus), vec!["debug two"], "usable after a clear");
     }
 
     /// A handler sees every event, also the ones the ring has dropped since.
@@ -240,7 +414,7 @@ mod tests {
         struct Recorder(Rc<RefCell<Vec<String>>>);
         impl EventHandler for Recorder {
             fn handle(&mut self, event: &AppEvent) {
-                self.0.borrow_mut().push(event.description());
+                self.0.borrow_mut().push(format!("{} {}", event.kind(), event.text(false)));
             }
         }
         let seen = Rc::new(RefCell::new(Vec::new()));
@@ -248,7 +422,7 @@ mod tests {
         bus.add_handler(Box::new(Recorder(seen.clone())));
         bus.trace("one");
         bus.trace("two");
-        assert_eq!(*seen.borrow(), vec!["[DBG] one", "[DBG] two"]);
+        assert_eq!(*seen.borrow(), vec!["debug one", "debug two"]);
         assert_eq!(bus.events().len(), 1);
     }
 

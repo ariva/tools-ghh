@@ -474,6 +474,12 @@ Keys: `h` or `?`, then `/`
 
 <p><img src="assets/features/help.png" alt="The help of the commit list" width="860"></p>
 
+### What ghh did, and how long it took
+
+Keys: `F12`, then `/`
+
+`F12` in any view, also while text is typed, lists what happened: which key did what, which screen was opened, every message of the status line, what was read and how long each took. `/` keeps the rows with the words typed, `slow` those that took 100 ms and more; `y` copies them, `w` saves them to a file, and `ghh --debug-log <file or pipe>` writes every event there while ghh runs. Typed text is only counted and passwords in addresses are left out. The last 5000 events are kept, or 2000 to 20000 by the setting `debug.max_events`.
+
 ### ghh starts where you left it
 
 The view you quit in, the selected commit, a merge view, the search, the sort and filter of the branches lists, a half-written commit message, the sizes of the panes: all of it is there again on the next start, per repository. With several ghh open on one repository, the one that would replace another's saved session asks first. `ghh --fresh` starts plain.

@@ -1,22 +1,15 @@
-//! Global key dispatch plus handlers for the commit list, confirm popup and
-//! debugger. Editor-style popups have their own handlers in their modules.
+//! Global key dispatch plus handlers for the commit list and the confirm popup. Editor-style popups have their own handlers in their modules.
 //! The overlays that are no mode of their own (context menu, About, help)
 //! take their keys here too, before the mode is asked.
 
 use crate::app::App;
 use crate::app::models::{CommitListFocus, ConfirmAction, Mode};
-use crate::events::{AppEvent, EventTime, format_key_event};
+use crate::app::features::debug_log::is_debug_log_key;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// The debugger key for the tests, as Ctrl+J.
 #[cfg(test)]
 pub(crate) const DEBUGGER_KEY: KeyEvent = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
-
-/// The debugger key: Ctrl+J or Ctrl+Shift+J, both the same. A terminal
-/// without the kitty keyboard protocol cannot tell them apart anyway.
-fn is_debugger_key(key: KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Char('j' | 'J')) && key.modifiers.contains(KeyModifiers::CONTROL)
-}
 
 impl App {
     /// Enhanced key handler: emits KeyPress + ScreenChange events around the dispatch.
@@ -24,16 +17,8 @@ impl App {
     pub fn process_key(&mut self, key: crossterm::event::KeyEvent) -> bool {
         self.note_view_status();
         let screen_before = self.current_screen();
-        // Don't log key presses while the debugger itself is open — it would
-        // flood the log with navigation noise.
-        // Nor what is typed into the shell: a password may be among it.
-        if !matches!(self.mode(), Mode::Debugger) && !self.shell_shown() {
-            self.event_bus.emit(AppEvent::KeyPress {
-                display: format_key_event(key),
-                screen: screen_before.clone(),
-                at: EventTime::now(),
-            });
-        }
+        let came = std::time::Instant::now();
+        self.log_key(key);
         // This key answers "Quit ghh?": it must not be asked about again.
         let answering_quit = matches!(self.mode(), Mode::Confirm(ConfirmAction::Quit, _));
         let should_quit = self.handle_key(key) || std::mem::take(&mut self.quit_now);
@@ -69,12 +54,10 @@ impl App {
         self.follow_hints_pane();
         let screen_after = self.current_screen();
         if screen_before != screen_after {
-            self.event_bus.emit(AppEvent::ScreenChange {
-                from: screen_before,
-                to: screen_after,
-                at: EventTime::now(),
-            });
+            self.event_bus.screen_changed(screen_before, screen_after, came);
         }
+        self.log_handled(came);
+        self.log_reading();
         should_quit
     }
 
@@ -336,8 +319,9 @@ impl App {
         if self.selection_is_cells_only() && key.code != KeyCode::Char('.') {
             self.clear_text_selection();
         }
-        // Ctrl+J / Ctrl+Shift+J toggles the debugger overlay, except while a
-        // text field is being typed into (e.g. "README.md" in search).
+        // Ctrl+J / Ctrl+Shift+J toggles the debug log, except while a text
+        // field is being typed into (e.g. "README.md" in search); F12, which
+        // is no text, there too.
         let typing = matches!(
             self.mode(),
             Mode::Search
@@ -351,7 +335,7 @@ impl App {
             || self.repos_typing()
             || self.reflog_typing()
             || self.compare_typing();
-        if is_debugger_key(key) && !typing {
+        if is_debug_log_key(key) && (key.code == KeyCode::F(12) || !typing) {
             self.toggle_debugger();
             return false;
         }
@@ -879,6 +863,7 @@ impl App {
                 ConfirmAction::MoveConflict { .. } => self.resolve_move_conflict(true),
                 ConfirmAction::StashPop { entry } => self.execute_stash_apply(entry, true),
                 ConfirmAction::StashDrop { entry } => self.execute_stash_drop(entry),
+                ConfirmAction::OverwriteLog { path } => self.save_debug_log(&path, true),
                 ConfirmAction::RefOp { op, .. } => self.execute_ref_op(op),
             }
         } else if matches!(action, ConfirmAction::MoveConflict { .. }) {
@@ -892,61 +877,6 @@ impl App {
             }
         }
         false
-    }
-
-    // ── App impl: debugger keys ──────────────────────────────────────────
-
-    /// Rows one page key scrolls the debugger log by; 10 when the screen
-    /// size is not known yet, never less than 1.
-    fn debugger_page_rows() -> usize {
-        Self::screen_area().map_or(10, |area| usize::from(area.height.saturating_sub(5)).max(1))
-    }
-
-    /// Keys of the debugger overlay: scroll the event log, `c` clears it,
-    /// Esc / Backspace close it (and the key that opened it, taken in
-    /// `handle_key`). Returns `true` to quit.
-    pub(crate) fn handle_debugger(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Char('q') => return true,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
-            KeyCode::Esc | KeyCode::Backspace => self.toggle_debugger(),
-            KeyCode::Down | KeyCode::Char('j') => self.event_bus.scroll_down(),
-            KeyCode::Up | KeyCode::Char('k') => self.event_bus.scroll_up(),
-            // A page is the rows the list shows (title, hint, two borders
-            // off the screen height), less one so a line carries over.
-            KeyCode::PageUp | KeyCode::Char('P') => {
-                self.event_bus.scroll_page(Self::debugger_page_rows(), true)
-            }
-            KeyCode::PageDown | KeyCode::Char('p') => {
-                self.event_bus.scroll_page(Self::debugger_page_rows(), false)
-            }
-            KeyCode::Char('g') | KeyCode::Home => self.event_bus.scroll_to_start(),
-            KeyCode::Char('G') | KeyCode::End => self.event_bus.jump_to_end(),
-            KeyCode::Char('c') => self.event_bus.clear(),
-            KeyCode::Char('y') => {
-                let text = crate::ui::screens::debugger::log_text(self);
-                match text.is_empty() {
-                    true => self.status_message = Some("No events to copy.".into()),
-                    false => self.copy_text(&text, "the events"),
-                }
-            }
-            KeyCode::Char('.') => self.open_debugger_menu(1, 2),
-            _ => {}
-        }
-        false
-    }
-
-    /// The menu of the debugger at cell (`x`, `y`): its keys.
-    pub(crate) fn open_debugger_menu(&mut self, x: u16, y: u16) {
-        use crate::app::models::ContextMenuAction as Entry;
-        self.open_context_menu(
-            x,
-            y,
-            vec![
-                Entry::key("Copy the events  y", KeyCode::Char('y'), "copy"),
-                Entry::danger_key("Clear the events  c", KeyCode::Char('c'), "clears"),
-            ],
-        );
     }
 }
 
@@ -1269,15 +1199,15 @@ mod debugger_tests {
             .event_bus
             .events()
             .iter()
-            .map(|event| format!("{}|{}", event.type_tag(), event.description()))
+            .map(|event| format!("{}|{}", event.kind(), event.text(false)))
             .collect();
         assert_eq!(
             described,
             vec![
-                format!("KEY |{:<22} j", "commit-list"),
-                format!("KEY |{:<22} Ctrl+x", "commit-list"),
-                format!("KEY |{:<22} Ctrl+j", "commit-list"),
-                "SCRN|commit-list → debugger".to_string(),
+                "key|j          move down",
+                "key|Ctrl+x",
+                "key|Ctrl+j     debug log",
+                "screen|Commit list → Debug log",
             ]
         );
 
@@ -1290,7 +1220,7 @@ mod debugger_tests {
         app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         let last = app.event_bus.events().back().unwrap();
         assert!(matches!(last, AppEvent::ScreenChange { .. }));
-        assert_eq!(last.description(), "debugger → commit-list");
+        assert_eq!(last.text(false), "Debug log → Commit list");
         assert_eq!(app.event_bus.events().len(), logged + 1);
     }
 
@@ -1501,7 +1431,7 @@ mod help_tests {
         app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         press(&mut app, KeyCode::Char('h'));
         assert!(app.show_help);
-        assert_eq!(app.help_title(), "Debugger Help");
+        assert_eq!(app.help_title(), "Debug Log Help");
         press_all(
             &mut app,
             &[KeyCode::Char('j'), KeyCode::PageDown, KeyCode::Char('G')],
@@ -2202,7 +2132,7 @@ mod commit_list_tests {
             app.event_bus
                 .events()
                 .iter()
-                .any(|event| event.description().ends_with("branch-collapsed(hash1)")),
+                .any(|event| event.text(false) == "merge hash1 folded"),
             "the action is logged"
         );
 
@@ -2214,7 +2144,7 @@ mod commit_list_tests {
             app.event_bus
                 .events()
                 .iter()
-                .any(|event| event.description().ends_with("branch-expanded(hash1)"))
+                .any(|event| event.text(false) == "merge hash1 unfolded")
         );
     }
 

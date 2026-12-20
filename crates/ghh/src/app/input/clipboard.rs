@@ -14,6 +14,12 @@ impl App {
         if self.shell_has_input() {
             return self.paste_shell(&text);
         }
+        if self.debug_log_typing() {
+            return self.paste_debug_log(&text);
+        }
+        if self.can_paste_here() {
+            self.event_bus.typed(text.chars().count(), self.current_screen());
+        }
         if self.help_typing() {
             return self.paste_help_search(&text);
         }
@@ -102,6 +108,7 @@ impl App {
             Mode::Repos => self.repos_typing(),
             Mode::Reflog => self.reflog_typing(),
             Mode::Compare => self.compare_typing(),
+            Mode::Debugger => self.debug_log_typing(),
             _ => false,
         }
     }

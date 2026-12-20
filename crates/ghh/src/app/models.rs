@@ -56,6 +56,8 @@ pub enum ConfirmAction {
     StashPop { entry: crate::git::StashEntry },
     /// Delete a stash without applying it.
     StashDrop { entry: crate::git::StashEntry },
+    /// Debug log, "Save as": the file is there already.
+    OverwriteLog { path: std::path::PathBuf },
     /// A branch action (switch, delete, undo): the caller wrote the prompt
     /// and decided whether it is a DANGER one.
     RefOp {
@@ -77,6 +79,7 @@ impl ConfirmAction {
                 | ConfirmAction::Move { .. }
                 | ConfirmAction::StashDrop { .. }
                 | ConfirmAction::AdvancedGitUser
+                | ConfirmAction::OverwriteLog { .. }
                 | ConfirmAction::RefOp { danger: true, .. }
         )
     }
@@ -177,6 +180,11 @@ impl ConfirmAction {
                 "Enter will answer Yes to every question of ghh,".into(),
                 "DANGER ones too: drop a stash, reset, rewrite".into(),
                 "pushed commits, discard a message.".into(),
+            ],
+            ConfirmAction::OverwriteLog { path } => vec![
+                "Overwrite the file?".into(),
+                crate::ui::helpers::fit_path(&crate::ui::helpers::short_path(&path.to_string_lossy()), 52),
+                "It is there already; what it holds now is lost.".into(),
             ],
             ConfirmAction::Quit => vec!["Quit ghh?".into()],
             ConfirmAction::EndShell { busy: false } => vec!["End the shell?".into()],

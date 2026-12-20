@@ -366,6 +366,11 @@ impl App {
         self.request_details_of_rows(&rows);
     }
 
+    /// The commit the diff pane waits for, if any.
+    pub(crate) fn details_being_read(&self) -> Option<&str> {
+        self.preload.asked.as_deref()
+    }
+
     // ── App impl: what the worker read ────────────────
 
     /// Once per main-loop turn: put what the worker read into the caches.
@@ -396,6 +401,7 @@ impl App {
         self.push_perf_metric("diff_preload.read", loaded.took);
         if self.preload.asked.as_deref() == Some(loaded.hash.as_str()) {
             self.preload.asked = None;
+            crate::events::note_timed(crate::app::features::debug_log::changes_of(&loaded.hash), loaded.took);
         }
         if let Some(stats) = loaded.stats {
             self.stats_cache.entry(loaded.hash.clone()).or_insert(stats);
@@ -492,6 +498,8 @@ impl App {
             took.as_secs_f64()
         );
         self.push_perf_metric("startup.diff_preload", took);
+        let s = if commits == 1 { "" } else { "s" };
+        self.event_bus.timing(format!("changes of {commits} commit{s} near the cursor, read ahead"), took);
     }
 
     /// Wait until the worker has read all it was asked for, and take it.
@@ -656,6 +664,11 @@ mod tests {
         assert_eq!(count("startup.diff_preload"), 1);
         assert_eq!(count("diff_preload.read"), app.commit_diff_cache.len());
         assert!(count("diff_preload.merge") >= 1);
+        // The debug log has one row for all of them, not one for each.
+        metrics.iter().for_each(|(name, _)| app.log_timing(name, Duration::from_millis(150)));
+        let rows = app.event_bus.events().iter().map(|event| event.text(false));
+        let rows: Vec<String> = rows.filter(|row| row.contains("read")).collect();
+        assert_eq!(rows, [format!("changes of {} commits near the cursor, read ahead", app.commit_diff_cache.len())]);
         cleanup(&dir);
     }
 

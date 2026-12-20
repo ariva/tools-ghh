@@ -3,8 +3,13 @@
 use crate::app::App;
 use crate::app::models::Mode;
 
-/// The shell (`features::shell`), under the help of every view.
-const SHELL_HELP: [&str; 22] = [
+/// What opens from everywhere, under the help of every view: the debug log
+/// (`features::debug_log`) and the shell (`features::shell`).
+const EVERYWHERE_HELP: [&str; 26] = [
+    "── Debug log ──",
+    "F12        open the debug log, also while text is typed: what each key",
+    "           did, the messages of the status line, what was read and how",
+    "           long it took (also Ctrl+J / Ctrl+Shift+J)",
     "── Shell ──",
     "!          your shell in a popup, in the folder of the repository:",
     "           its completion and history, vim, git rebase -i. Every key",
@@ -47,6 +52,7 @@ impl App {
             && !self.options_typing()
             && !self.repos_typing()
             && !self.reflog_typing()
+            && !self.debug_log_typing()
     }
 
     /// Opens the help popup at its first line.
@@ -140,7 +146,7 @@ pub(crate) fn help_title_of(mode: &Mode) -> &'static str {
         Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage => {
             "Message Editor Help"
         }
-        Mode::Debugger => "Debugger Help",
+        Mode::Debugger => "Debug Log Help",
         _ => "Help",
     }
 }
@@ -152,7 +158,7 @@ pub(crate) fn help_title_of(mode: &Mode) -> &'static str {
 /// shows its diff pane, whose keys are named too.
 pub(crate) fn help_lines_of(mode: &Mode, with_diff: bool) -> Vec<String> {
     let mut lines = view_help_lines(mode, with_diff);
-    // The shell is a key of every view; not of the popups and
+    // Keys of every view; not of the popups and
     // editors, where `!` is text or nothing.
     if matches!(
         mode,
@@ -168,7 +174,7 @@ pub(crate) fn help_lines_of(mode: &Mode, with_diff: bool) -> Vec<String> {
             | Mode::Squash
             | Mode::Move
     ) {
-        lines.extend(SHELL_HELP.iter().map(|line| line.to_string()));
+        lines.extend(EVERYWHERE_HELP.iter().map(|line| line.to_string()));
     }
     lines
 }
@@ -1131,16 +1137,21 @@ fn view_help_lines(mode: &Mode, with_diff: bool) -> Vec<String> {
         ],
         Mode::Debugger => vec![
             "── Move around ──".into(),
-            "j/k, ↑/↓   scroll log".into(),
+            "j/k, ↑/↓   scroll the log".into(),
             "PgUp/PgDn  page (also P / p)".into(),
-            "g / G      oldest / latest".into(),
+            "g / G      oldest / newest event".into(),
             "── The events ──".into(),
-            "c          clear log".into(),
+            "/          only the events with all words typed, also of their kind:".into(),
+            "           key, typed, click, screen, status, load, action, info,".into(),
+            "           warning, error; slow: 100 ms and more. Enter keeps it".into(),
             "y          copy the events listed, a line each".into(),
-            ".          the menu, also by a right click: copy, clear".into(),
+            "w          save the events listed to a file; Tab completes a folder".into(),
+            "c          clear the log (the log file keeps its lines)".into(),
+            ".          the menu, also by a right click: find, copy, save, clear".into(),
             "mouse      wheel scrolls; drag selects text, Ctrl+C copies it".into(),
             "── Other ──".into(),
-            "Ctrl+J, Ctrl+Shift+J, Esc, Backspace  close debugger".into(),
+            "F12        close the log (also Ctrl+J / Ctrl+Shift+J)".into(),
+            "Esc, Bksp  the filter off, then close the log".into(),
             "h / ?      open help; / in it finds an action or a key".into(),
             "q          quit".into(),
         ],
@@ -1492,18 +1503,13 @@ mod content_tests {
         }
     }
 
-    /// The debugger (Ctrl+Shift+J, FAQ 5.5) is a tool for diagnosing ghh itself and
-    /// is left out of the help of the list on purpose.
+    /// The debug log opens from everywhere: the help of each view says so.
     #[test]
-    fn commit_list_help_does_not_name_the_debugger_key() {
-        let app = app_with(linear(3), "help-list-debugger");
-        let lines = app.help_lines();
-        assert!(
-            !lines
-                .iter()
-                .any(|line| line.contains("Ctrl+J") || line.contains("Ctrl+Shift+J") || line.to_lowercase().contains("debugger")),
-            "the debugger is listed"
-        );
+    fn help_of_the_views_names_the_debug_log() {
+        for mode in [Mode::Normal, Mode::Staging, Mode::Refs, Mode::Options] {
+            let app = app_in(&mode, "help-debug-log");
+            assert!(line_of(&app.help_lines(), "F12").contains("debug log"), "{mode:?}");
+        }
     }
 
     /// Keys that changed their meaning must not come back with the old one:
@@ -1557,14 +1563,16 @@ mod content_tests {
     #[test]
     fn debugger_help_names_the_keys_of_the_debugger() {
         let app = app_in(&Mode::Debugger, "help-debugger-keys");
-        assert_eq!(app.help_title(), "Debugger Help");
+        assert_eq!(app.help_title(), "Debug Log Help");
         let lines = app.help_lines();
         for (key, says) in [
-            ("j/k, ↑/↓", "scroll log"),
+            ("j/k, ↑/↓", "scroll the log"),
             ("PgUp/PgDn", "page (also P / p)"),
-            ("g / G", "oldest / latest"),
-            ("c", "clear log"),
-            ("Ctrl+J, Ctrl+Shift+J, Esc, Backspace", "close debugger"),
+            ("g / G", "oldest / newest"),
+            ("/", "all words typed"),
+            ("c", "clear the log"),
+            ("F12", "close the log (also Ctrl+J"),
+            ("Esc, Bksp", "close the log"),
             ("h / ?", "open help"),
             ("q", "quit"),
         ] {

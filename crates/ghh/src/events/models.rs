@@ -3,7 +3,7 @@
 
 use chrono::Local;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Timestamp carrying both a monotonic `Instant` (for elapsed-ms math) and a
 /// formatted local wall-clock string (for human-readable display).
@@ -12,16 +12,22 @@ pub struct EventTime {
     /// For time differences only (`EventBus::elapsed_ms`); never shown.
     #[allow(dead_code)]
     pub instant: Instant,
-    /// Local wall-clock time formatted as `"YYYY-MM-DD HH:MM:SS"`.
+    /// Local wall-clock time formatted as `"YYYY-MM-DD HH:MM:SS.mmm"`:
+    /// several events fall into one second.
     pub local: String,
 }
 
 impl EventTime {
+    /// The time of day alone, `"HH:MM:SS.mmm"`.
+    pub fn clock(&self) -> &str {
+        &self.local["YYYY-MM-DD ".len()..]
+    }
+
     /// The current moment, on both clocks.
     pub fn now() -> Self {
         Self {
             instant: Instant::now(),
-            local: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            local: Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
         }
     }
 }
@@ -36,6 +42,8 @@ pub enum ScreenId {
     Staging,
     Stash,
     Refs,
+    RemoteBranches,
+    Tags,
     Undo,
     Options,
     Repos,
@@ -49,8 +57,8 @@ pub enum ScreenId {
 }
 
 impl ScreenId {
-    /// The name in the log and the debugger, and the key of the per-screen
-    /// render times in the `--stats` report.
+    /// The key of the per-screen render times in the `--stats` report; the
+    /// three lists of refs are one screen there.
     pub fn as_str(&self) -> &'static str {
         match self {
             ScreenId::CommitList => "commit-list",
@@ -58,7 +66,7 @@ impl ScreenId {
             ScreenId::CommitEditMessage => "commit-edit-message",
             ScreenId::Staging => "staging",
             ScreenId::Stash => "stash",
-            ScreenId::Refs => "refs",
+            ScreenId::Refs | ScreenId::RemoteBranches | ScreenId::Tags => "refs",
             ScreenId::Undo => "undo",
             ScreenId::Options => "options",
             ScreenId::Repos => "repos",
@@ -71,11 +79,35 @@ impl ScreenId {
             ScreenId::Debugger => "debugger",
         }
     }
+
+    /// The name as the app writes it, for the debug log and the log file.
+    pub fn title(&self) -> &'static str {
+        match self {
+            ScreenId::CommitList => "Commit list",
+            ScreenId::CommitEdit => "Edit commit",
+            ScreenId::CommitEditMessage | ScreenId::StagingMessageEditor | ScreenId::SquashMessageEditor => {
+                "Message editor"
+            }
+            ScreenId::Staging => "Staging",
+            ScreenId::Stash => "Stashes",
+            ScreenId::Refs => "Branches",
+            ScreenId::RemoteBranches => "Remote branches",
+            ScreenId::Tags => "Tags",
+            ScreenId::Undo => "Undo",
+            ScreenId::Options => "Options",
+            ScreenId::Repos => "Repositories",
+            ScreenId::Reflog => "Reflog",
+            ScreenId::Compare => "Compare",
+            ScreenId::SquashPicker => "Squash",
+            ScreenId::Confirm => "Question",
+            ScreenId::Debugger => "Debug log",
+        }
+    }
 }
 
 impl std::fmt::Display for ScreenId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.as_str())
+        f.write_str(self.title())
     }
 }
 
@@ -91,10 +123,12 @@ pub fn format_key_event(key: KeyEvent) -> String {
     if key.modifiers.contains(KeyModifiers::ALT) {
         mods.push("Alt");
     }
-    if key.modifiers.contains(KeyModifiers::SHIFT) {
+    // Shift and a character is another character: `G`, not `Shift+G`.
+    if key.modifiers.contains(KeyModifiers::SHIFT) && !(mods.is_empty() && matches!(key.code, KeyCode::Char(_))) {
         mods.push("Shift");
     }
     let name = match key.code {
+        KeyCode::Char(' ') => "Space".into(),
         KeyCode::Char(c) => format!("{c}"),
         KeyCode::Enter => "Enter".into(),
         KeyCode::Esc => "Esc".into(),
@@ -134,21 +168,21 @@ pub enum ActionKind {
     BranchCollapsed { hash: String },
     /// The side branch of the merge commit `hash` was unfolded in the list.
     BranchExpanded { hash: String },
+    /// An entry of a menu was run, by its text.
+    Menu(&'static str),
 }
 
 impl ActionKind {
-    /// The name in the log and the debugger; a hash is cut to 7 characters.
-    pub fn as_str(&self) -> String {
+    /// What was done, in plain words; a hash is cut to 7 characters.
+    pub fn text(&self) -> String {
+        let short = |hash: &str| hash[..hash.len().min(7)].to_string();
         match self {
-            ActionKind::CommitModified => "commit-modified".into(),
-            ActionKind::CommitSquashed { count } => format!("commit-squashed({})", count),
-            ActionKind::CommitCreated => "commit-created".into(),
-            ActionKind::BranchCollapsed { hash } => {
-                format!("branch-collapsed({})", &hash[..hash.len().min(7)])
-            }
-            ActionKind::BranchExpanded { hash } => {
-                format!("branch-expanded({})", &hash[..hash.len().min(7)])
-            }
+            ActionKind::CommitModified => "commit rewritten".into(),
+            ActionKind::CommitSquashed { count } => format!("{count} commits squashed"),
+            ActionKind::CommitCreated => "commit made".into(),
+            ActionKind::BranchCollapsed { hash } => format!("merge {} folded", short(hash)),
+            ActionKind::BranchExpanded { hash } => format!("merge {} unfolded", short(hash)),
+            ActionKind::Menu(label) => format!("menu: {label}"),
         }
     }
 }
@@ -166,14 +200,14 @@ pub enum TraceLevel {
 }
 
 impl TraceLevel {
-    /// Three-letter tag for the debugger rows.
+    /// The word of the rows of this level in the debug log.
     pub fn as_str(self) -> &'static str {
         match self {
-            TraceLevel::Trace => "TRC",
-            TraceLevel::Debug => "DBG",
-            TraceLevel::Info => "INF",
-            TraceLevel::Warn => "WRN",
-            TraceLevel::Error => "ERR",
+            TraceLevel::Trace => "trace",
+            TraceLevel::Debug => "debug",
+            TraceLevel::Info => "info",
+            TraceLevel::Warn => "warning",
+            TraceLevel::Error => "error",
         }
     }
 
@@ -203,18 +237,46 @@ impl TraceLevel {
 }
 
 /// All events emitted by the application.
+///
+/// They go to a log file too: none may carry a password or typed text.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
-    /// A key the user (or `--auto`) pressed, and the screen that got it.
+    /// A key or a click, and the screen that got it.
     KeyPress {
-        display: String, // "Ctrl+S", "j", "Enter", …
+        display: String, // "Ctrl+S", "j", "Enter", "column 12, row 5", …
+        /// A mouse button, no key.
+        click: bool,
+        screen: ScreenId,
+        /// What it does, when that is known.
+        does: Option<String>,
+        /// How long handling it took; `None` while it is handled.
+        took: Option<Duration>,
+        at: EventTime,
+    },
+    /// Keys typed into a text field in a row: how many, never which.
+    Typed {
+        count: usize,
         screen: ScreenId,
         at: EventTime,
     },
-    /// A key press moved the app from one screen to another.
+    /// The app went from one screen to another.
     ScreenChange {
         from: ScreenId,
         to: ScreenId,
+        /// From the key to the first frame of the new screen.
+        drawn: Option<Duration>,
+        at: EventTime,
+    },
+    /// A message of the status line.
+    Status {
+        text: String,
+        error: bool,
+        at: EventTime,
+    },
+    /// Something was read or computed, and how long that took.
+    Timing {
+        what: String,
+        took: Duration,
         at: EventTime,
     },
     /// Something was done to the repository or the list (see `ActionKind`).
@@ -237,38 +299,97 @@ impl AppEvent {
     /// When the event was emitted.
     pub fn at(&self) -> &EventTime {
         match self {
-            AppEvent::KeyPress { at, .. } => at,
-            AppEvent::ScreenChange { at, .. } => at,
-            AppEvent::Action { at, .. } => at,
-            AppEvent::Trace { at, .. } => at,
+            AppEvent::KeyPress { at, .. }
+            | AppEvent::Typed { at, .. }
+            | AppEvent::ScreenChange { at, .. }
+            | AppEvent::Status { at, .. }
+            | AppEvent::Timing { at, .. }
+            | AppEvent::Action { at, .. }
+            | AppEvent::Trace { at, .. } => at,
         }
     }
 
-    /// Short uppercase tag for display, always four characters wide.
-    pub fn type_tag(&self) -> &'static str {
+    /// The kind as the debug log names it: one word of at most seven letters.
+    pub fn kind(&self) -> &'static str {
         match self {
-            AppEvent::KeyPress { .. } => "KEY ",
-            AppEvent::ScreenChange { .. } => "SCRN",
-            AppEvent::Action { .. } => "ACT ",
-            AppEvent::Trace { .. } => "TRC ",
+            AppEvent::KeyPress { click: true, .. } => "click",
+            AppEvent::KeyPress { .. } => "key",
+            AppEvent::Typed { .. } => "typed",
+            AppEvent::ScreenChange { .. } => "screen",
+            AppEvent::Status { error: true, .. } => "error",
+            AppEvent::Status { .. } => "status",
+            AppEvent::Timing { .. } => "load",
+            AppEvent::Action { .. } => "action",
+            AppEvent::Trace { level, .. } => level.as_str(),
         }
     }
 
-    /// Human-readable description (without timestamp / tag).
-    pub fn description(&self) -> String {
+    /// How long it took, for what takes time.
+    pub fn took(&self) -> Option<Duration> {
         match self {
-            AppEvent::KeyPress {
-                display, screen, ..
-            } => format!("{:<22} {}", screen.as_str(), display),
-            AppEvent::ScreenChange { from, to, .. } => {
-                format!("{} \u{2192} {}", from.as_str(), to.as_str())
-            }
-            AppEvent::Action { kind, screen, .. } => {
-                format!("{:<22} {}", screen.as_str(), kind.as_str())
-            }
-            AppEvent::Trace { level, msg, .. } => format!("[{}] {}", level.as_str(), msg),
+            AppEvent::KeyPress { took, .. } => *took,
+            AppEvent::ScreenChange { drawn, .. } => *drawn,
+            AppEvent::Timing { took, .. } => Some(*took),
+            _ => None,
         }
     }
+
+    /// What happened, on one line. `with_screen`: keys, clicks and actions
+    /// name the screen first, in a column; a narrow terminal has no room
+    /// for it.
+    pub fn text(&self, with_screen: bool) -> String {
+        let on = |screen: &ScreenId| match with_screen {
+            true => format!("{:<16}", screen.title()),
+            false => String::new(),
+        };
+        let line = match self {
+            AppEvent::KeyPress { display, click, screen, does, .. } => {
+                let width = if *click { 18 } else { 10 };
+                format!("{}{display:<width$} {}", on(screen), does.as_deref().unwrap_or_default())
+            }
+            AppEvent::Typed { count: 1, screen, .. } => format!("{}1 key typed", on(screen)),
+            AppEvent::Typed { count, screen, .. } => format!("{}{count} keys typed", on(screen)),
+            AppEvent::ScreenChange { from, to, .. } => format!("{from} \u{2192} {to}"),
+            AppEvent::Status { text, .. } => text.clone(),
+            AppEvent::Timing { what, .. } => what.clone(),
+            AppEvent::Action { kind, screen, .. } => format!("{}{}", on(screen), kind.text()),
+            AppEvent::Trace { msg, .. } => msg.clone(),
+        };
+        // A message of git can have lines: here it is one.
+        line.trim_end().replace(['\n', '\r', '\t'], " ")
+    }
+}
+
+/// A time as the debug log shows it: `0.4 ms`, `412 ms`, `2.31 s`.
+pub fn took_text(took: Duration) -> String {
+    let ms = took.as_secs_f64() * 1000.0;
+    match ms {
+        _ if ms < 99.95 => format!("{ms:.1} ms"),
+        _ if ms < 999.5 => format!("{ms:.0} ms"),
+        _ => format!("{:.2} s", ms / 1000.0),
+    }
+}
+
+/// `text` with the name and password of every address in it taken out:
+/// `https://me:secret@host/x` is `https://***@host/x`. `git@` stays, it is
+/// the same for everybody.
+pub fn without_passwords(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        clean.push_str(before);
+        let end = after.find(|c: char| c == '/' || c.is_whitespace()).unwrap_or(after.len());
+        rest = match after[..end].rfind('@') {
+            Some(user) if &after[..user] != "git" => {
+                clean.push_str("***");
+                &after[user..]
+            }
+            _ => after,
+        };
+    }
+    clean.push_str(rest);
+    clean
 }
 
 #[cfg(test)]
@@ -320,6 +441,7 @@ mod event_tests {
         let none = KeyModifiers::NONE;
         assert_eq!(key(KeyCode::Char('j'), none), "j");
         assert_eq!(key(KeyCode::Char('D'), none), "D");
+        assert_eq!(key(KeyCode::Char(' '), none), "Space");
         assert_eq!(key(KeyCode::Enter, none), "Enter");
         assert_eq!(key(KeyCode::Esc, none), "Esc");
         assert_eq!(key(KeyCode::Backspace, none), "Backspace");
@@ -342,6 +464,7 @@ mod event_tests {
     fn modifiers_come_first_in_a_fixed_order() {
         assert_eq!(key(KeyCode::Char('s'), KeyModifiers::CONTROL), "Ctrl+s");
         assert_eq!(key(KeyCode::Enter, KeyModifiers::SHIFT), "Shift+Enter");
+        assert_eq!(key(KeyCode::Char('G'), KeyModifiers::SHIFT), "G");
         assert_eq!(
             key(
                 KeyCode::Char('d'),
@@ -358,107 +481,79 @@ mod event_tests {
         );
     }
 
-    /// What the debugger prints for each kind of event: a four-letter tag
-    /// and a description.
+    /// What the debug log shows of each event: its kind, its text and how
+    /// long it took.
     #[test]
-    fn each_event_has_a_tag_and_a_description() {
+    fn each_event_has_a_kind_a_text_and_maybe_a_time() {
         let at = EventTime::now;
-        let key = AppEvent::KeyPress {
+        let ms = Duration::from_millis;
+        let mut key = AppEvent::KeyPress {
             display: "j".into(),
+            click: false,
             screen: ScreenId::CommitList,
+            does: Some("move down".into()),
+            took: Some(ms(2)),
             at: at(),
         };
-        assert_eq!(key.type_tag(), "KEY ");
-        assert_eq!(key.description(), format!("{:<22} j", "commit-list"));
-
-        let change = AppEvent::ScreenChange {
-            from: ScreenId::CommitList,
-            to: ScreenId::Debugger,
-            at: at(),
-        };
-        assert_eq!(change.type_tag(), "SCRN");
-        assert_eq!(change.description(), "commit-list → debugger");
-
-        let action = AppEvent::Action {
-            kind: ActionKind::CommitSquashed { count: 3 },
-            screen: ScreenId::SquashPicker,
-            at: at(),
-        };
-        assert_eq!(action.type_tag(), "ACT ");
-        assert_eq!(
-            action.description(),
-            format!("{:<22} commit-squashed(3)", "squash-picker")
-        );
-
-        let trace = AppEvent::Trace {
-            level: TraceLevel::Warn,
-            msg: "slow".into(),
-            at: at(),
-        };
-        assert_eq!(trace.type_tag(), "TRC ");
-        assert_eq!(trace.description(), "[WRN] slow");
-        for event in [&key, &change, &action, &trace] {
-            assert_eq!(event.at().local.len(), "YYYY-MM-DD HH:MM:SS".len());
+        let seen = |event: &AppEvent| (event.kind(), event.text(false), event.took());
+        assert_eq!(seen(&key), ("key", "j          move down".into(), Some(ms(2))));
+        assert_eq!(key.text(true), "Commit list     j          move down");
+        if let AppEvent::KeyPress { click, does, .. } = &mut key {
+            (*click, *does) = (true, None);
         }
+        assert_eq!(seen(&key).0, "click");
+        assert_eq!(key.text(false), "j", "nothing known of what it does");
+
+        let screen = ScreenId::Staging;
+        let typed = AppEvent::Typed { count: 12, screen: screen.clone(), at: at() };
+        assert_eq!(seen(&typed), ("typed", "12 keys typed".into(), None));
+        let change =
+            AppEvent::ScreenChange { from: ScreenId::Refs, to: ScreenId::Tags, drawn: Some(ms(5)), at: at() };
+        assert_eq!(seen(&change), ("screen", "Branches \u{2192} Tags".into(), Some(ms(5))));
+        let status = |error| AppEvent::Status { text: "one\ntwo".into(), error, at: at() };
+        assert_eq!(seen(&status(false)), ("status", "one two".into(), None), "one line");
+        assert_eq!(status(true).kind(), "error");
+        let load = AppEvent::Timing { what: "commits of main".into(), took: ms(38), at: at() };
+        assert_eq!(seen(&load), ("load", "commits of main".into(), Some(ms(38))));
+        let action = AppEvent::Action { kind: ActionKind::CommitSquashed { count: 3 }, screen, at: at() };
+        assert_eq!(seen(&action), ("action", "3 commits squashed".into(), None));
+        let trace = AppEvent::Trace { level: TraceLevel::Warn, msg: "slow".into(), at: at() };
+        assert_eq!(seen(&trace), ("warning", "slow".into(), None));
+        assert_eq!(trace.at().clock().len(), "HH:MM:SS.mmm".len());
     }
 
     #[test]
     fn actions_name_what_was_done() {
-        assert_eq!(ActionKind::CommitModified.as_str(), "commit-modified");
-        assert_eq!(ActionKind::CommitCreated.as_str(), "commit-created");
-        assert_eq!(
-            ActionKind::BranchCollapsed {
-                hash: "0123456789abcdef".into()
-            }
-            .as_str(),
-            "branch-collapsed(0123456)"
-        );
-        assert_eq!(
-            ActionKind::BranchExpanded { hash: "abc".into() }.as_str(),
-            "branch-expanded(abc)",
-            "a short hash is not cut"
-        );
+        let folded = |hash: &str| ActionKind::BranchCollapsed { hash: hash.into() }.text();
+        assert_eq!(folded("0123456789abcdef"), "merge 0123456 folded");
+        assert_eq!(folded("abc"), "merge abc folded", "a short hash is not cut");
+        assert_eq!(ActionKind::Menu("Copy hash").text(), "menu: Copy hash");
     }
 
     #[test]
-    fn trace_levels_have_a_three_letter_tag() {
-        let tags: Vec<&str> = [
-            TraceLevel::Trace,
-            TraceLevel::Debug,
-            TraceLevel::Info,
-            TraceLevel::Warn,
-            TraceLevel::Error,
-        ]
-        .into_iter()
-        .map(TraceLevel::as_str)
-        .collect();
-        assert_eq!(tags, vec!["TRC", "DBG", "INF", "WRN", "ERR"]);
+    fn times_are_short() {
+        let text = |us| took_text(Duration::from_micros(us));
+        assert_eq!(
+            [text(40), text(1_250), text(99_970), text(412_300), text(999_600), text(12_345_000)],
+            ["0.0 ms", "1.2 ms", "100 ms", "412 ms", "1.00 s", "12.35 s"]
+        );
     }
 
-    /// Every screen has its own name, and Display prints that name.
+    /// The log file keeps what the debug log shows: no password of an
+    /// address may reach either.
     #[test]
-    fn screen_names_are_unique() {
-        let screens = [
-            ScreenId::CommitList,
-            ScreenId::CommitEdit,
-            ScreenId::CommitEditMessage,
-            ScreenId::Staging,
-            ScreenId::Stash,
-            ScreenId::Refs,
-            ScreenId::Undo,
-            ScreenId::Options,
-            ScreenId::Repos,
-            ScreenId::Reflog,
-            ScreenId::Compare,
-            ScreenId::StagingMessageEditor,
-            ScreenId::SquashPicker,
-            ScreenId::SquashMessageEditor,
-            ScreenId::Confirm,
-            ScreenId::Debugger,
-        ];
-        let names: std::collections::HashSet<&str> =
-            screens.iter().map(ScreenId::as_str).collect();
-        assert_eq!(names.len(), screens.len());
-        assert_eq!(ScreenId::Debugger.to_string(), "debugger");
+    fn passwords_of_addresses_are_taken_out() {
+        for (said, kept) in [
+            ("fetch https://me:secret@host/a.git: no", "fetch https://***@host/a.git: no"),
+            ("'https://token@host' failed", "'https://***@host' failed"),
+            ("https://me:p@ss@host/x", "https://***@host/x"),
+            ("a https://x:1@h/ b http://y:2@i/", "a https://***@h/ b http://***@i/"),
+            ("ssh://git@host/a.git", "ssh://git@host/a.git"),
+            ("https://host/a@b", "https://host/a@b"),
+            ("git@host:a.git, me@mail", "git@host:a.git, me@mail"),
+            ("", ""),
+        ] {
+            assert_eq!(without_passwords(said), kept);
+        }
     }
 }

@@ -340,9 +340,11 @@ pub struct App {
     pub side_panes: crate::settings::SidePanes,
     /// Active border drag, if the user is resizing a pane.
     pub(crate) resize_drag: Option<ResizeTarget>,
-    /// Minimum trace level shown on the debugger screen (settings `debug`).
+    /// The screen of the debug log and what feeds it.
+    pub debug_log: crate::app::features::debug_log::DebugLog,
+    /// Minimum trace level shown in the debug log (settings `debug`).
     pub trace_min_level: TraceLevel,
-    /// Show app events (KEY/SCRN/ACT) on the debugger screen.
+    /// Show app events (all but the trace lines) in the debug log.
     pub debug_show_events: bool,
 }
 
@@ -576,7 +578,8 @@ impl App {
             commit_graph_warmup_rx: None,
             yes,
             force_redraw: false,
-            event_bus: EventBus::new(500),
+            event_bus: EventBus::new(settings.resolved.debug_max_events()),
+            debug_log: Default::default(),
             settings,
             splits,
             side_panes,
@@ -639,7 +642,10 @@ impl App {
             }
             match self.status_message.is_some() {
                 true => self.view_status[view] = None,
-                false => self.status_message = self.view_status[view].take(),
+                false => {
+                    self.status_message = self.view_status[view].take();
+                    self.status_is_old();
+                }
             }
         }
         self.status_home = Some((view, self.status_message.clone()));
@@ -665,9 +671,12 @@ impl App {
         if self.status_message == before || matches!(on_screen, Some(1) | None) {
             return;
         }
+        // On screen later, or not at all: the log has it now.
+        self.log_status();
         let same_view = view_before == now;
         let back = if same_view { before } else { None };
         self.view_status[1] = std::mem::replace(&mut self.status_message, back);
+        self.status_is_old();
         // The line of this view as it is now: the next key leaves it so.
         if !same_view {
             self.status_home = now.map(|view| (view, self.status_message.clone()));
@@ -703,6 +712,7 @@ impl App {
                 crate::settings::DebugSettings {
                     log_level: Some(self.trace_min_level.setting_str().into()),
                     log_events: Some(self.debug_show_events),
+                    max_events: Some(self.event_bus.capacity()),
                 },
             )),
             splits: Some(self.splits),
@@ -732,6 +742,7 @@ impl App {
             .and_then(TraceLevel::from_setting)
             .unwrap_or(TraceLevel::Info);
         self.debug_show_events = resolved.debug_events().unwrap_or(true);
+        self.event_bus.set_capacity(resolved.debug_max_events());
         self.repo_watch.set_interval(resolved.watch_secs);
         self.repo_watch.reload = resolved.watch_reload == Some(true);
         self.undo.set_keep(resolved.undo_keep);
@@ -987,6 +998,8 @@ impl App {
             | Mode::Confirm(ConfirmAction::StashPop { .. } | ConfirmAction::StashDrop { .. }, _) => {
                 ScreenId::Stash
             }
+            Mode::Refs if matches!(self.current_view(), Some(3)) => ScreenId::RemoteBranches,
+            Mode::Refs if matches!(self.current_view(), Some(4)) => ScreenId::Tags,
             Mode::Refs | Mode::RefChoice | Mode::Confirm(ConfirmAction::RefOp { .. }, _) => {
                 ScreenId::Refs
             }
@@ -1027,18 +1040,7 @@ impl App {
                 ScreenId::SquashMessageEditor
             }
             Mode::Confirm(ConfirmAction::Squash { .. }, _) => ScreenId::SquashPicker,
-            Mode::Debugger => ScreenId::Debugger,
-        }
-    }
-
-    /// Toggle the debugger overlay on/off. It sits on the navigation stack,
-    /// so closing it automatically restores whatever was underneath.
-    pub fn toggle_debugger(&mut self) {
-        if matches!(self.mode(), Mode::Debugger) {
-            self.nav.pop();
-        } else {
-            self.nav.push(Mode::Debugger);
-            self.event_bus.jump_to_end();
+            Mode::Debugger | Mode::Confirm(ConfirmAction::OverwriteLog { .. }, _) => ScreenId::Debugger,
         }
     }
 

@@ -207,6 +207,14 @@ struct Cli {
     #[arg(long = "logs")]
     logs: Option<String>,
 
+    /// Write every event of the debug log (F12) to this file or pipe as it
+    /// happens, in the columns of that screen: what each key did, messages,
+    /// what was read and how long it took. A file is begun anew on each
+    /// run and may have the date tokens of --logs. A pipe: one made with
+    /// mkfifo, or >(command) of the shell; ghh never waits for its reader.
+    #[arg(long = "debug-log", value_name = "FILE")]
+    debug_log: Option<String>,
+
     /// Print runtime and application statistics on exit.
     #[arg(long)]
     stats: bool,
@@ -412,6 +420,7 @@ fn run() -> Result<()> {
             save_local_settings: cli.save_local_settings,
             fresh: cli.fresh,
             previous_session: cli.previous_session,
+            debug_log: cli.debug_log,
         },
         cli.logs.as_deref(),
         perf.as_mut(),
@@ -430,6 +439,8 @@ struct StartOptions {
     fresh: bool,
     /// `--previous-session`: restore the session a conflict replaced.
     previous_session: bool,
+    /// `--debug-log`: a file or a pipe every event goes to.
+    debug_log: Option<String>,
 }
 
 /// Runs the interactive program. In order: reads the settings, starts
@@ -450,6 +461,7 @@ fn run_tui(
         save_local_settings,
         fresh,
         previous_session,
+        debug_log,
     } = options;
     // Set up tracing before entering raw mode so any startup errors still print.
     // Keep the guard alive: dropping it flushes/closes the log file.
@@ -476,17 +488,26 @@ fn run_tui(
     // `--logs` on the command line turns the file on even when the
     // settings say `enabled: false`.
     let enabled = log_path.is_some() || logs_config.enabled.unwrap_or(true);
-    let log_file = (enabled && !log_spec.is_empty() && log_spec != "off").then(|| {
+    let expand = |spec: &str| {
         let canonical = repo_path
             .canonicalize()
             .unwrap_or_else(|_| repo_path.clone());
         settings::expand_log_pattern(
-            &log_spec,
+            spec,
             &chrono::Local::now().naive_local(),
             &loaded.repo_key,
             &settings::repo_hash(&canonical.to_string_lossy()),
         )
-    });
+    };
+    let log_file = (enabled && !log_spec.is_empty() && log_spec != "off").then(|| expand(&log_spec));
+    // Asked for by name: that it cannot be written ends the start.
+    let stream = match debug_log.as_deref().map(expand) {
+        Some(path) => Some(
+            (events::stream::EventStream::open(&path))
+                .map_err(|error| io::Error::new(error.kind(), format!("--debug-log {path}: {error}")))?,
+        ),
+        None => None,
+    };
     let (tracing_guard, trace_rx) = tracer::setup_tracing(
         log_file.as_deref(),
         tracer::FileLogConfig {
@@ -494,7 +515,7 @@ fn run_tui(
             log_events: logs_config.log_events.unwrap_or(true),
         },
     );
-    log_startup_traces();
+    log_startup();
 
     let app_init_started = Instant::now();
     let opening = Opening {
@@ -506,6 +527,7 @@ fn run_tui(
         interactive: automation_cmds.is_empty(),
     };
     let mut app = open_app(repo_path, &opening, !fresh, previous_session);
+    app.debug_log.stream = stream;
     // After the settings of this start are read (and seeded), off the
     // thread that draws: the start does not wait for it.
     if opening.interactive {
@@ -513,7 +535,7 @@ fn run_tui(
     }
     if let Some(perf) = perf.as_deref_mut() {
         perf.mark_app_init(app_init_started.elapsed());
-        record_app_stats(&mut app, perf);
+        record_app_stats(&mut app, Some(perf));
     }
 
     // A signal only sets this flag. The event loop sees it and leaves
@@ -611,6 +633,10 @@ fn run_tui(
     }
     Stage::Save.enter();
     close_app(&mut app);
+    app.stream_events(true);
+    if let Some(stream) = app.debug_log.stream.take() {
+        stream.finish();
+    }
     Stage::End.enter();
     tracing::info!(
         "{} v{} exiting",
@@ -721,8 +747,11 @@ fn switch_repository(app: &mut app::App, opening: &Opening) -> bool {
     let mut shells = std::mem::take(&mut app.shell);
     shells.leave(std::path::PathBuf::from(&from_path));
     close_app(app);
+    app.stream_events(true);
+    let stream = app.debug_log.stream.take();
     let closed = started.elapsed();
     *app = open_app(root, opening, true, false);
+    app.debug_log.stream = stream;
     shells.enter(&git::repo_root(&app.repo_path).unwrap_or_else(|_| app.repo_path.clone()));
     app.shell = shells;
     // Said in a popup. Not in a replayed run: its keys are for the views.
@@ -739,15 +768,9 @@ fn switch_repository(app: &mut app::App, opening: &Opening) -> bool {
     true
 }
 
-/// One line per trace level at startup: shows in the debugger (and log file)
-/// what each level looks like and which levels the active filters let
-/// through. With RUST_LOG set, only what it allows is captured at all;
-/// without it everything is, and the settings decide what is shown
-/// (`debug`) and written (`logs`).
-fn log_startup_traces() {
+/// Which ghh this is, as the first line of the debug log and the log file.
+fn log_startup() {
     let app = settings::AppInfo::current();
-    tracing::error!("trace-check: ERROR level visible");
-    tracing::warn!("trace-check: WARN level visible");
     tracing::info!(
         "{} v{} starting (build {} {})",
         app.name,
@@ -755,8 +778,6 @@ fn log_startup_traces() {
         app.build_hash,
         app.build_date
     );
-    tracing::debug!("trace-check: DEBUG level visible (RUST_LOG=debug)");
-    tracing::trace!("trace-check: TRACE level visible (RUST_LOG=trace)");
 }
 
 /// Replays the `--auto` commands first, then runs the interactive loop
@@ -799,13 +820,7 @@ fn event_loop(
         }
         app.maybe_finish_history_load();
         app.poll_shell();
-        let screen = app.current_screen();
-        let draw_started = Instant::now();
-        terminal.draw(|f| ui::render(f, app))?;
-        if let Some(perf) = perf.as_deref_mut() {
-            perf.record_draw(screen, draw_started.elapsed());
-            record_app_stats(app, perf);
-        }
+        draw(terminal, app, perf.as_deref_mut())?;
         let automation_started = Instant::now();
         match cmd {
             AutomationCommand::KeyPress(key) => {
@@ -817,7 +832,7 @@ fn event_loop(
                     if let Some(action) = app.take_perf_action() {
                         perf.record_custom(action, elapsed);
                     }
-                    record_app_stats(app, perf);
+                    record_app_stats(app, Some(perf));
                 }
                 if should_quit {
                     if let Some(perf) = perf.as_deref_mut() {
@@ -828,12 +843,7 @@ fn event_loop(
                 // With a delay, the result of the key is drawn before the
                 // pause, so a person (or a recording) sees each step.
                 if current_delay > 0 {
-                    let screen = app.current_screen();
-                    let draw_started = Instant::now();
-                    terminal.draw(|f| ui::render(f, app))?;
-                    if let Some(perf) = perf.as_deref_mut() {
-                        perf.record_draw(screen, draw_started.elapsed());
-                    }
+                    draw(terminal, app, perf.as_deref_mut())?;
                     let sleep_started = Instant::now();
                     std::thread::sleep(std::time::Duration::from_millis(current_delay));
                     if let Some(perf) = perf.as_deref_mut() {
@@ -909,18 +919,9 @@ fn event_loop(
         app.maybe_finish_history_load();
         app.poll_shell();
         app.maybe_load_selected_stats();
-        if let Some(perf) = perf.as_deref_mut() {
-            record_app_stats(app, perf);
-        }
-        let screen = app.current_screen();
-        let draw_started = Instant::now();
         Stage::Draw.enter();
-        terminal.draw(|f| ui::render(f, app))?;
+        draw(terminal, app, perf.as_deref_mut())?;
         Stage::Turn.enter();
-        if let Some(perf) = perf.as_deref_mut() {
-            perf.record_draw(screen, draw_started.elapsed());
-            record_app_stats(app, perf);
-        }
 
         if let Some(perf) = perf.as_deref_mut() {
             let compute = compute_started.elapsed();
@@ -989,7 +990,7 @@ fn event_loop(
                             if let Some(action) = app.take_perf_action() {
                                 perf.record_custom(action, elapsed);
                             }
-                            record_app_stats(app, perf);
+                            record_app_stats(app, Some(perf));
                         }
                         if should_quit {
                             break 'main_loop;
@@ -997,12 +998,7 @@ fn event_loop(
                         // `--auto-delay` applies to typed keys too: draw
                         // the result, pause, and handle one key per turn.
                         if automation_delay > 0 {
-                            let screen = app.current_screen();
-                            let draw_started = Instant::now();
-                            terminal.draw(|f| ui::render(f, app))?;
-                            if let Some(perf) = perf.as_deref_mut() {
-                                perf.record_draw(screen, draw_started.elapsed());
-                            }
+                            draw(terminal, app, perf.as_deref_mut())?;
                             let sleep_started = Instant::now();
                             std::thread::sleep(std::time::Duration::from_millis(automation_delay));
                             if let Some(perf) = perf.as_deref_mut() {
@@ -1016,7 +1012,7 @@ fn event_loop(
                         app.handle_mouse(mouse);
                         if let Some(perf) = perf.as_deref_mut() {
                             perf.record_mouse_handle(handle_started.elapsed());
-                            record_app_stats(app, perf);
+                            record_app_stats(app, Some(perf));
                         }
                     }
                     Event::Paste(text) => {
@@ -1024,7 +1020,7 @@ fn event_loop(
                         app.handle_paste(text);
                         if let Some(perf) = perf.as_deref_mut() {
                             perf.record_paste_handle(handle_started.elapsed());
-                            record_app_stats(app, perf);
+                            record_app_stats(app, Some(perf));
                         }
                     }
                     _ => {}
@@ -1376,13 +1372,37 @@ fn force_restore_and_exit(reason: &str) -> ! {
     std::process::exit(130);
 }
 
-/// Hands the `--stats` collector the commit counts and the timings the
-/// app gathered since the last call.
-fn record_app_stats(app: &mut app::App, stats: &mut stats::StatsCollector) {
-    stats.mark_commit_counts(app.commits.len(), app.visible.len());
-    for (name, duration) in app.drain_perf_metrics() {
-        stats.record_custom(name, duration);
+/// Hands the timings the app gathered since the last call to the debug log
+/// and, with `--stats`, to the collector, which gets the commit counts too.
+fn record_app_stats(app: &mut app::App, mut stats: Option<&mut stats::StatsCollector>) {
+    if let Some(stats) = stats.as_deref_mut() {
+        stats.mark_commit_counts(app.commits.len(), app.visible.len());
     }
+    for (name, duration) in app.drain_perf_metrics() {
+        app.log_timing(name, duration);
+        if let Some(stats) = stats.as_deref_mut() {
+            stats.record_custom(name, duration);
+        }
+    }
+}
+
+/// Draws one frame. What the app has to say by then (timings, messages) is
+/// logged before, how long the frame took after.
+fn draw(terminal: &mut Tui, app: &mut app::App, mut perf: Option<&mut stats::StatsCollector>) -> Result<()> {
+    record_app_stats(app, perf.as_deref_mut());
+    app.log_reading();
+    app.log_status();
+    let screen = app.current_screen();
+    let started = Instant::now();
+    terminal.draw(|f| ui::render(f, app))?;
+    let took = started.elapsed();
+    app.event_bus.frame_drawn(&screen, took);
+    app.stream_events(false);
+    if let Some(perf) = perf {
+        perf.record_draw(screen, took);
+        record_app_stats(app, Some(perf));
+    }
+    Ok(())
 }
 
 /// Gives the terminal back exactly once: raw mode off, the normal screen,
@@ -1491,7 +1511,8 @@ fn drain_tracing_events(
         let msg = if t.target.is_empty() {
             t.message
         } else {
-            format!("[{}] {}", t.target, t.message)
+            // The module without its path: the log file has the whole one.
+            format!("[{}] {}", t.target.rsplit("::").next().unwrap_or_default(), t.message)
         };
         app.event_bus.emit(AppEvent::Trace {
             level,

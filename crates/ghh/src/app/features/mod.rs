@@ -5,6 +5,7 @@
 pub mod commit_list;
 pub mod compare;
 pub mod context_menu;
+pub mod debug_log;
 pub mod diff_files;
 pub mod diff_find;
 pub mod file_find;

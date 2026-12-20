@@ -233,7 +233,7 @@ impl ReposState {
 
 /// A path as it was typed: `~` is the home folder, a relative one starts
 /// at `base`.
-fn typed_path(text: &str, base: &Path) -> PathBuf {
+pub(crate) fn typed_path(text: &str, base: &Path) -> PathBuf {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     match text.strip_prefix('~') {
         Some("") => home().unwrap_or_else(|| base.to_path_buf()),
@@ -261,7 +261,7 @@ fn split_typed(text: &str) -> (&str, &str) {
 /// part of `text`: case as typed, and when no folder does, case ignored.
 /// Folders that start with `.` only when that part does. A folder that
 /// cannot be read gives none.
-fn path_candidates(text: &str, base: &Path) -> Vec<String> {
+pub(crate) fn path_candidates(text: &str, base: &Path) -> Vec<String> {
     // Bounded: a key must not wait for a folder of 100 000 entries.
     const MOST_READ: usize = 20_000;
     const MOST: usize = 500;
@@ -287,6 +287,17 @@ fn path_candidates(text: &str, base: &Path) -> Vec<String> {
     names.sort();
     names.truncate(MOST);
     names.into_iter().map(|name| format!("{name}/")).collect()
+}
+
+/// `text` with what all `candidates` have in common after its last `/`;
+/// `None` when that adds nothing.
+pub(crate) fn grown_path(text: &str, candidates: &[String]) -> Option<String> {
+    let (head, part) = split_typed(text);
+    let first = candidates.first()?;
+    let shared = (candidates.iter())
+        .map(|name| first.chars().zip(name.chars()).take_while(|(a, b)| a == b).count())
+        .min()?;
+    (shared > part.chars().count()).then(|| format!("{head}{}", first.chars().take(shared).collect::<String>()))
 }
 
 /// What stands under the input of the add popup for the path typed: the
@@ -716,16 +727,9 @@ impl App {
     pub(crate) fn complete_path(&mut self) -> Option<bool> {
         self.refresh_path_offer();
         let (text, offer) = self.add_offer.as_ref()?;
-        let (head, part) = split_typed(text);
-        let first = offer.candidates.first().map_or("", String::as_str);
-        let shared = (offer.candidates.iter())
-            .map(|name| first.chars().zip(name.chars()).take_while(|(a, b)| a == b).count())
-            .min()
-            .unwrap_or(0);
-        if shared <= part.chars().count() {
+        let Some(grown) = grown_path(text, &offer.candidates) else {
             return Some(false);
-        }
-        let grown = format!("{head}{}", first.chars().take(shared).collect::<String>());
+        };
         if let Some(choice) = self.ref_choice.as_mut()
             && let Some((_, input)) = choice.input.as_mut()
         {

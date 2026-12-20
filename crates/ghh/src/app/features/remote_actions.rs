@@ -203,13 +203,13 @@ impl App {
             // A push the remote refused is not just an error: a force-push
             // may be offered.
             Ok(Err(git::Error::PushRejected(said))) if matches!(job.done, NetDone::Pushed(..)) => {
-                tracing::warn!("{} refused: {said}", job.label);
+                tracing::warn!("{} refused: {}", job.label, crate::events::without_passwords(&said));
                 if let NetDone::Pushed(what, _) = job.done {
                     self.push_refused(what);
                 }
             }
             Ok(Err(e)) => {
-                tracing::warn!("{} failed: {e}", job.label);
+                tracing::warn!("{} failed: {}", job.label, crate::events::without_passwords(&e.to_string()));
                 // The lists are read again all the same: a refused push
                 // changes nothing, a half-done fetch may have.
                 self.after_ref_change(format!("{} failed, nothing changed: {e}", job.label));

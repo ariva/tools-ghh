@@ -177,7 +177,7 @@ force-push afterwards. Each asks before doing anything.
 | 5.2 | How do I keep settings for one repository only? | start once with `--save-local-settings`; the file then keeps updating by itself | [settings](SETTINGS.md) |
 | 5.3 | Where is the log? | `/tmp/ghh/logs.txt` unless `--logs <file>` or the `logs` setting says otherwise; `off` disables it | [README](../README.md#logging---logs) |
 | 5.4 | How do I get more detail in the log? | `RUST_LOG=debug ghh` | [README](../README.md#logging---logs) |
-| 5.5 | How do I see what the app is doing right now? | `Ctrl+J` or `Ctrl+Shift+J` (the same) opens the event log; the same key or `Esc` closes it | |
+| 5.5 | How do I see what the app is doing right now? | `F12` (or `Ctrl+J`) opens the debug log: what each key did, the messages of the status line, what was read and how long it took. `/` finds a word in it, `slow` what took 100 ms and more; `w` saves it to a file; `F12` or `Esc` closes it. `ghh --debug-log <file or pipe>` writes every event there while ghh runs | [Debug log](../README.md#debug-log-f12) |
 | 5.6 | How slow was that? | `ghh --stats` prints timings on exit | [README](../README.md#statistics---stats) |
 | 5.7 | How do I replay keys for a demo or a test? | `ghh --auto "ARROW_DOWN,ENTER"` or `--auto keys.txt`, with `--auto-delay <ms>` | [README](../README.md#automation) |
 | 5.8 | Which version is this? | `ghh --version` | |

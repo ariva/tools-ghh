@@ -8,10 +8,12 @@
 //! entry needs are kept from garbage collection by `refs/ghh/undo/<id>`.
 
 use crate::app::App;
+use crate::app::features::debug_log::UNDO_CHANGES;
 use crate::app::features::diff_files::{DiffFiles, SideFocus};
 use crate::app::features::ref_actions::RefOp;
 use crate::app::features::pins;
 use crate::app::models::{ConfirmAction, Mode};
+use crate::events::timed;
 use crate::git;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{Deserialize, Serialize};
@@ -2107,7 +2109,7 @@ impl UndoViewState {
         let repo_path = repo_path.to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let lines = match what {
+            let lines = timed(UNDO_CHANGES.into(), || match what {
                 None => vec!["No file changes: only the name or the upstream changed.".into()],
                 Some(what) => match git::changes_text(&repo_path, &what) {
                     Ok(text) if text.trim().is_empty() => vec!["No file changes.".into()],
@@ -2117,7 +2119,7 @@ impl UndoViewState {
                         e.to_string(),
                     ],
                 },
-            };
+            });
             let _ = tx.send(lines);
         });
         self.changes_rx = Some((id, rx));

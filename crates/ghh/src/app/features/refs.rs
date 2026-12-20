@@ -11,6 +11,7 @@ use crate::app::editor::line::{LineEdit, edit_line};
 use crate::app::features::diff_files::DiffFiles;
 use crate::app::features::pins::{self, Pins};
 use crate::app::models::Mode;
+use crate::events::timed;
 use crate::git::{self, MergeInfo, RefEntry, RefGroup, RefLogLine};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
@@ -251,6 +252,14 @@ impl ListTitle {
     }
 }
 
+/// The names of two readings in the debug log.
+const MERGED: &str = "which branches and tags are merged";
+fn commits_of(full_name: &str) -> String {
+    let starts = ["refs/heads/", "refs/remotes/", "refs/tags/"];
+    let name = starts.iter().find_map(|start| full_name.strip_prefix(start)).unwrap_or(full_name);
+    format!("commits of {name}")
+}
+
 impl RefsState {
     /// The list is read here (one `for-each-ref`, 24 ms for a thousand
     /// refs on a 568k-commit repository); the expensive columns are not.
@@ -361,7 +370,7 @@ impl RefsState {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             for prefixes in [&["refs/heads", "refs/remotes"][..], &["refs/tags"][..]] {
-                match git::merge_info(&repo_path, &base, prefixes) {
+                match timed(MERGED.into(), || git::merge_info(&repo_path, &base, prefixes)) {
                     Ok(info) => {
                         if tx.send(info).is_err() {
                             return; // screen closed
@@ -387,7 +396,7 @@ impl RefsState {
         let asked = remote.clone();
         thread::spawn(move || {
             // The screen may be closed by now: nobody to tell.
-            let _ = tx.send(git::remote_tags(&repo_path, &asked));
+            let _ = tx.send(timed(format!("tags of {asked}"), || git::remote_tags(&repo_path, &asked)));
         });
         self.remote_tags = RemoteTags::Asking { remote };
         self.remote_tags_rx = Some(rx);
@@ -744,7 +753,9 @@ impl RefsState {
             Some(comparison) => comparison.read_patch(repo_path),
             None => {
                 let (repo_path, rev) = (repo_path.to_path_buf(), hash.clone());
-                git::Reading::of(move || match git::changes_text(&repo_path, &git::ChangesOf::Commit(rev)) {
+                git::Reading::of(move || match timed(format!("changes of {rev}"), || {
+                    git::changes_text(&repo_path, &git::ChangesOf::Commit(rev.clone()))
+                }) {
                     Ok(text) => text.lines().map(String::from).collect(),
                     Err(e) => vec!["The changes cannot be shown.".into(), e.to_string()],
                 })
@@ -787,7 +798,7 @@ impl RefsState {
             match rx.try_recv() {
                 Ok(Ok(tags)) => self.remote_tags = RemoteTags::Known { remote, tags },
                 Ok(Err(e)) => {
-                    tracing::debug!("tags of {remote} not read: {e}");
+                    tracing::debug!("tags of {remote} not read: {}", crate::events::without_passwords(&e.to_string()));
                     self.remote_tags = RemoteTags::Failed {
                         remote,
                         error: e.to_string(),
@@ -838,6 +849,23 @@ impl RefsState {
         self.poll_changes(repo_path);
     }
 
+    /// What is being read now, for the debug log: the commits of the ref,
+    /// the changes of a commit, "merged", the tags of the remote.
+    pub(crate) fn being_read(&self) -> [Option<String>; 4] {
+        [
+            self.preview_rx.as_ref().map(|(name, ..)| commits_of(name)),
+            self.side.changes_rx.as_ref().map(|(of, _)| match self.side.whole {
+                Some(_) => "changes of the whole comparison".to_string(),
+                None => format!("changes of {of}"),
+            }),
+            self.merge_rx.as_ref().map(|_| MERGED.to_string()),
+            match &self.remote_tags {
+                RemoteTags::Asking { remote } => Some(format!("tags of {remote}")),
+                _ => None,
+            },
+        ]
+    }
+
     /// Read the last commits of `full_name` on a thread; `poll` takes them.
     /// A ref that cannot be read gives an empty preview.
     fn spawn_preview(&mut self, repo_path: &Path, full_name: String) {
@@ -853,7 +881,8 @@ impl RefsState {
         let (tx, rx) = mpsc::channel();
         let wanted = filter.clone();
         thread::spawn(move || {
-            let lines = git::ref_log(&repo_path, &name, base.as_deref(), limit, &wanted, &stop)
+            let read = || git::ref_log(&repo_path, &name, base.as_deref(), limit, &wanted, &stop);
+            let lines = timed(commits_of(&name), read)
                 .inspect_err(|e| tracing::debug!("preview of {name} failed: {e}"))
                 .unwrap_or_default();
             let _ = tx.send(lines);

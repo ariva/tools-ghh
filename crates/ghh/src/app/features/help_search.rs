@@ -262,6 +262,54 @@ fn read_entries(lines: &[String], group: Group, view: &'static str, page: usize)
     entries
 }
 
+/// Keys that mean the same in every view, where the help says it for two
+/// keys at once ("top / bottom") or for one pane only.
+const SHARED: [(&str, &str); 42] = [
+    ("j", "down"), ("down", "down"), ("k", "up"), ("up", "up"),
+    ("p", "page down"), ("pgdn", "page down"), ("P", "page up"), ("pgup", "page up"),
+    ("g", "to the top"), ("home", "to the top"), ("G", "to the end"), ("end", "to the end"),
+    ("/", "find"), (":", "go to"), (".", "menu"), ("tab", "another pane"), ("esc", "back"), ("backspace", "back"),
+    ("n", "next match"), ("N", "previous match"),
+    ("b", "branches"), ("t", "tags"), ("s", "staging"), ("S", "stashes"), ("u", "undo list"), ("o", "options"),
+    ("i", "repositories"), ("left", "previous view"), ("right", "next view"),
+    ("<", "earlier key hints"), (">", "more key hints"),
+    ("~", "wrap long lines"), ("#", "line numbers"),
+    ("(", "diff to the left"), (")", "diff to the right"),
+    ("shift+left", "diff to the left"), ("shift+right", "diff to the right"),
+    ("[", "first parent"), ("]", "nearest child"), ("{", "previous label"), ("}", "next label"),
+    ("|", "mark to compare"),
+];
+
+/// What the key `pressed` (as `format_key_event` names it) does in `mode`,
+/// in few words, for the debug log: those of the help where it has an
+/// entry for this key alone, cut after the first thing said. `None`: not
+/// known, or it depends on the row or pane.
+pub(crate) fn what_key_does(mode: &Mode, with_diff: bool, pressed: &str) -> Option<String> {
+    let key = key_name(pressed)?;
+    let entries = read_entries(&help_lines_of(mode, with_diff), Group::Here, "", 0);
+    let mut of_key = entries.iter().filter(|entry| entry.keys.contains(&key)).peekable();
+    let views = !matches!(mode, Mode::Confirm(..) | Mode::Edit | Mode::Squash | Mode::Move | Mode::Debugger);
+    // `n` is No in a question.
+    let shared = (SHARED.iter())
+        .find(|(name, _)| *name == key && (views || !"nNbtsSuoi".contains(name)))
+        .map(|(_, does)| does.to_string());
+    if views && key.len() == 1 && key.starts_with(|c: char| c.is_ascii_digit()) && of_key.peek().is_some_and(|entry| entry.keys.len() > 1) {
+        return Some(format!("view {key}"));
+    }
+    // A key the help does not name does nothing, whatever it does elsewhere.
+    let first = of_key.peek()?;
+    let alone = first.keys.len() == 1 && !key.chars().all(|c| "/:.~#".contains(c)) && key != "esc" && key != "tab";
+    if !alone && shared.is_some() {
+        return shared;
+    }
+    let line: String = first.text.chars().take(first.first).collect();
+    if ["in the ", "on a ", "with the "].iter().any(|start| line.starts_with(start)) {
+        return shared;
+    }
+    let end = [" (", "; ", ": ", ". "].iter().filter_map(|stop| line.find(stop)).min().unwrap_or(line.len());
+    Some(line[..end].trim_end_matches(['.', ',', ';', ':']).to_string())
+}
+
 /// A label of a menu as its text and its key: `Delete commit…  D`.
 fn split_label(label: &str) -> (&str, Vec<String>) {
     match label.rsplit_once("  ") {

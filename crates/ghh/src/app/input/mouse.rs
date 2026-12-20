@@ -20,11 +20,39 @@ impl App {
     /// matters — overlays first, then menus, then selection, then modes.
     /// Returns `true` if the app should quit (a click on Yes of "Quit?").
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let came = Instant::now();
         self.note_view_status();
+        let screen_before = self.current_screen();
+        let click = match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => Some("click"),
+            MouseEventKind::Down(MouseButton::Right) => Some("right click"),
+            _ => None,
+        };
+        // As with the keys: not those of the debug log and the shell.
+        let logged = click.filter(|_| !self.debug_log_shown() && !self.shell_shown());
+        if let Some(does) = logged {
+            self.pending_perf_action = None;
+            self.event_bus.emit(crate::events::AppEvent::KeyPress {
+                display: format!("column {}, row {}", mouse.column + 1, mouse.row + 1),
+                click: true,
+                screen: screen_before.clone(),
+                does: Some(does.into()),
+                took: None,
+                at: crate::events::EventTime::now(),
+            });
+        }
         let quit = self.route_mouse(mouse);
         // A click on the first line may have changed the view.
         self.follow_view_status();
         self.follow_hints_pane();
+        let screen_after = self.current_screen();
+        if screen_before != screen_after {
+            self.event_bus.screen_changed(screen_before, screen_after, came);
+        }
+        if logged.is_some() {
+            self.log_handled(came);
+        }
+        self.log_reading();
         quit
     }
 
@@ -611,7 +639,7 @@ impl App {
             return Some(false);
         }
         // The debugger: its menu, wherever the click is.
-        if right_click && matches!(self.mode(), Mode::Debugger) {
+        if right_click && matches!(self.mode(), Mode::Debugger) && !self.debug_log_typing() {
             self.open_debugger_menu(mouse.column, mouse.row);
             return Some(false);
         }
@@ -2431,7 +2459,7 @@ mod tests {
         app.process_key(crate::app::input::dispatch::DEBUGGER_KEY);
         assert!(matches!(app.mode(), Mode::Debugger));
         right_click(&mut app, 20, 10);
-        assert_eq!(menu_labels(&mut app), ["Copy the events  y", "Clear the events  c"]);
+        assert_eq!(menu_labels(&mut app), ["Find in the log…  /", "Copy the events  y", "Save the events as…  w", "Clear the events  c"]);
         press(&mut app, KeyCode::Char('.'));
         run_entry(&mut app, "Clear the events");
         assert!(crate::ui::screens::debugger::log_text(&app).lines().count() <= 2, "cleared");
@@ -3563,7 +3591,7 @@ mod tests {
         }
         assert_eq!(app.help_scroll, last, "stops at the last line");
         let text = rows_of(&draw(&mut app, 100, 30)).join("\n");
-        assert!(text.contains("q          quit"));
+        assert!(text.contains("that were selected when the shell was started"));
         assert_eq!(app.list_state.selected(), Some(4));
         // Outside the popup the wheel scrolls it as well.
         wheel_up(&mut app, 1, 1);

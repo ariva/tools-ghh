@@ -6,9 +6,11 @@
 
 use crate::app::App;
 use crate::app::editor::line::{LineEdit, edit_line};
+use crate::app::features::debug_log::changes_of;
 use crate::app::features::diff_files::{DiffFiles, SideFocus};
 use crate::app::features::ref_actions::{PendingSwitch, RefOp, SwitchTarget};
 use crate::app::models::{ConfirmAction, ContextMenuAction, Mode};
+use crate::events::timed;
 use crate::git::{self, ChangesOf, ReflogEntry};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
@@ -71,6 +73,9 @@ pub struct ReflogState {
     /// `v`: the files and changes are not shown, and not read.
     pub hide_changes: bool,
 }
+
+/// The name of that reading in the debug log.
+const ONLY_REFLOG: &str = "which commits only the reflog has";
 
 impl ReflogState {
     /// The reflog of `ref_name`, the newest entry selected. Which
@@ -139,7 +144,7 @@ impl ReflogState {
         let (tx, rx) = channel();
         let repo = repo_path.to_path_buf();
         std::thread::spawn(move || {
-            let _ = tx.send(git::lost_commits(&repo, &hashes));
+            let _ = tx.send(timed(ONLY_REFLOG.into(), || git::lost_commits(&repo, &hashes)));
         });
         self.lost_rx = Some(rx);
     }
@@ -233,6 +238,15 @@ impl ReflogState {
         self.changes_for == self.wanted()
     }
 
+    /// What is being read now, for the debug log: the changes of an entry,
+    /// and which commits only the reflog has.
+    pub(crate) fn being_read(&self) -> [Option<String>; 2] {
+        [
+            self.changes_rx.as_ref().map(|((hash, _), _)| changes_of(hash)),
+            self.lost_rx.as_ref().map(|_| ONLY_REFLOG.to_string()),
+        ]
+    }
+
     /// Once per main loop turn: take the answers that came, and start
     /// reading the changes of the entry the cursor rests on.
     pub fn poll(&mut self, repo_path: &Path) {
@@ -284,7 +298,7 @@ impl ReflogState {
         let (tx, rx) = channel();
         let (repo, of) = (repo_path.to_path_buf(), key.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(changes_lines(&repo, &of));
+            let _ = tx.send(timed(changes_of(&of.0), || changes_lines(&repo, &of)));
         });
         self.changes_rx = Some((key, rx));
     }

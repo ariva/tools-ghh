@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Compare](#compare-two-commits-or-branches) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [Search in the help](#search-in-the-help-) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Compare](#compare-two-commits-or-branches) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [Search in the help](#search-in-the-help-) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Debug log](#debug-log-f12) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -1991,9 +1991,90 @@ Nothing found is not an error: it says so and exits with 0 (`--json` prints
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | building, testing, adding a feature |
 | [docs/CODING-STYLE.md](docs/CODING-STYLE.md) | the rules new code follows |
 
+## Debug log (`F12`)
+
+`F12` in any view shows what ghh did, newest at the bottom: which key did
+what, which screen was opened, every message of the status line, what was
+read, and how long each took. It opens while text is typed too; `F12` again
+goes back. In a terminal that keeps `F12` for itself, `Ctrl+J` (or
+`Ctrl+Shift+J`) does the same, except while text is typed.
+
+```text
+ DEBUG LOG  /: find  PgUp/PgDn: page  y: copy  w: save as  c: clear  Esc: close
+┌ Debug log (58)  traces INFO+ ──────────────────────────────────── ↑ 39 older ┐
+│09:05:37.309   1.78 s load    the history: all commits                        ▲
+│09:05:41.130  75.4 ms key     b          branches                             ║
+│09:05:41.205  76.0 ms screen  Commit list → Branches                          ║
+│09:05:41.205          status  On main.                                        ║
+│09:05:41.256  12.5 ms load    commits of main                                 █
+│09:05:43.136   721 ms load    which branches and tags are merged              ║
+│09:05:43.940          typed   3 keys typed                                    ▼
+└────────────────────────────────────────────────────────────────── ↓ 12 newer ┘
+ big-dummy-repo  |  Showing 40-46 of 58
+```
+
+| Kind | What it is | Its time |
+|---|---|---|
+| `key`, `click` | a key or a click, and what it does | until ghh was done with it |
+| `typed` | keys typed into a text field: only how many, never which | |
+| `screen` | from one screen to another | from the key to the first picture of the new screen |
+| `status` | a message of the status line; `error` when it says that something failed | |
+| `load` | something was read: commits, changes, the answer of a remote | the reading |
+| `action` | an entry of a menu that was run, a commit made or rewritten | |
+| `info`, `warning`, `error` | lines of the program itself | |
+
+The second column is how long it took: yellow from 100 ms on, red from a second on. From 100 columns on
+a key also names the screen it was pressed on.
+
+`/` keeps only the rows with every word typed, of the kind or of the text:
+`status`, `key branches`, `load main`; `slow` finds what took 100 ms and more.
+`Enter` keeps the filter, `Esc` takes it off. `y` copies the rows listed, `c`
+clears the list, `.` or a right click opens the menu. When there are more rows
+than fit, the borders say how many are above and below, and a scrollbar shows
+where you are.
+
+### Save it to a file
+
+`w` saves the rows listed, with a filter only those that match. The last row
+asks where; a name in your home folder is offered and can be changed, `Tab`
+completes a folder, `Enter` saves. A file that is there already is asked about
+first. A relative path starts at the repository.
+
+```text
+Save as: ~/ghh-debug-big-dummy-repo-20261217-0945.txt   Enter: save  Esc: cancel
+```
+
+### Write it to a file or a pipe while ghh runs (`--debug-log`)
+
+```sh
+ghh --debug-log ~/ghh-events.txt         # follow it: tail -f ~/ghh-events.txt
+
+mkfifo /tmp/ghh-events                   # a pipe: terminal 1
+grep --line-buffered error < /tmp/ghh-events
+ghh --debug-log /tmp/ghh-events          # terminal 2
+
+ghh --debug-log >(gzip > events.gz)      # a program of the shell (bash, zsh)
+```
+
+Every event from the start on is a line, as on the screen but with the day. The
+settings `debug.log_level` and `debug.log_events` apply, the filter of `/` does
+not. A file is begun anew on each run; the name may have the date tokens of
+`--logs`: `ghh-{YYYY-MM-DD-HH-mm}.txt`.
+
+ghh never waits for who reads a pipe. Nobody there yet: it says so and goes on.
+A reader too slow: the events that do not fit are left out, and a line says how
+many. A reader that is gone: the writing ends, ghh stays.
+
+A key has its line when ghh is done with it. If ghh should hang in one, look
+into the log file of [`--logs`](#logging---logs): that has the key from before.
+
+The last 5000 events are kept; the setting `debug.max_events` takes 2000 to
+20000. Keys pressed in the [shell](#shell-) and in the debug log itself are not
+recorded, and a password in the address of a remote is shown as `***`.
+
 ## Logging (`--logs`)
 
-All events (key presses, screen changes, actions) and `tracing` macro calls are
+All events of the [debug log](#debug-log-f12) and `tracing` macro calls are
 written to a log file in a consistent format when `--logs` is provided.
 
 ```sh

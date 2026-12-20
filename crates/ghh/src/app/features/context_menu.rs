@@ -583,6 +583,7 @@ impl App {
         let Some(action) = menu.actions.get(menu.selected).copied() else {
             return;
         };
+        self.log_menu_entry(action);
         match action {
             ContextMenuAction::CopySelection => self.copy_selected_text(),
             ContextMenuAction::FindInDiff => self.open_diff_find(),

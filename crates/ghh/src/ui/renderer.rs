@@ -165,14 +165,19 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 /// layers cover earlier ones, so the order of the blocks is the stacking
 /// order.
 fn render_frame(frame: &mut Frame, app: &mut App) {
-    // Debugger overlay takes the whole screen.
-    if matches!(app.mode(), Mode::Debugger) {
+    // Debugger overlay takes the whole screen, also under its question.
+    if app.debug_log_shown() {
         super::screens::render_debugger(frame, app);
         render_text_selection(frame, app);
-        // This branch returns early, so it draws its help and its menu
-        // itself.
+        // This branch returns early, so it draws its popups itself.
+        if matches!(app.mode(), Mode::Confirm(..)) {
+            render_modal_overlay(frame, app.modal_popup_rect());
+        }
         if app.show_help {
             popups::render_help(frame, app, frame.area());
+        } else if let Mode::Confirm(action, yes_selected) = app.mode() {
+            let refs = super::helpers::ref_kinds(app);
+            popups::render_confirm_popup(frame, action, *yes_selected, frame.area(), &refs);
         }
         if let Some(menu_area) = app.context_menu_rect()
             && let Some(menu) = app.context_menu.as_ref()

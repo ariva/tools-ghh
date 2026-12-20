@@ -361,7 +361,7 @@ mod screen_tests {
         screen(&mut app, 120, 30);
         press(&mut app, KeyCode::Char('G'));
         let text = screen(&mut app, 120, 30).join("\n");
-        assert!(text.contains("q          quit"));
+        assert!(text.contains("that were selected when the shell was started"));
         assert!(!text.contains("── Move around ──"));
     }
 
@@ -476,7 +476,7 @@ mod screen_tests {
         press(&mut app, KeyCode::Char('h'));
         assert!(app.show_help, "h opens the help in the debugger");
         let text = screen(&mut app, 120, 30).join("\n");
-        assert!(text.contains(" Debugger Help "), "the popup is not drawn");
-        assert!(text.contains("c          clear log"));
+        assert!(text.contains(" Debug Log Help "), "the popup is not drawn");
+        assert!(text.contains("c          clear the log"));
     }
 }

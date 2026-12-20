@@ -733,7 +733,7 @@ impl App {
         if !said.is_empty() {
             self.status_message = Some(said.join(" "));
         }
-        // A line of the Debug screen (`D`), like "history loaded".
+        // A line of the debug log (`F12`), like "history loaded".
         let took = started.elapsed();
         tracing::info!("views restored in {:.2}s", took.as_secs_f64());
         self.push_perf_metric("startup.session.restore_late", took);

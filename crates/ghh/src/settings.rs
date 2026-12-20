@@ -263,6 +263,10 @@ pub struct LogSettings {
 /// Default trace log file path.
 pub const DEFAULT_LOG_PATH: &str = "/tmp/ghh/logs.txt";
 
+/// Events the debug log keeps: the default, the fewest and the most.
+pub const DEBUG_EVENTS: usize = 5000;
+pub const DEBUG_EVENTS_RANGE: std::ops::RangeInclusive<usize> = 2000..=20_000;
+
 /// Debug screen settings (`debug: {…}` object form).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -270,9 +274,12 @@ pub struct DebugSettings {
     /// Minimum trace level shown. Default INFO.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_level: Option<String>,
-    /// Show app events (KEY/SCRN/ACT rows). Default true.
+    /// Show app events (every row but the trace lines). Default true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_events: Option<bool>,
+    /// How many events the debug log keeps. Default `DEBUG_EVENTS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_events: Option<usize>,
 }
 
 /// `debug:` accepts the legacy plain level string or the full object.
@@ -281,7 +288,7 @@ pub struct DebugSettings {
 pub enum DebugSetting {
     /// `debug: "INFO"`: the level only.
     Level(String),
-    /// `debug: { log_level, log_events }`.
+    /// `debug: { log_level, log_events, max_events }`.
     Full(DebugSettings),
 }
 
@@ -524,7 +531,7 @@ impl RepoSettings {
             self.debug = Some(DebugSetting::Full(match debug {
                 DebugSetting::Level(level) => DebugSettings {
                     log_level: Some(level),
-                    log_events: None,
+                    ..Default::default()
                 },
                 DebugSetting::Full(debug) => debug,
             }));
@@ -549,6 +556,16 @@ impl RepoSettings {
             DebugSetting::Level(_) => None,
             DebugSetting::Full(debug) => debug.log_events,
         }
+    }
+
+    /// How many events the debug log keeps; a number outside the range
+    /// (a file written by hand) is the nearest one inside.
+    pub fn debug_max_events(&self) -> usize {
+        let set = match self.debug.as_ref() {
+            Some(DebugSetting::Full(debug)) => debug.max_events,
+            _ => None,
+        };
+        set.unwrap_or(DEBUG_EVENTS).clamp(*DEBUG_EVENTS_RANGE.start(), *DEBUG_EVENTS_RANGE.end())
     }
 
     /// `logs:` normalized to the object form.
@@ -829,16 +846,18 @@ pub fn known_repo_paths() -> Vec<String> {
 
 // ── what is written: only what differs from the inherited values ────────────
 
-/// `debug:` normalized to (level, show_events) with every default filled.
-fn debug_norm(setting: Option<&DebugSetting>) -> (String, bool) {
-    let (level, events) = match setting {
-        Some(DebugSetting::Level(level)) => (Some(level.as_str()), None),
-        Some(DebugSetting::Full(debug)) => (debug.log_level.as_deref(), debug.log_events),
-        None => (None, None),
+/// `debug:` normalized to (level, show_events, max_events) with every
+/// default filled.
+fn debug_norm(setting: Option<&DebugSetting>) -> (String, bool, usize) {
+    let (level, events, most) = match setting {
+        Some(DebugSetting::Level(level)) => (Some(level.as_str()), None, None),
+        Some(DebugSetting::Full(debug)) => (debug.log_level.as_deref(), debug.log_events, debug.max_events),
+        None => (None, None, None),
     };
     (
         level.unwrap_or("INFO").to_ascii_uppercase(),
         events.unwrap_or(true),
+        most.unwrap_or(DEBUG_EVENTS),
     )
 }
 
@@ -1315,9 +1334,12 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
       // "ERROR", case-insensitive. Default: "INFO". RUST_LOG, when set,
       // still limits what is captured at all.
       log_level: "INFO",
-      // Show app events (key presses, screen changes, actions) on the
-      // debug screen: true | false. Default: true.
+      // Show app events (keys, screens, status messages, loading times,
+      // actions) in the debug log: true | false. Default: true.
       log_events: true,
+      // How many events the debug log (F12) keeps, 2000 to 20000; the
+      // oldest go first. Default: 5000.
+      max_events: 5000,
     },
 
     // Trace log file. Either a plain path string or this object form:
@@ -2274,7 +2296,7 @@ mod tests {
         assert!(entry.short_name.is_some() && entry.path.is_some() && entry.origin.is_some());
         assert_eq!(entry.view.as_deref(), Some("focused"));
         assert_eq!(entry.show_details, Some(true));
-        assert_eq!(debug_norm(entry.debug.as_ref()), ("INFO".into(), true));
+        assert_eq!(debug_norm(entry.debug.as_ref()), ("INFO".into(), true, DEBUG_EVENTS));
         assert_eq!(
             logs_norm(entry.logs.as_ref()),
             (DEFAULT_LOG_PATH.into(), true, "INFO".into(), true)
@@ -2299,6 +2321,7 @@ mod tests {
             debug: Some(DebugSetting::Full(DebugSettings {
                 log_level: Some("INFO".into()),
                 log_events: Some(true),
+                max_events: Some(DEBUG_EVENTS),
             })),
             logs: Some(LogsSetting::Full(LogSettings {
                 path: Some(DEFAULT_LOG_PATH.into()),
@@ -2366,6 +2389,12 @@ mod tests {
         .unwrap();
         assert_eq!(new.debug_level(), None);
         assert_eq!(new.debug_events(), Some(false));
+        // The number of events kept stays in its range, whatever a file says.
+        let kept = |text: &str| json5::from_str::<RepoSettings>(text).unwrap().debug_max_events();
+        assert_eq!(kept("{ debug: 'INFO' }"), 5000);
+        assert_eq!(kept("{ debug: { max_events: 7000 } }"), 7000);
+        assert_eq!(kept("{ debug: { max_events: 10 } }"), 2000);
+        assert_eq!(kept("{ debug: { max_events: 900000 } }"), 20000);
         let logs = new.logs_normalized();
         assert_eq!(logs.path.as_deref(), Some("/tmp/y-{YYYY}.log"));
         assert_eq!(logs.log_level.as_deref(), Some("warn"));

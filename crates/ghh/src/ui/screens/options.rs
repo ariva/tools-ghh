@@ -294,7 +294,7 @@ fn about_lines(app: &App, view: &OptionsState) -> Vec<Line<'static>> {
                 "Loading" => "What ghh reads ahead, and how often it looks for changes made outside.",
                 "Looks" => "What the commit list and the first line show.",
                 "Layout" => "Sizes of the panes of every view and whether the panes beside a list are shown. Set by dragging a border and by v in each view; here they can be read, set by number, and put back: d on this line resets them all.",
-                "Diagnostics" => "The debug screen (D) and the log file.",
+                "Diagnostics" => "The debug log (F12) and the log file.",
                 _ => "Where the settings are kept, this repository, and ghh itself: version, build, author, source. For reading.",
             };
             vec![

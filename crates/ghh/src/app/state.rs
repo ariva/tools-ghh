@@ -258,6 +258,8 @@ pub struct App {
     pub(crate) hints_pane: (usize, crate::app::models::HintPane),
     /// First help line shown, when the text is longer than the popup.
     pub(crate) help_scroll: usize,
+    /// `/` in the help popup: what is searched for and what was found.
+    pub help_search: Option<crate::app::features::help_search::HelpSearch>,
     /// The open right-click menu.
     pub context_menu: Option<ContextMenuState>,
     /// The file the open menu is about (`features::context_menu`).
@@ -549,6 +551,7 @@ impl App {
             hints_page: 0,
             hints_pane: (1, crate::app::models::HintPane::List),
             help_scroll: 0,
+            help_search: None,
             context_menu: None,
             menu_file: None,
             menu_line: None,

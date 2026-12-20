@@ -189,7 +189,7 @@ mod style_tests {
         assert!(rows[0].starts_with("┌ Menu ─"), "{:?}", rows[0]);
         assert!(rows[1].starts_with("│ - 1 [Copy hash] "));
         assert!(rows[2].starts_with("│ - 2 [Copy author] "));
-        assert!(rows[4].starts_with("│ - 3 [Edit commit…] "), "{:?}", rows[4]);
+        assert!(rows[4].starts_with("│ - 3 [Edit commit…  e] "), "{:?}", rows[4]);
         let cell = |row: u16| &buffer[(4, row)];
         assert_eq!(cell(1).fg, Color::Yellow);
         assert_ne!(cell(1).bg, MUTED);

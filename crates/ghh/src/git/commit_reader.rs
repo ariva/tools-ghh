@@ -453,7 +453,7 @@ mod tests {
     /// by `GHH_COMPARE_REPO`; not part of `just check` (linux takes a
     /// minute):
     ///
-    ///   GHH_COMPARE_REPO=~/dev/ariva/to-test/linux.git \
+    ///   GHH_COMPARE_REPO=/path/to/linux.git \
     ///       cargo test --release both_readers_agree_on_a_whole_repository -- --ignored --nocapture
     #[test]
     #[ignore = "needs GHH_COMPARE_REPO; reads every commit of that repository twice"]

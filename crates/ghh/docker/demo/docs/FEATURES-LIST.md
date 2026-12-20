@@ -55,6 +55,6 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Your shell in a window over ghh](../../../../../docs/FEATURES.md#your-shell-in-a-window-over-ghh) | `!`, `Ctrl+\`, `Shift+PgUp` `Shift+PgDn` |  |
 | [A changed image is shown as a picture](../../../../../docs/FEATURES.md#a-changed-image-is-shown-as-a-picture) | `v`, `s` | yes |
 | [Earlier messages and names come back](../../../../../docs/FEATURES.md#earlier-messages-and-names-come-back) | `↑` `↓`, `Tab`, `Alt+p` `Alt+n` | yes |
-| [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?` |  |
+| [Every screen lists its own keys](../../../../../docs/FEATURES.md#every-screen-lists-its-own-keys) | `h` or `?`, then `/` |  |
 | [ghh starts where you left it](../../../../../docs/FEATURES.md#ghh-starts-where-you-left-it) |  |  |
 | [The features and the FAQ at the command line](../../../../../docs/FEATURES.md#the-features-and-the-faq-at-the-command-line) | `ghh features`, `ghh faq` |  |

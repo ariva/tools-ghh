@@ -1873,17 +1873,17 @@ mod tests {
         let json = r#"{
             "defaults": { "view": "focused", "show_details": true },
             "repos": {
-                "ariva-tools": {
-                    "short_name": "ariva-tools.git",
-                    "origin": "git@github.com-personal:ariva/ariva-tools.git",
+                "sample-repo": {
+                    "short_name": "sample-repo.git",
+                    "origin": "git@github.com:you/sample-repo.git",
                     "show_details": false
                 }
             }
         }"#;
         let file: SettingsFile = serde_json::from_str(json).unwrap();
         assert_eq!(file.defaults.view.as_deref(), Some("focused"));
-        assert_eq!(file.repos["ariva-tools"].show_details, Some(false));
-        assert!(file.repos["ariva-tools"].splits.is_none());
+        assert_eq!(file.repos["sample-repo"].show_details, Some(false));
+        assert!(file.repos["sample-repo"].splits.is_none());
     }
 
     #[test]
@@ -1892,7 +1892,7 @@ mod tests {
             // global defaults
             defaults: { view: 'graph', show_details: true, },
             repos: {
-                "ariva-tools": {
+                "sample-repo": {
                     /* block comment */
                     splits: { list_pct: 30, },
                 },
@@ -1900,7 +1900,7 @@ mod tests {
         }"#;
         let file: SettingsFile = json5::from_str(json5_text).unwrap();
         assert_eq!(file.defaults.view.as_deref(), Some("graph"));
-        assert_eq!(file.repos["ariva-tools"].splits.unwrap().list_pct, 30);
+        assert_eq!(file.repos["sample-repo"].splits.unwrap().list_pct, 30);
         // What the app writes must load back (JSON ⊂ JSON5).
         let written = serde_json::to_string_pretty(&file).unwrap();
         let reread: SettingsFile = json5::from_str(&written).unwrap();
@@ -2378,7 +2378,7 @@ mod tests {
             .unwrap()
             .and_hms_opt(14, 30, 5)
             .unwrap();
-        let expand = |spec: &str| expand_log_pattern(spec, &now, "ariva-tools", "a1b2c3d4");
+        let expand = |spec: &str| expand_log_pattern(spec, &now, "sample-repo", "a1b2c3d4");
         assert_eq!(
             expand("/tmp/ghh/logs-{YYYY-MM-DD-HH-SS}.txt"),
             "/tmp/ghh/logs-2026-08-10-14-05.txt"
@@ -2389,7 +2389,7 @@ mod tests {
         );
         assert_eq!(
             expand("/tmp/ghh/{REPO}-{HASH}-{YYYY-MM-DD}.log"),
-            "/tmp/ghh/ariva-tools-a1b2c3d4-2026-08-10.log"
+            "/tmp/ghh/sample-repo-a1b2c3d4-2026-08-10.log"
         );
         // No braces: unchanged. Unclosed brace: literal.
         assert_eq!(expand("/tmp/ghh/logs.txt"), "/tmp/ghh/logs.txt");
@@ -2424,12 +2424,12 @@ mod tests {
     #[test]
     fn short_name_from_urls() {
         assert_eq!(
-            short_name_of("git@github.com:ariva/ariva-tools.git"),
-            "ariva-tools.git"
+            short_name_of("git@github.com:you/sample-repo.git"),
+            "sample-repo.git"
         );
         assert_eq!(
-            short_name_of("https://github.com/ariva/ariva-tools.git"),
-            "ariva-tools.git"
+            short_name_of("https://github.com/you/sample-repo.git"),
+            "sample-repo.git"
         );
         assert_eq!(short_name_of("plain"), "plain");
     }

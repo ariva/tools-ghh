@@ -2168,11 +2168,12 @@ mod tests {
 mod perf_probe {
     //! Stage-cost benches, run explicitly (never in normal `cargo test`):
     //!   just bench          — synthetic fixtures, machine-independent
-    //!   just bench-repo     — stages against the big test repo (if present)
+    //!   just bench-repo     — stages against the repo named by GHH_BENCH_REPO
     use std::time::Instant;
 
-    /// A large local repository; the test is skipped where it is missing.
-    const BIG_REPO: &str = "/home/arunas/dev/ariva/repos/big-dummy-repo";
+    /// Names a large local repository; the test is skipped where it is
+    /// unset or missing.
+    const BIG_REPO_VAR: &str = "GHH_BENCH_REPO";
 
     fn synthetic_commits(len: usize) -> Vec<crate::git::CommitInfo> {
         // Linear chain with a merge every 10th commit back 5 — enough lane
@@ -2240,15 +2241,15 @@ mod perf_probe {
         assert_eq!(hits, 100_000);
     }
 
-    /// Real-repo stage costs; skipped when the big test repo is absent.
+    /// Real-repo stage costs; skipped when `GHH_BENCH_REPO` names no directory.
     #[test]
     #[ignore]
     fn perf_big_repo_stages() {
-        let repo = std::path::Path::new(BIG_REPO);
-        if !repo.is_dir() {
-            eprintln!("skip: {BIG_REPO} not present");
+        let Some(repo) = std::env::var_os(BIG_REPO_VAR).map(std::path::PathBuf::from).filter(|p| p.is_dir()) else {
+            eprintln!("skip: {BIG_REPO_VAR} names no directory");
             return;
-        }
+        };
+        let repo = repo.as_path();
         let t = Instant::now();
         let mut commits = super::load_commits(repo, super::CommitSort::Topo).unwrap();
         println!(

@@ -334,15 +334,40 @@ impl App {
                             mouse.row,
                         );
                         if on_close {
-                            self.show_help = false;
+                            self.close_help();
+                        } else if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                            && self.help_results().is_some()
+                        {
+                            self.click_in_help_results(mouse, popup);
                         }
                     }
-                    _ => self.show_help = false, // outside (or no rect): close
+                    _ => self.close_help(), // outside (or no rect): close
                 }
             }
             return false;
         }
         false
+    }
+
+    /// A click on a result of the search selects it, a double click is
+    /// Enter.
+    fn click_in_help_results(&mut self, mouse: MouseEvent, popup: Rect) {
+        let pane = crate::app::layout::help_text_pane(popup);
+        if mouse.row <= pane.y || mouse.row + 1 >= pane.bottom() {
+            return;
+        }
+        let now = Instant::now();
+        let double_click = self.last_left_click.take().is_some_and(|(last, column, row)| {
+            now.duration_since(last) <= DOUBLE_CLICK_INTERVAL
+                && row == mouse.row
+                && column.abs_diff(mouse.column) <= 1
+        });
+        if self.click_help_result(usize::from(mouse.row - pane.y - 1)) {
+            match double_click {
+                true => self.open_help_result(),
+                false => self.last_left_click = Some((now, mouse.column, mouse.row)),
+            }
+        }
     }
 
     /// Multiline editor popups: Save/Cancel buttons, outside = escape.

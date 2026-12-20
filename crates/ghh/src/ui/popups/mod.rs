@@ -16,7 +16,7 @@ pub use choice::render_choice_popup;
 pub use confirm::render_confirm_popup;
 pub use context_menu::render_context_menu;
 pub use edit::render_edit_popup;
-pub use help::render_help_popup;
+pub use help::render_help;
 pub use search::render_search_popup;
 pub use shell::render_shell_popup;
 pub use squash_msg::render_multiline_editor_popup;

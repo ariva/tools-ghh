@@ -14,6 +14,9 @@ impl App {
         if self.shell_has_input() {
             return self.paste_shell(&text);
         }
+        if self.help_typing() {
+            return self.paste_help_search(&text);
+        }
         if self.go_typing() {
             return self.paste_go(&text);
         }
@@ -82,7 +85,7 @@ impl App {
     /// Asked before the clipboard is read, so Ctrl+V elsewhere costs nothing
     /// and says nothing.
     pub fn can_paste_here(&self) -> bool {
-        if self.go_typing() || self.diff_find_typing() || self.file_find_typing() {
+        if self.help_typing() || self.go_typing() || self.diff_find_typing() || self.file_find_typing() {
             return true;
         }
         match self.mode() {

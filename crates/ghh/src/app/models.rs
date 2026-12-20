@@ -862,11 +862,11 @@ impl ContextMenuAction {
             Self::GotoMergeCommit => "Go to merge commit  m",
             Self::DrillIntoMerge => "Drill into merge  \\",
             Self::ShowRefsHere => "Branches / tags at this commit",
-            Self::NewBranchHere => "New branch here\u{2026} (B)",
-            Self::NewTagHere => "New tag here\u{2026} (T)",
-            Self::PushUpToHere => "Push the branch up to here\u{2026} (w)",
-            Self::EditCommit => "Edit commit\u{2026}",
-            Self::SquashFromHere => "Squash from here\u{2026}",
+            Self::NewBranchHere => "New branch here\u{2026}  B",
+            Self::NewTagHere => "New tag here\u{2026}  T",
+            Self::PushUpToHere => "Push the branch up to here\u{2026}  w",
+            Self::EditCommit => "Edit commit\u{2026}  e",
+            Self::SquashFromHere => "Squash from here\u{2026}  C",
             Self::PutStagedInto => "Put the staged changes into this commit\u{2026}  A",
             Self::Pull => "Pull into the current branch  F",
             Self::RevertCommit => "Revert commit\u{2026}  R",
@@ -1358,9 +1358,9 @@ mod menu_and_view_tests {
         // The labels name the key that does the same from the list.
         assert!(GotoMergeCommit.label(true).ends_with(" m"));
         assert!(DrillIntoMerge.label(true).ends_with("\\"));
-        assert!(NewBranchHere.label(true).ends_with("(B)"));
-        assert!(NewTagHere.label(true).ends_with("(T)"));
-        assert!(PushUpToHere.label(true).ends_with("(w)"));
+        assert!(NewBranchHere.label(true).ends_with("  B"));
+        assert!(NewTagHere.label(true).ends_with("  T"));
+        assert!(PushUpToHere.label(true).ends_with("  w"));
         assert!(Pull.label(true).ends_with(" F"));
         assert!(PickCommit.label(true).ends_with(" c"));
         assert!(RevertCommit.label(true).ends_with(" R"));

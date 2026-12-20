@@ -172,13 +172,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         // This branch returns early, so it draws its help and its menu
         // itself.
         if app.show_help {
-            popups::render_help_popup(
-                frame,
-                app.help_title(),
-                &app.help_lines(),
-                app.help_scroll,
-                frame.area(),
-            );
+            popups::render_help(frame, app, frame.area());
         }
         if let Some(menu_area) = app.context_menu_rect()
             && let Some(menu) = app.context_menu.as_ref()
@@ -198,13 +192,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         // This branch returns early, so it must draw the help overlay itself
         // (the [ Help ] button sets show_help while the popup is open).
         if app.show_help {
-            popups::render_help_popup(
-                frame,
-                app.help_title(),
-                &app.help_lines(),
-                app.help_scroll,
-                frame.area(),
-            );
+            popups::render_help(frame, app, frame.area());
         } else {
             popups::render_search_popup(frame, app, frame.area());
         }
@@ -382,13 +370,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         popups::render_switched_popup(frame, notice, &app.repo_name, area);
     }
     if app.show_help && app.context_menu.is_none() {
-        popups::render_help_popup(
-            frame,
-            app.help_title(),
-            &app.help_lines(),
-            app.help_scroll,
-            area,
-        );
+        popups::render_help(frame, app, area);
     }
 
     if let Some(menu_area) = app.context_menu_rect()

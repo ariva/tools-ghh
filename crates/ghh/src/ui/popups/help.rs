@@ -1,6 +1,9 @@
 //! Help popup: the key list of the active screen, scrollable when it is
 //! longer than the popup, with close controls.
 
+use crate::app::App;
+use crate::app::features::help_search::{HelpSearch, ResultRow};
+use crate::ui::helpers::{MUTED, cursor_spans, highlight_spans};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -12,35 +15,137 @@ use ratatui::{
 /// Narrowest popup that holds `[ OK ]` and `[X]` inside its borders.
 const HELP_MIN_WIDTH: u16 = 10;
 
-/// Draws the help popup: `items` are its lines, top to bottom, `scroll`
-/// the first one shown (a value past the end is brought back here). The
-/// rectangle and the zones of `[X]` and `[ OK ]` come from the layout
-/// helpers the mouse is tested against.
-pub fn render_help_popup(
-    frame: &mut Frame,
-    title: &str,
-    items: &[String],
+/// Lowest one: both borders and the row of `[ OK ]`.
+const HELP_MIN_HEIGHT: u16 = 3;
+
+/// What stands in the popup beside its title.
+struct Content<'a> {
+    title: String,
+    /// Rows of text, as many as there are.
+    lines: Vec<Line<'a>>,
+    /// The first of them shown; one past the end is brought back.
     scroll: usize,
-    area: Rect,
-) {
-    let popup = crate::app::layout::help_popup_rect_in(items.len(), area);
-    // Too narrow for [ OK ] and [X] (a terminal under 16 columns): they
-    // would be drawn outside the buffer and panic, so nothing is drawn.
-    if popup.width < HELP_MIN_WIDTH {
+    /// What the keys do, in the title: when there is more than fits, and
+    /// always.
+    hints: (&'a str, &'a str),
+    /// The search, on the lower border.
+    find: Option<Line<'a>>,
+}
+
+/// Draws the help popup: the help of the mode, a page a search led to, or
+/// what the search found.
+pub fn render_help(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(popup) = app.help_popup_rect().map(|popup| popup.intersection(area)) else {
+        return;
+    };
+    let search = app.help_search.as_ref();
+    let find = search.map(|search| find_line(search, popup.width));
+    let width = usize::from(popup.width.saturating_sub(4));
+    let content = if let Some(search) = app.help_results() {
+        let rows = search.rows(width);
+        let height = usize::from(crate::app::layout::help_text_pane(popup).height.saturating_sub(2));
+        let count = search.count().unwrap_or(0);
+        Content {
+            title: match count {
+                0 => format!("{}: nothing found", app.help_title()),
+                _ => format!("{}: {count} found", app.help_title()),
+            },
+            scroll: search.first_row(rows.len(), height),
+            lines: match count {
+                0 => nothing_found(&search.text),
+                _ => rows.into_iter().map(result_line).collect(),
+            },
+            hints: if search.typing { ("", "") } else { ("j/k", "Enter: show in the help") },
+            find,
+        }
+    } else {
+        let marked = app.help_page().map(|(.., lines)| lines).unwrap_or_default();
+        // A question is the heading of its answer.
+        let mark = if app.help_page_is_answer() { heading() } else { Style::default().fg(Color::Yellow) };
+        Content {
+            title: app.help_title(),
+            lines: (app.help_lines().into_iter().enumerate())
+                .map(|(at, line)| help_line(&line, marked.contains(&at).then_some(mark)))
+                .collect(),
+            scroll: app.help_scroll,
+            hints: ("j/k, PgUp/PgDn: scroll", if marked.is_empty() && search.is_none() { "/: find" } else { "Esc: back" }),
+            find,
+        }
+    };
+    draw_popup(frame, popup, content);
+}
+
+/// Section dividers, and the question over an answer.
+fn heading() -> Style {
+    Style::default().fg(Color::LightCyan).add_modifier(Modifier::BOLD)
+}
+
+/// A line of a help text. Section dividers (see app/features/help.rs)
+/// stand out from the keys, and so does what a search led to: `mark`.
+fn help_line(text: &str, mark: Option<Style>) -> Line<'static> {
+    let style = if text.starts_with('─') { heading() } else { mark.unwrap_or_default() };
+    Line::from(vec![Span::raw("  "), Span::styled(text.to_string(), style)])
+}
+
+/// A row of the results: the selected one bold, the words found marked.
+fn result_line(row: ResultRow) -> Line<'static> {
+    let base = match (row.result, row.selected) {
+        (None, _) => heading(),
+        (_, true) => Style::default().add_modifier(Modifier::BOLD),
+        _ => Style::default(),
+    };
+    Line::from(highlight_spans(&row.text, base, base.fg(Color::Yellow), &row.marks))
+}
+
+/// What is said when there is no result.
+fn nothing_found(text: &str) -> Vec<Line<'static>> {
+    vec![
+        Line::from(format!("  Nothing about \"{}\" in the help, the menu", text.trim())),
+        Line::from("  or the FAQ."),
+        Line::from("  A key: key:D, key:space, key:ctrl+f.  Esc clears the search."),
+    ]
+}
+
+/// The search on the lower border, like the find bar of a diff.
+fn find_line(search: &HelpSearch, width: u16) -> Line<'static> {
+    const LABEL: &str = " find: ";
+    const HINT: &str = " Enter: keep  Esc: back ";
+    let said = Style::default().fg(if search.count() == Some(0) { Color::Red } else { Color::Yellow });
+    let mut spans = vec![Span::styled(LABEL, said)];
+    if search.typing {
+        let room = usize::from(width).saturating_sub(2 + LABEL.len() + HINT.len()).max(4);
+        spans.extend(cursor_spans(&search.text, search.cursor, room, Style::default()));
+        spans.push(Span::styled(HINT, Style::default().fg(MUTED)));
+    } else {
+        spans.push(Span::raw(format!("{} ", search.text)));
+    }
+    Line::from(spans)
+}
+
+/// Draws `content` into `popup`. The zones of `[X]` and `[ OK ]` come from
+/// the layout helpers the mouse is tested against.
+fn draw_popup(frame: &mut Frame, popup: Rect, content: Content) {
+    // Too small for [ OK ] and [X]: they would be drawn outside the buffer
+    // and panic, so nothing is drawn.
+    if popup.width < HELP_MIN_WIDTH || popup.height < HELP_MIN_HEIGHT {
         return;
     }
     frame.render_widget(Clear, popup);
 
     // Clamped here too: the terminal may have grown since the last key.
-    let max_scroll = crate::app::layout::help_max_scroll(items.len(), popup);
-    let scroll = scroll.min(max_scroll);
-    let title = if max_scroll > 0 {
-        format!(" {title} (j/k, PgUp/PgDn: scroll) ")
-    } else {
-        format!(" {title} ")
+    let max_scroll = crate::app::layout::help_max_scroll(content.lines.len(), popup);
+    let scroll = content.scroll.min(max_scroll);
+    let hints: Vec<&str> = [(max_scroll > 0, content.hints.0), (true, content.hints.1)]
+        .into_iter()
+        .filter(|(shown, hint)| *shown && !hint.is_empty())
+        .map(|(_, hint)| hint)
+        .collect();
+    let title = match hints.is_empty() {
+        true => format!(" {} ", content.title),
+        false => format!(" {} ({}) ", content.title, hints.join(", ")),
     };
 
-    let block = Block::default()
+    let mut block = Block::default()
         .title(title)
         .borders(Borders::ALL)
         .border_style(
@@ -48,21 +153,9 @@ pub fn render_help_popup(
                 .fg(Color::LightCyan)
                 .add_modifier(Modifier::BOLD),
         );
-
-    let lines: Vec<Line<'static>> = items
-        .iter()
-        .map(|item| {
-            // Section dividers (see app/features/help.rs) stand out from the keys.
-            let style = if item.starts_with('─') {
-                Style::default()
-                    .fg(Color::LightCyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            Line::from(vec![Span::raw("  "), Span::styled(item.clone(), style)])
-        })
-        .collect();
+    if let Some(find) = content.find {
+        block = block.title_bottom(find);
+    }
 
     frame.render_widget(block, popup);
     // The text keeps clear of the blank row and the [ OK ] row below it.
@@ -74,7 +167,7 @@ pub fn render_help_popup(
         pane.height.saturating_sub(2),
     );
     frame.render_widget(
-        Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        Paragraph::new(content.lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
         text,
     );
     if max_scroll > 0 {
@@ -112,8 +205,20 @@ pub fn render_help_popup(
 
 #[cfg(test)]
 mod tests {
-    use super::render_help_popup;
+    use super::{Content, draw_popup, help_line};
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+    /// The popup with these lines, as `render_help` draws them.
+    fn draw_lines(frame: &mut ratatui::Frame, title: &str, items: &[String], scroll: usize, area: Rect) {
+        let content = Content {
+            title: title.to_string(),
+            lines: items.iter().map(|line| help_line(line, None)).collect(),
+            scroll,
+            hints: ("j/k, PgUp/PgDn: scroll", ""),
+            find: None,
+        };
+        draw_popup(frame, crate::app::layout::help_popup_rect_in(items.len(), area), content);
+    }
 
     /// [X] and [ OK ] draw exactly on the zones the mouse hit-test uses
     /// (drift catcher, same idea as the search popup's).
@@ -124,7 +229,7 @@ mod tests {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_help_popup(frame, "Search Help", &items, 0, area))
+            .draw(|frame| draw_lines(frame, "Search Help", &items, 0, area))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let find = |needle: &str| -> (u16, u16) {
@@ -158,7 +263,7 @@ mod tests {
         let area = Rect::new(0, 0, 80, 24);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         terminal
-            .draw(|frame| render_help_popup(frame, "Help", items, scroll, area))
+            .draw(|frame| draw_lines(frame, "Help", items, scroll, area))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..24u16)
@@ -228,7 +333,7 @@ mod screen_tests {
         let mut app = list_help("help-draw-list");
         let rows = screen(&mut app, 120, 30);
         let text = rows.join("\n");
-        assert!(text.contains(" Commit List Help (j/k, PgUp/PgDn: scroll) "));
+        assert!(text.contains(" Commit List Help (j/k, PgUp/PgDn: scroll, /: find) "));
         assert!(text.contains("── Move around ──"));
         assert!(text.contains("j/k, ↑/↓   navigate commits"));
         assert!(text.contains("[X]") && text.contains("[ OK ]"));
@@ -305,12 +410,23 @@ mod screen_tests {
         }
     }
 
+    /// On 80 columns no line of the help is cut.
+    #[test]
+    fn help_is_whole_on_a_terminal_of_80_columns() {
+        let mut app = list_help("help-draw-80");
+        for (at, line) in app.help_lines().into_iter().enumerate() {
+            app.help_scroll = at;
+            let text = screen(&mut app, 80, 24).join("\n");
+            assert!(text.contains(&line), "{line:?}");
+        }
+    }
+
     /// As the search popup does (`popup_survives_tiny_terminals`): on a
     /// terminal too narrow for its buttons the help is not drawn, and
     /// nothing panics.
     #[test]
     fn help_is_not_drawn_on_terminals_narrower_than_its_buttons() {
-        for (width, height) in [(15, 5), (9, 5), (3, 3), (1, 1)] {
+        for (width, height) in [(9, 5), (3, 3), (1, 1)] {
             draw_help_at(width, height);
             let mut app = list_help("help-draw-narrow");
             let text = screen(&mut app, width, height).join("\n");

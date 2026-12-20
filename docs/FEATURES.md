@@ -468,9 +468,9 @@ What you typed as commit messages, branch names and tag names is remembered per 
 
 ### Every screen lists its own keys
 
-Keys: `h` or `?`
+Keys: `h` or `?`, then `/`
 
-`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch. Text is selected by dragging and copied with `Ctrl+C`; a right click (or `.`) opens the menu of what is under it, with that list's keys as entries and "Copy details" on a details pane.
+`h` opens the keys of the screen you are in, in sections; it scrolls when the terminal is short. `/` in it finds an action or a key, here, in the other views, in the menus and in the FAQ. The first line of the screen shows the most used keys all the time. The mouse works everywhere as well: a click selects, the wheel scrolls, and a double click on a row presses that list's main key — open a merge, stage a file, switch to a branch. Text is selected by dragging and copied with `Ctrl+C`; a right click (or `.`) opens the menu of what is under it, with that list's keys as entries and "Copy details" on a details pane.
 
 <p><img src="assets/features/help.png" alt="The help of the commit list" width="860"></p>
 

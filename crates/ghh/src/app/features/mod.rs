@@ -12,6 +12,7 @@ pub mod go;
 pub mod diff_preload;
 pub mod edit;
 pub mod help;
+pub mod help_search;
 pub mod line_origin;
 pub mod history_load;
 pub mod input_history;

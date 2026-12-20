@@ -28,7 +28,7 @@ just run ~/some/repo  # run from source
 just install          # cargo install --path crates/ghh --force --locked -> ~/.cargo/bin/ghh
 
 just bench            # synthetic graph-engine and search benches
-just bench-repo       # stage costs against a big local repository (skips if absent)
+just bench-repo       # stage costs against the repository in GHH_BENCH_REPO (skips if unset)
 just bench-e2e        # release build driven by --auto on that repository, prints --stats
 
 just features         # record the feature pictures and write docs/FEATURES.md (needs Docker)
@@ -40,8 +40,8 @@ just demo             # record docs/assets/demo.gif (needs Docker), see below
 
 `just check` must pass before a commit.
 
-`bench-repo` and `bench-e2e` expect a large repository at a path
-written in the test and in the `justfile`; change it to one you have.
+`bench-repo` and `bench-e2e` take a large repository from the environment:
+`GHH_BENCH_REPO=/path/to/big-repo just bench-repo`.
 
 ## Layout
 

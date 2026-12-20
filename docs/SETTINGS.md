@@ -194,13 +194,13 @@ Global `~/.config/ghh/ghh-settings.json`:
 }
 ```
 
-One repo, `~/.config/ghh/repos/ariva-tools-3fa9c1d2.json`:
+One repo, `~/.config/ghh/repos/sample-repo-3fa9c1d2.json`:
 
 ```json5
 {
-  short_name: "ariva-tools.git",
-  path: "/home/arunas/dev/ariva/tools/ariva-tools",
-  origin: "git@github.com-personal:ariva/ariva-tools.git",
+  short_name: "sample-repo.git",
+  path: "/home/you/dev/sample-repo",
+  origin: "git@github.com:you/sample-repo.git",
   show_details: false, // this repo starts with the pane closed
   splits: { list_pct: 30, diff_info_pct: 40, details_height: 8 },
 }

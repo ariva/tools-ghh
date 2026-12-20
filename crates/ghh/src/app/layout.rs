@@ -765,8 +765,12 @@ impl App {
         if !self.show_help {
             return None;
         }
+        // The help it was opened with, also on another page: the popup
+        // keeps its size while one types. A short help grows once, or
+        // there would be room for few results.
+        let least = if self.help_search.is_some() { 30 } else { 0 };
         Some(help_popup_rect_in(
-            self.help_lines().len(),
+            self.own_help_lines().len().max(least),
             Self::screen_area()?,
         ))
     }
@@ -1470,7 +1474,9 @@ pub const OR_BUTTON_WIDTH: u16 = 6;
 /// Help popup rect for a given line count — ONE source for renderer and
 /// hit-testing (same lesson as the search popup's off-by-one clicks).
 pub fn help_popup_rect_in(lines: usize, area: Rect) -> Rect {
-    let width = area.width * 64 / 100;
+    // At least what the longest line needs (71 and the margins; a test
+    // keeps them so): the text is not wrapped.
+    let width = (area.width * 64 / 100).max(area.width.min(76));
     let height = (lines as u16 + 4).max(8).min(area.height.saturating_sub(2));
     Rect::new(
         area.x + area.width.saturating_sub(width) / 2,

@@ -1,5 +1,5 @@
 # GIT Handy Helper
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Compare](#compare-two-commits-or-branches) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Views](#views-1--6) · [Find PR merge](#find-the-pr-merge-of-any-commit-m) · [Move commit](#move-a-commit-up-or-down-e) · [Files column](#changed-files-beside-the-diff) · [Uncommitted changes](#uncommitted-changes-row-0) · [Outside changes](#changes-made-outside-ghh-r) · [Branches and tags](#branches-and-tags-b-t) · [Compare](#compare-two-commits-or-branches) · [Message editor](#message-editor) · [Stashes](#browse-stashes-s) · [Reflog](#reflog-6) · [Start where you left](#start-where-you-left) · [Shell](#shell-) · [Search in a merge view](#search-inside-a-merge-view) · [File search](#file-search-on-a-large-repository) · [Search by code](#search-by-code) · [Search](#search-clearing-an-input-field) · [Search in the help](#search-in-the-help-) · [FAQ command](#faq-at-the-command-line-ghh-faq) · [Documentation](#documentation) · [Logging](#logging---logs) · [Automation](#automation) · [Some stats](#ghh-on-the-linux-kernel-some-stats) · [All Features](docs/FEATURES.md) · [License](#license)
 
 `ghh` (git handy helper) is `gitk` on steroids, in the terminal, and faster:
 a keyboard-driven UI, responsive within milliseconds, for browsing,
@@ -1392,21 +1392,21 @@ last on top, and opens another one without leaving ghh:
 
 ```text
 │ ghh │ 1 List  2 Branches  3 Tags  4 Staging  5 Stashes  6 Reflog  i Repos  u Undo  o Options  │  h/?: help  Enter: open  a: add  …›
-┌ Repositories (3) ──────────────────────────────────────────────┐┌ develop · last 30 commits ───────────────┐
-│ !* tools-ghh   main      just now   ~/dev/ariva/repos/tools-ghh ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
-│> !  ariva-tools develop   3 h ago    ~/dev/ariva-tools           ││  9f8e7d6 2026-12-04 11:02 You  add the… │
-│     scratch-a   missing   12 d ago   /tmp/scratch-a              │└─────────────────────────────────────────┘
-│                                                                  │┌ Files [2] ────┐┌ Changes ───────────────┐
-│                                                                  ││>M src/a.rs +3 ││ commit a1b2c3d  You  … │
-│                                                                  ││ M src/b.rs +1 ││ diff --git a/src/a.rs… │
-└──────────────────────────────────────────────────────────────────┘└───────────────┘└────────────────────────┘
-┌ Details · ariva-tools ───────────────────────────────────────────────────────────────────────────────────────┐
-│Path           /home/you/dev/ariva-tools                                                                      │
-│On             develop                                                                                        │
-│Origin         git@github.com:you/ariva-tools.git                                                             │
-│Shells         1 open                                                                                         │
-│Last accessed  2026-12-05 19:02 (3 h ago)                                                                     │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Repositories (3) ──────────────────────────────────────────────┐┌ develop · last 30 commits ──────────────┐
+│ !* tools-ghh   main      just now   ~/dev/tools-ghh            ││  a1b2c3d 2026-12-05 18:40 You  fix the… │
+│> !  sample-repo develop   3 h ago    ~/dev/sample-repo         ││  9f8e7d6 2026-12-04 11:02 You  add the… │
+│     scratch-a   missing   12 d ago   /tmp/scratch-a            │└─────────────────────────────────────────┘
+│                                                                │┌ Files [2] ────┐┌ Changes ───────────────┐
+│                                                                ││>M src/a.rs +3 ││ commit a1b2c3d  You  … │
+│                                                                ││ M src/b.rs +1 ││ diff --git a/src/a.rs… │
+└────────────────────────────────────────────────────────────────┘└───────────────┘└────────────────────────┘
+┌ Details · sample-repo ────────────────────────────────────────────────────────────────────────────────────┐
+│Path           /home/you/dev/sample-repo                                                                   │
+│On             develop                                                                                     │
+│Origin         git@github.com:you/sample-repo.git                                                          │
+│Shells         1 open                                                                                      │
+│Last accessed  2026-12-05 19:02 (3 h ago)                                                                  │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 | Key | Does |
@@ -1917,6 +1917,46 @@ Print runtime, event-loop, rendering, commit-count, and application timing stati
 ```sh
 ghh --stats
 ```
+
+## Search in the help (`/`)
+
+`h` or `?` opens the help of the view or popup you are in (`F1` in the
+message editors). `/` there finds an action or a key:
+
+```text
+┌ Commit List Help: 30 found ───────────────────────────────────────────[X]┐
+│  ── In this view ──                                                      │
+│> D          delete the selected commit from the branch: the commits      │
+│             above it are applied again without it (asks first, No        │
+│             …                                                            │
+│             menu (.): Delete commit…                                     │
+│  b / t      branches / tags: list, switch, create, rename, delete        │
+│  ── Other views ──                                                       │
+│  d          Branches and Tags: delete the local branch (asks; DANGER...  │
+│  d          Staging: delete the untracked file or folder under the c...  │
+│  ── FAQ ──                                                               │
+│  1.63       How do I delete a commit?                                    │
+│                                                                          │
+│ [ OK ]                                                                   │
+└ find: delete  Enter: keep  Esc: back ────────────────────────────────────┘
+```
+
+First what this view has, then the other views (each result names its
+view), then the questions of the [FAQ](docs/FAQ.md). The selected result is
+shown whole, with its entry in the menu (`.`) of the pane you came from. An
+action that has no key is found too: `menu (.)` stands in place of the key.
+
+| Typed | Finds |
+|---|---|
+| `delete commit` | every word must be there, in any order; case does not count |
+| `D`, `space`, `f5` | a key: its entries first. A letter keeps its case |
+| `key:D`, `key:ctrl+f`, `key:/ diff` | only entries of that key; more words narrow them |
+| `blame`, `checkout`, `amend`, `remove` | words of other tools: what ghh calls it |
+
+`Enter`, `↑` and `↓` end the typing and keep the results: then `j` / `k`
+select, `Enter` or a double click shows the result at its place in its help
+(a question: the answer), `Esc` goes back, one step at a time, and `/` types
+again. `Enter` does not run the action.
 
 ## FAQ at the command line (`ghh faq`)
 

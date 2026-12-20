@@ -242,9 +242,12 @@ impl App {
             }
             return false;
         }
-        // Help: its close keys close it, the list keys scroll it, any other
-        // key is swallowed.
+        // Help: its close keys close it, the list keys scroll it, `/`
+        // searches it, any other key is swallowed.
         if self.show_help {
+            if self.handle_help_search(key) {
+                return false;
+            }
             match key.code {
                 KeyCode::Char('h')
                 | KeyCode::Char('?')
@@ -254,7 +257,7 @@ impl App {
                 | KeyCode::Esc
                 | KeyCode::Tab
                 | KeyCode::BackTab => {
-                    self.show_help = false;
+                    self.close_help();
                 }
                 // Text longer than the popup: the list keys scroll it.
                 KeyCode::Down | KeyCode::Char('j') => self.scroll_help(1, 0),
@@ -1400,7 +1403,6 @@ mod help_tests {
             KeyCode::Char('e'),
             KeyCode::Char('C'),
             KeyCode::Char('D'),
-            KeyCode::Char('/'),
             KeyCode::Char('l'),
             KeyCode::Char('.'),
             KeyCode::Char(' '),

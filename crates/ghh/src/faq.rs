@@ -141,7 +141,7 @@ pub fn matching(sections: Vec<Section>, words: &[String]) -> Vec<Section> {
 }
 
 /// Greedy word wrap; a word longer than `width` gets a line of its own.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {
@@ -202,6 +202,11 @@ pub fn render_json(sections: &[Section]) -> String {
         })
         .collect();
     serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Every question, for the search of the help popup.
+pub(crate) fn questions() -> Vec<Row> {
+    parse(SOURCE).into_iter().flat_map(|section| section.rows).collect()
 }
 
 /// Print the FAQ rows that pass `words` and `keys` (each key is one more

@@ -65,14 +65,14 @@ install *args:
 bench:
     RUSTC_WRAPPER= cargo test --release bench_engines_and_search_synthetic -- --ignored --nocapture
 
-# Stage costs against the big local test repo (skips if absent).
+# Stage costs against the large repository named by GHH_BENCH_REPO (skips if unset or absent).
 bench-repo:
     RUSTC_WRAPPER= cargo test --release perf_big_repo_stages -- --ignored --nocapture
 
-# End-to-end on the big test repo: load, jump bottom/top, search, filter; prints --stats.
+# End-to-end on the repository named by GHH_BENCH_REPO: load, jump bottom/top, search, filter; prints --stats.
 bench-e2e:
     RUSTC_WRAPPER= cargo build --release
-    script -qec "./target/release/ghh --path /home/arunas/dev/ariva/repos/big-dummy-repo --auto 'SLEEP 6000,SLEEP 200,SLEEP 200,SLEEP 200,UPPER_G,SLEEP 300,LOWER_G,SLASH,LOWER_F,LOWER_I,LOWER_X,ENTER,SLEEP 400,LOWER_Z,SLEEP 300,LOWER_Q' --stats" /tmp/ghh-bench-e2e.log > /dev/null
+    script -qec "./target/release/ghh --path ${GHH_BENCH_REPO:?set it to a large repository} --auto 'SLEEP 6000,SLEEP 200,SLEEP 200,SLEEP 200,UPPER_G,SLEEP 300,LOWER_G,SLASH,LOWER_F,LOWER_I,LOWER_X,ENTER,SLEEP 400,LOWER_Z,SLEEP 300,LOWER_Q' --stats" /tmp/ghh-bench-e2e.log > /dev/null
     @grep -aE "ms=" /tmp/ghh-bench-e2e.log | grep -avE "count=0" | sort -u | tail -30
 
 # Recordings for the documentation (Docker + VHS; crates/ghh/docker/demo/). The image builds the

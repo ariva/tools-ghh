@@ -28,7 +28,7 @@ pub fn render_multiline_editor_popup(
     // walk through earlier messages is (`App::editor_offer`).
     offer: &crate::app::features::input_history::Offer,
 ) {
-    let popup = crate::app::layout::multiline_editor_popup_rect_in(editor.lines.len(), area);
+    let popup = crate::app::layout::multiline_editor_popup_rect_in(editor.lines.len(), offer.code, area);
     frame.render_widget(Clear, popup);
 
     let mode_label = if editor.insert_mode {
@@ -66,7 +66,7 @@ pub fn render_multiline_editor_popup(
             Span::raw(":new line  "),
             Span::styled("Ctrl+Shift+Enter", Style::default().fg(Color::Green)),
             Span::raw(format!(" or Ctrl+S:{button}  ")),
-            Span::styled("Tab", Style::default().fg(Color::Cyan)),
+            Span::styled(if offer.code { "Shift+Tab" } else { "Tab" }, Style::default().fg(Color::Cyan)),
             Span::raw(":Save/Cancel  "),
             Span::styled("Esc", Style::default().fg(Color::Yellow)),
             Span::raw(":view only  "),
@@ -132,7 +132,8 @@ pub fn render_multiline_editor_popup(
             break;
         }
 
-        let raw = &editor.lines[line_idx];
+        // A tab is one character: one cell, and one that can be seen.
+        let raw = &editor.lines[line_idx].replace('\t', "\u{2192}");
         let is_current = line_idx == editor.cursor_line;
 
         // The cursor line scrolls sideways to keep the cursor in sight;
@@ -156,7 +157,7 @@ pub fn render_multiline_editor_popup(
                 String::new()
             };
 
-            let is_comment = raw.starts_with('#');
+            let is_comment = !offer.code && raw.starts_with('#');
             let text_style = if is_comment {
                 Style::default()
                     .fg(crate::ui::helpers::MUTED)
@@ -182,7 +183,7 @@ pub fn render_multiline_editor_popup(
                 },
             );
         } else {
-            let is_comment = raw.starts_with('#');
+            let is_comment = !offer.code && raw.starts_with('#');
             let style = if is_comment {
                 Style::default()
                     .fg(crate::ui::helpers::MUTED)

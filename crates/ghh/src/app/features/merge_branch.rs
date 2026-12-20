@@ -580,8 +580,9 @@ mod tests {
         ask(&mut app, RefGroup::Local, "main");
         choose(&mut app, 0);
         assert_eq!(app.ref_choice.as_ref().unwrap().title, "Merge main into topic: conflict");
+        assert!(labels(&app)[0].starts_with("Resolve them"), "{:?}", labels(&app));
         assert!(labels(&app)[1].starts_with("Abort the merge   (everything"), "{:?}", labels(&app));
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
         assert_eq!(
             app.unfinished_notice().unwrap(),
             "Merge main into topic is unfinished (stopped on a conflict). F: continue or abort"
@@ -604,6 +605,7 @@ mod tests {
         run(&dir, &["add", "b.txt"]);
         press(&mut again, KeyCode::Esc);
         press(&mut again, KeyCode::Char('M'));
+        assert!(labels(&again)[0].starts_with("Continue"), "{:?}", labels(&again));
         choose(&mut again, 0);
         assert!(status(&again).starts_with("Merged main into topic: 1 commit"), "{}", status(&again));
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "both\n");

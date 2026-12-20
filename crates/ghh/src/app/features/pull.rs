@@ -19,7 +19,7 @@
 
 use crate::app::App;
 use crate::app::features::merge_branch::{Mine, NOT_SHARED, coming_in, explained, merge_help, rebase_help};
-use crate::app::features::ref_actions::{ChoiceAction, RefChoice, RefOp, option};
+use crate::app::features::ref_actions::{ChoiceAction, ChoiceOption, RefChoice, RefOp, option};
 use crate::app::features::remote_actions::NetDone;
 use crate::app::features::undo::{UndoAction, Work};
 use crate::app::models::{ConfirmAction, Mode};
@@ -215,9 +215,28 @@ pub(crate) fn conflict_lines(files: &[String]) -> Vec<String> {
     };
     vec![
         format!("In conflict: {}{more}", shown.join(", ")),
-        "Resolve them in your editor, then mark each".into(),
+        "Resolve them here, or in your editor and mark each".into(),
         "resolved in staging (4, Space).".into(),
     ]
+}
+
+/// The answers of a conflict popup. The first one, selected, is the step
+/// that can be done now: open the files while some are in conflict, and
+/// `go_on` once none is. To continue is not offered before: it could only
+/// be refused and bring the same popup back. `rest`: to abort, to decide
+/// later.
+pub(crate) fn conflict_options(
+    files: &[String],
+    go_on: ChoiceAction,
+    mut rest: Vec<ChoiceOption>,
+) -> Vec<ChoiceOption> {
+    let first = match files.len() {
+        0 => option("Continue          (every conflict is resolved)", go_on),
+        1 => option("Resolve them      (1 file, opens the first)", ChoiceAction::ResolveConflicts),
+        n => option(format!("Resolve them      ({n} files, opens the first)"), ChoiceAction::ResolveConflicts),
+    };
+    rest.insert(0, first);
+    rest
 }
 
 /// The first 7 characters of a hash, as shown in messages.
@@ -705,7 +724,7 @@ impl App {
     /// `F` while a pull is unfinished: the conflict popup again — or, when
     /// the rebase / merge was finished or aborted in a shell meanwhile,
     /// what is left to do (the stash, the undo entry).
-    fn resume_pull(&mut self) {
+    pub(crate) fn resume_pull(&mut self) {
         if git::operation_in_progress(&self.repo_path).is_some() {
             self.open_conflict_popup(None);
         } else {
@@ -732,8 +751,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
-            options: vec![
-                option("Continue          (needs every conflict resolved)", ChoiceAction::PullContinue),
+            options: conflict_options(&files, ChoiceAction::PullContinue, vec![
                 option(
                     format!("{:<18}(everything as it was before)", format!("Abort the {}", state.asked())),
                     ChoiceAction::PullAbort,
@@ -745,9 +763,9 @@ impl App {
                     },
                     ChoiceAction::Cancel,
                 ),
-            ],
-            // With conflicts open the safe answer is the one that waits.
-            selected: if files.is_empty() { 0 } else { 2 },
+            ]),
+            // Continue, or while files are in conflict: resolve them.
+            selected: 0,
         });
     }
 
@@ -1114,8 +1132,8 @@ mod tests {
         assert!(text.contains("In conflict: c.txt"), "{text}");
         assert!(text.contains("resolved in staging (4, Space)"), "{text}");
         assert_eq!(crate::app::features::views::view_of_key('4'), Some(5), "4 opens staging, view 5");
-        assert!(labels[0].starts_with("Continue") && labels[1].starts_with("Abort the pull"));
-        assert_eq!(selected, 2, "the answer that waits is preselected");
+        assert!(labels.len() == 3 && labels[1].starts_with("Abort the pull"), "no Continue yet: {labels:?}");
+        assert!(labels[0].starts_with("Resolve them") && selected == 0, "changes nothing yet, so preselected");
         let state = app.pull_state.clone().expect("held until it ends");
         assert_eq!((state.branch.as_str(), state.rebase, state.before.as_str()), ("main", true, before.as_str()));
         assert!(state.stash.is_some(), "the uncommitted change was set aside");
@@ -1124,7 +1142,7 @@ mod tests {
 
         // Decide later: the popup goes, the pull stays unfinished; F is the
         // way back to it and fetches nothing.
-        press(&mut app, KeyCode::Enter);
+        choose(&mut app, 2);
         assert!(matches!(app.mode(), Mode::Normal) && app.pull_state.is_some());
         press(&mut app, KeyCode::Char('F'));
         assert!(app.net_job.is_none());
@@ -1133,8 +1151,9 @@ mod tests {
         // The file in conflict is first in the list of uncommitted files.
         let files = git::load_status(&dir).unwrap();
         assert_eq!((files[0].path.as_str(), files[0].status_char), ("c.txt", 'U'));
-        // Continue with the conflict open: refused, said why.
-        choose(&mut app, 0);
+        // In conflict again after the popup offered to continue: refused,
+        // said why.
+        app.continue_pull();
         let (_, text, _, _) = popup(&app);
         assert!(text.starts_with("Not continued: 1 file is still in conflict."), "{text}");
         assert_eq!(git::operation_in_progress(&dir), Some("rebase"));

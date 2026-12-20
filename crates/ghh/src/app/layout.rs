@@ -456,6 +456,25 @@ pub(crate) fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
         && row < rect.y.saturating_add(rect.height)
 }
 
+/// From this width on the sides of a conflict are beside each other: two
+/// panes of 58 columns of text and more.
+const CONFLICT_WIDE: u16 = 120;
+
+/// The panes of the conflict editor: ours, then theirs and the result;
+/// `None` for those where one pane has it all.
+pub(crate) fn conflict_regions_in(area: Rect) -> (Rect, Option<(Rect, Rect)>) {
+    // A row of keys above, the status row below.
+    let panes = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
+    if area.width < CONFLICT_WIDE {
+        return (panes, None);
+    }
+    let upper = Rect { height: panes.height.div_ceil(2), ..panes };
+    let lower = Rect { y: upper.bottom(), height: panes.height - upper.height, ..panes };
+    let left = Rect { width: upper.width / 2, ..upper };
+    let right = Rect { x: left.right(), width: upper.width - left.width, ..upper };
+    (left, Some((right, lower)))
+}
+
 // ── App wrappers (live terminal size) ────────────────────────────────────────
 
 // Tests: the terminal size the layout sees, for the test's own thread.
@@ -649,13 +668,13 @@ impl App {
     /// squash); `None` in every other mode. It grows with the text.
     pub fn multiline_editor_popup_rect(&self) -> Option<Rect> {
         let lines = match self.mode() {
-            Mode::EditCommitMessage | Mode::EditCommitField => {
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict => {
                 self.commit_msg_editor.as_ref()?.lines.len()
             }
             Mode::SquashMessage => self.squash_msg.as_ref()?.editor.lines.len(),
             _ => return None,
         };
-        Some(multiline_editor_popup_rect_in(lines, Self::screen_area()?))
+        Some(multiline_editor_popup_rect_in(lines, matches!(self.mode(), Mode::EditConflict), Self::screen_area()?))
     }
 
     /// The open confirm question: its popup, and the Yes and No buttons.
@@ -786,6 +805,7 @@ impl App {
                     | Mode::Edit
                     | Mode::EditCommitMessage
                     | Mode::EditCommitField
+                    | Mode::EditConflict
                     | Mode::SquashMessage
                     | Mode::RefChoice
                     | Mode::Confirm(..)
@@ -805,7 +825,7 @@ impl App {
         match self.mode() {
             Mode::Search => self.search_popup_rect(),
             Mode::Edit => self.edit_popup_rect(),
-            Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage => {
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict | Mode::SquashMessage => {
                 self.multiline_editor_popup_rect()
             }
             Mode::Confirm(..) => self.confirm_popup_button_rects().map(|(popup, _, _)| popup),
@@ -1636,12 +1656,13 @@ pub fn confirm_popup_rect_in(dangerous: bool, lines: &[String], area: Rect) -> R
 }
 
 /// Multiline editor popup rect (commit/squash message editors) — ONE source
-/// for renderer and hit-testing.
-pub fn multiline_editor_popup_rect_in(lines: usize, area: Rect) -> Rect {
+/// for renderer and hit-testing. `code`: the lines of a file, which need
+/// the width of the screen.
+pub fn multiline_editor_popup_rect_in(lines: usize, code: bool, area: Rect) -> Rect {
     // Borders, the text, then six rows: an empty one, the suggestions, an
     // empty one, the keys, an empty one, the buttons.
     let height = (lines as u16 + 11).min(area.height.saturating_sub(2)).max(11);
-    crate::ui::helpers::centered_rect(80, height, area)
+    crate::ui::helpers::centered_rect(if code { 100 } else { 80 }, height, area)
 }
 
 /// Search popup height — ONE source for renderer and hit-testing; a mismatch

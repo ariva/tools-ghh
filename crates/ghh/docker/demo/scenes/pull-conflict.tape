@@ -8,7 +8,7 @@ Sleep 3000ms
 Enter
 Sleep 3500ms
 Screenshot pull-conflict.png
-Enter
+Escape
 Sleep 800ms
 Type "4"
 Sleep 2000ms

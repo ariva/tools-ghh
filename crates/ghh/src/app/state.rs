@@ -166,6 +166,10 @@ pub struct App {
     /// The open Compare view (`Mode::Compare`), over the view it was
     /// opened from.
     pub compare: Option<crate::app::features::compare::CompareView>,
+    /// The file in the conflict editor (`Mode::Conflict`), over staging,
+    /// and the text its message editor was opened with.
+    pub conflict: Option<crate::app::features::conflict::ConflictView>,
+    pub(crate) conflict_edit_start: Vec<String>,
     /// A comparison left for another view, with the number of the view it
     /// lies over: it is on screen again with that one.
     pub compare_kept: Option<(usize, crate::app::features::compare::CompareView)>,
@@ -521,6 +525,8 @@ impl App {
             add_offer: None,
             subject_tab: None,
             move_before: None,
+            conflict: None,
+            conflict_edit_start: Vec::new(),
             preload,
             session_guard: None,
             // A repository that was moved: said once that its settings
@@ -1012,10 +1018,12 @@ impl App {
             Mode::Repos => ScreenId::Repos,
             Mode::Reflog => ScreenId::Reflog,
             Mode::Compare => ScreenId::Compare,
+            Mode::Confirm(ConfirmAction::Conflict { .. }, _) if self.conflict.is_none() => ScreenId::Staging,
+            Mode::Conflict | Mode::EditConflict | Mode::Confirm(ConfirmAction::Conflict { .. }, _) => ScreenId::Conflict,
             Mode::EditCommitMessage => ScreenId::StagingMessageEditor,
             Mode::Squash => ScreenId::SquashPicker,
             Mode::Move
-            | Mode::Confirm(ConfirmAction::Move { .. } | ConfirmAction::MoveConflict { .. }, _) => {
+            | Mode::Confirm(ConfirmAction::Move { .. }, _) => {
                 ScreenId::CommitList
             }
             Mode::SquashMessage => ScreenId::SquashMessageEditor,
@@ -1059,6 +1067,7 @@ impl App {
             Mode::EditCommitMessage => self.commit_message_editor_has_changes(),
             Mode::EditCommitField => self.commit_field_editor_has_changes(),
             Mode::SquashMessage => self.squash_message_has_changes(),
+            Mode::EditConflict => self.conflict_edit_has_changes(),
             _ => false,
         }
     }
@@ -1097,6 +1106,7 @@ impl App {
                     self.discard_squash_message_editor();
                 }
             }
+            Mode::EditConflict => self.cancel_conflict_editor(),
             _ => {}
         }
     }
@@ -1106,7 +1116,7 @@ impl App {
     pub(crate) fn message_editor_insert_mode(&self) -> Option<bool> {
         match self.mode() {
             Mode::SquashMessage => self.squash_msg.as_ref().map(|state| state.editor.insert_mode),
-            Mode::EditCommitMessage | Mode::EditCommitField => {
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict => {
                 self.commit_msg_editor.as_ref().map(|editor| editor.insert_mode)
             }
             _ => None,
@@ -1142,6 +1152,7 @@ impl App {
                 Mode::EditCommitMessage => return self.commit_editor_confirm(),
                 Mode::EditCommitField => self.confirm_commit_field_editor(),
                 Mode::SquashMessage => self.squash_msg_confirm(),
+                Mode::EditConflict => self.save_conflict_edit(),
                 _ => {}
             }
         } else {

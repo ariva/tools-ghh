@@ -12,6 +12,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// candidates for what is typed (as the search popup shows suggestions).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Offer {
+    /// The text is code, not a message: the editor popup shows tabs and
+    /// no line as a comment, and Tab is a tab there.
+    pub code: bool,
     /// A walk is on: where it is ("history 3 / 12") and its keys. The row
     /// shows this instead of candidates.
     pub walking: Option<String>,

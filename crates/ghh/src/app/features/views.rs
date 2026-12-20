@@ -356,15 +356,18 @@ impl App {
                 let on_folder = staging.and_then(|staging| staging.selected_file()).is_some_and(|file| {
                     file.stage_state == crate::git::StageState::UntrackedDir
                 });
+                let in_conflict = staging.and_then(|staging| staging.selected_file()).is_some_and(|file| file.in_conflict());
                 let folds = self.folds_untracked();
                 [
                     // Inside a folder the way out comes first, as inside
                     // a merge of the commit list.
                     ("Esc/Backspace: up one folder", inside),
                     ("h/?: help", true),
-                    ("Space: toggle", true),
+                    ("Enter: resolve conflict", in_conflict),
+                    ("Space: toggle", !in_conflict),
+                    ("Space: mark resolved", in_conflict),
                     ("Enter: open folder", on_folder),
-                    ("Enter: commit", !on_folder),
+                    ("Enter: commit", !on_folder && !in_conflict),
                     ("m: into the last commit", self.head_hash.is_some()),
                     ("c: new commit", true),
                     ("a: stage all", !inside),

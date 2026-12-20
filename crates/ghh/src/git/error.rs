@@ -84,6 +84,12 @@ pub enum Error {
     /// The diff of a submodule is the commit it points at.
     #[error("{0} is a submodule: only as a whole (Space in the files)")]
     SubmoduleHunk(String),
+    /// The line of a file in conflict where the markers stop making sense.
+    #[error("line {0}: the conflict markers do not pair, so the sides cannot be told apart")]
+    ConflictMarkers(usize),
+    /// A file was to be written that is another one by now.
+    #[error("{0} was changed outside ghh")]
+    ChangedOutside(String),
     /// A bare repository: there are no files to stage or diff.
     #[error("No working directory")]
     NoWorkdir,

@@ -143,7 +143,10 @@ impl App {
         // follow the repository. Not the others: squash and move hold row
         // indices, and nothing may change under a popup or the message
         // editor.
-        if !matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Refs | Mode::UndoList) {
+        // But a list that is not there yet has no row that could change:
+        // staging just opened, a file in conflict open over it.
+        let first_list = (self.staging.as_ref()).is_some_and(|staging| staging.refreshing && staging.files.is_empty());
+        if !matches!(self.mode(), Mode::Normal | Mode::Staging | Mode::Refs | Mode::UndoList) && !first_list {
             return;
         }
         // One reading at a time: while one is out, no new one starts.
@@ -219,7 +222,7 @@ impl App {
         if folders_changed {
             self.working_tree.untracked_folders = snapshot.untracked_folders;
         }
-        if matches!(self.mode(), Mode::Staging) {
+        if self.staging.is_some() {
             // Row 0 of the commit list is read again on the way back.
             let repo_path = self.repo_path.clone();
             let mut files = snapshot.files;

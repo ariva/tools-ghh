@@ -131,6 +131,7 @@ impl App {
         self.maybe_poll_repos();
         self.maybe_poll_reflog();
         self.maybe_poll_compare();
+        self.look_at_conflict_file();
         self.maybe_poll_undo_changes();
         self.maybe_reload_settings();
         self.maybe_refit_pictures();

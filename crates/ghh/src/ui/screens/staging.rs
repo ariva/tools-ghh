@@ -325,7 +325,10 @@ fn render_commit_hint_row(frame: &mut Frame, app: &App, rect: Rect) {
         // On the row of a folder Enter goes into it.
         let on_folder = staging.focus == StagingFocus::FileList
             && staging.selected_file().is_some_and(|file| file.stage_state == StageState::UntrackedDir);
+        let in_conflict = staging.focus == StagingFocus::FileList
+            && staging.selected_file().is_some_and(|file| file.in_conflict());
         let forms: [(&str, &str); 3] = match fixup {
+            _ if in_conflict => [("Enter: resolve the conflict", ""), ("Enter: resolve", ""), ("Enter: resolve", "")],
             _ if on_folder => [
                 ("Enter: open folder", "c: new commit"),
                 ("Enter: open folder", "c: commit"),

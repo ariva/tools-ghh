@@ -6,6 +6,7 @@ pub mod binary;
 mod code_search;
 pub mod commit_reader;
 mod compare;
+pub mod conflict;
 pub mod error;
 mod file_names;
 pub mod graph;
@@ -30,6 +31,10 @@ pub mod watch;
 
 pub use code_search::CodeSearch;
 pub use compare::{CompareFact, Comparison, PATCH_CUT, Reading};
+pub use conflict::{
+    Conflict, ConflictKind, Explain, Part, Side, Sides, conflict_again, conflict_kind, conflict_sides, explain_conflict,
+    load_conflicts, mark_resolved, take_whole_side, write_conflict_file,
+};
 pub use error::{Error, Result};
 pub use file_names::{diff_header_path, plain_name};
 pub use hunks::discard_hunk;

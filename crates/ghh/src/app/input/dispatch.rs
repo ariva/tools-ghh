@@ -4,6 +4,7 @@
 
 use crate::app::App;
 use crate::app::models::{CommitListFocus, ConfirmAction, Mode};
+use crate::app::features::conflict::ConflictAsk;
 use crate::app::features::debug_log::is_debug_log_key;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -71,6 +72,7 @@ impl App {
                 | Mode::Edit
                 | Mode::EditCommitField
                 | Mode::EditCommitMessage
+                | Mode::EditConflict
                 | Mode::Squash
                 | Mode::SquashMessage
                 | Mode::Move
@@ -85,6 +87,7 @@ impl App {
             Mode::Staging | Mode::Stash | Mode::UndoList | Mode::Reflog | Mode::Compare => true,
             Mode::Refs => self.refs.as_ref().is_some_and(|refs| !refs.side.hidden),
             Mode::Repos => self.repos.as_ref().is_some_and(|view| !view.side.side.hidden),
+            Mode::Conflict => self.conflict.as_ref().is_some_and(|view| view.explained.is_some()),
             _ => false,
         }
     }
@@ -329,6 +332,7 @@ impl App {
                 | Mode::SquashMessage
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField
+                | Mode::EditConflict
                 | Mode::RefChoice
         ) || self.refs_filter_input()
             || self.options_typing()
@@ -375,6 +379,8 @@ impl App {
             Mode::Repos => self.handle_repos(key),
             Mode::Reflog => self.handle_reflog(key),
             Mode::Compare => self.handle_compare(key),
+            Mode::Conflict => self.handle_conflict(key),
+            Mode::EditConflict => self.handle_conflict_editor(key),
             Mode::Squash => self.handle_squash(key),
             Mode::Move => self.handle_move(key),
             Mode::SquashMessage => self.handle_squash_message(key),
@@ -800,18 +806,6 @@ impl App {
             return false;
         }
 
-        // Conflict popup: Esc must not abort the rebase — it only hides the
-        // popup so the user can go fix things (E reopens it).
-        if key.code == KeyCode::Esc
-            && matches!(
-                self.mode(),
-                Mode::Confirm(ConfirmAction::MoveConflict { .. }, _)
-            )
-        {
-            self.nav.pop();
-            return false;
-        }
-
         // y / n answer directly, Enter takes the highlighted answer; any
         // other key leaves the question open.
         let confirmed = match key.code {
@@ -860,15 +854,14 @@ impl App {
                 ConfirmAction::Move {
                     lowest_hash, todo, ..
                 } => self.execute_move(lowest_hash, todo),
-                ConfirmAction::MoveConflict { .. } => self.resolve_move_conflict(true),
                 ConfirmAction::StashPop { entry } => self.execute_stash_apply(entry, true),
                 ConfirmAction::StashDrop { entry } => self.execute_stash_drop(entry),
                 ConfirmAction::OverwriteLog { path } => self.save_debug_log(&path, true),
                 ConfirmAction::RefOp { op, .. } => self.execute_ref_op(op),
+                ConfirmAction::Conflict { ask, .. } => self.conflict_confirmed(ask),
             }
-        } else if matches!(action, ConfirmAction::MoveConflict { .. }) {
-            // "No" on a conflict is an answer too, not a plain cancel.
-            self.resolve_move_conflict(false);
+        } else if let ConfirmAction::Conflict { ask: ConflictAsk::Resolved, .. } = action {
+            self.leave_conflict_open();
         } else if matches!(action, ConfirmAction::Squash { .. }) {
             // Back in the squash picker: put the cursor on the base commit.
             if let Some(sq) = &self.squash {

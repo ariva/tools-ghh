@@ -300,9 +300,10 @@ if already pushed).
 
 - Runs a real `git rebase -i` with a scripted todo (`crates/ghh/src/git/reorder.rs`), with
   `--committer-date-is-author-date` so rewritten commits don't all get "now".
-- **Conflict:** the rebase stays in progress and a popup offers *Yes: continue* /
-  *No: abort (original history restored)* / *Esc: decide later*. Fix the files, stage
-  them (`s` or `git add`), press `E` to reopen the popup. Plain `git rebase
+- **Conflict:** the rebase stays in progress and a popup offers to resolve the
+  files ([here](#resolve-conflicts) or in your editor) — to continue, once none
+  is in conflict —, to abort (the old history is restored) or to decide later. After the last file it comes
+  back by itself; `E` reopens it too. Plain `git rebase
   --continue` / `--abort` in a shell works too.
 - Limits: only commits above the newest merge on the current branch; clean working
   tree required; not inside a drill view or search filter.
@@ -342,9 +343,9 @@ above it is applied again and gets a new hash.
   says that the next push must be forced.
 - `U` brings the commit back (one undo entry, `Deleted <commit>`).
 - The same rebase as a move, with the commit left out of the todo. **Conflict**
-  (a later commit builds on the deleted change): the popup of a move —
-  *Yes: continue* / *No: abort (original history restored)* / *Esc: decide
-  later*, `E` reopens it.
+  (a later commit builds on the deleted change): the popup of a move:
+  resolve, continue, abort (the old history is restored) or decide later; `E`
+  reopens it.
 - When it cannot, the status line says why: a merge commit or a commit at or
   below the newest merge, a commit of another branch, the only commit, an
   operation in progress (pull, cherry-pick, revert, merge), uncommitted changes
@@ -994,8 +995,9 @@ Changing branches:
   commits it asks once — rebase or merge — with the likely answer on top
   (from git's `pull.rebase`, the `pull_mode` setting, or what your commits
   are) and the reason shown. A conflict stops the pull without losing
-  anything: resolve in your editor, mark resolved in staging (`Space`),
-  `F` continues — or aborts back to exactly before. `U` undoes a pull.
+  anything: "Resolve them" in its popup opens the files
+  ([resolve conflicts](#resolve-conflicts)), or resolve in your editor and
+  mark them in staging (`Space`); `F` continues — or aborts back to exactly before. `U` undoes a pull.
 - Cherry-pick: `Tab` to the commits of a branch (local, remote) or a
   tag, the cursor on a commit, `c` — or `.` / a right click on the commit,
   "Cherry-pick into the current branch…". From the list of refs `c` and
@@ -1006,8 +1008,8 @@ Changing branches:
   `cherry_pick_committer` can name you as committer instead, as git does).
   Uncommitted changes are stashed first and put back afterwards. A merge commit is not picked; a commit whose
   changes the branch already has makes no empty commit. A conflict stops
-  the pick without losing anything: resolve in your editor, mark resolved
-  in staging (`Space`), then `c` — in any view; in staging `Enter` too —
+  the pick without losing anything: [resolve it](#resolve-conflicts) in ghh
+  or in your editor, then `c` — in any view; in staging `Enter` too —
   continues, or cancels back to exactly before. The status line of every
   view says so until then, also after a restart. `U` undoes a pick.
 - Revert: in the commit list `R` on a commit — or `.` / a right click,
@@ -1020,7 +1022,7 @@ Changing branches:
   rebase, merge or pull in progress, a commit the branch does not have,
   or changes that are already gone (`Nothing reverted`). A conflict —
   later commits changed the same lines — stops the revert without losing
-  anything: resolve in your editor, mark resolved in staging (`Space`),
+  anything: [resolve it](#resolve-conflicts) in ghh or in your editor,
   then `c` continues, or cancels back to exactly before, as for a
   cherry-pick. `U` undoes a revert.
 - A branch or a tag at any commit: in the commit list `B` (branch) or
@@ -1119,6 +1121,57 @@ pane says so; its number of files and lines is always of all of it. On the
 Linux kernel the changes from 7.0 to today are on screen in under a second,
 those since 2.6.12 in three. Leaving the view ends git. Nothing in this view
 changes the repository.
+
+## Resolve conflicts
+
+A merge, rebase, cherry-pick, revert or stash that stops on a conflict
+leaves files marked `[U]` at the top of staging (`4`). `Enter` (or a double
+click) on one opens it; the popup of an operation ghh started offers the
+same as "Resolve them", for the first file.
+
+```text
+ CONFLICT  ←→: side  j/k: next  Space: take  Enter: edit  U: undo  Esc: back  .: menu  h: help
+┌ ours: main [taken] ─────────────────┐┌ theirs: feature ────────────────────┐
+│  3   fn main() {                    ││  3   fn main() {                    │
+│  4 │+    let port = 8080;           ││  4 │     let port = env_port();     │
+│  5   }                              ││  5   }                              │
+└─────────────────────────────────────┘└─────────────────────────────────────┘
+┌ result: server.rs  conflict 1: from ours ─────────────────── 100% - 1:3 / 3 ┐
+│  3   fn main() {                                                            │
+│  4 │+    let port = 8080;                                                   │
+│  5   }                                                                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+ Took ours for conflict 1
+```
+
+Ours is on the left, theirs on the right, the file as it will be below. On a
+terminal under 120 columns all of it is in one pane, the sides under each
+other, with the same keys.
+
+| Key | What it does |
+|---|---|
+| `←` / `→` | the side the next `Space` is about (also `Tab`) |
+| `Space` | take that side, or leave it out again. Both can be taken: they stand in the order you took them |
+| `Enter` | edit the result of this conflict as text. Nothing taken yet: it starts with both sides. Saved empty, neither side stays |
+| `j` / `k` | next / previous conflict; `g` / `G` the first / last; `PgUp` / `PgDn` scroll, all panes together |
+| `U` | take back the last change made here, one by one (it is not in the undo list) |
+| `.` | what each side changed, the result against a side, the commits behind a side; open the file in `$EDITOR`; take the whole file from one side, start over (these two ask first) |
+| `Esc` | back to staging. With no conflict left it asks "Mark it resolved?", then opens the next file; after the last one the question that continues the operation |
+
+- Every choice is written to the file at once; a conflict without one keeps
+  git's markers. So you can leave at any moment and go on later, or in your
+  editor.
+- A file that something else changed meanwhile is read again, never written
+  over. Choices made before that are plain text of the file then.
+- In a rebase git's "ours" is the branch your commits are put on, and "theirs"
+  your own commit. The titles name both sides, so you need not remember it.
+- The text editor holds one conflict, without syntax colours. In it `Tab` is a
+  tab; `Shift+Tab` goes to Save / Cancel. Line ends (also of Windows) stay as
+  they are. Text that is not UTF-8 can be taken, but edited only in `$EDITOR`.
+- A file one side deleted, or one that is not text, has no lines to choose
+  in: a popup asks which of the two stays. A submodule is not resolved here.
+- `Space` on a `[U]` row in staging marks it resolved without opening it; it
+  asks first (No is selected) while the file still has markers.
 
 ## Message editor
 

@@ -3,6 +3,7 @@
 
 pub(crate) mod commit_list;
 mod compare;
+mod conflict;
 pub(crate) mod debugger;
 pub mod details;
 pub(crate) mod diff;
@@ -18,6 +19,7 @@ mod undo;
 
 pub use commit_list::render_normal;
 pub use compare::render_compare;
+pub use conflict::render_conflict;
 pub use debugger::render_debugger;
 pub use options::render_options;
 pub use refs::render_refs;

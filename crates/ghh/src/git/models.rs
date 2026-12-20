@@ -168,3 +168,10 @@ pub struct FileStatus {
     /// has `?` too.
     pub status_char: char,
 }
+
+impl FileStatus {
+    /// A merge, rebase or pick stopped on this file.
+    pub fn in_conflict(&self) -> bool {
+        self.status_char == 'U' && self.stage_state == StageState::Unstaged
+    }
+}

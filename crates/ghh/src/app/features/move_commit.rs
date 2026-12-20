@@ -4,12 +4,13 @@
 //! Deleting a commit (`D`) is the same rebase with the commit left out.
 
 use crate::app::App;
-use crate::app::features::ref_actions::RefOp;
+use crate::app::features::pull::{conflict_lines, conflict_options};
+use crate::app::features::ref_actions::{ChoiceAction, RefChoice, RefOp, option};
 use crate::app::models::{ConfirmAction, Mode, MoveState, VisibleRow};
 use crate::git::{self, RebaseOutcome};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-const CONFLICT_SAID: &str = "Rebase in progress — fix conflicts, stage them, then E: continue / abort.";
+const CONFLICT_SAID: &str = "Rebase in progress — resolve the conflicts, then E: continue / abort.";
 
 /// A rebase of ghh, kept until it has ended: it may stop on a conflict first.
 pub(crate) struct RebaseRun {
@@ -348,14 +349,26 @@ impl App {
         }
     }
 
-    /// The conflict question: continue the rebase or abort it. `stopped_at`
-    /// names where it stopped, for the popup text.
-    fn open_move_conflict(&mut self, stopped_at: String) {
+    /// The conflict popup: resolve, continue the rebase, abort it or wait.
+    /// `stopped_at` names where it stopped.
+    pub(crate) fn open_move_conflict(&mut self, stopped_at: String) {
         self.status_message = Some(CONFLICT_SAID.into());
-        self.nav.push(Mode::Confirm(
-            ConfirmAction::MoveConflict { stopped_at },
-            true,
-        ));
+        let files = git::conflict_files(&self.repo_path);
+        let mut lines = vec![format!("The rebase stopped at {}.", crate::ui::helpers::truncate(&stopped_at, 38))];
+        lines.extend(conflict_lines(&files));
+        self.open_choice(RefChoice {
+            title: "Rebase: conflict".into(),
+            lines,
+            input: None,
+            cursor: 0,
+            error: None,
+            options: conflict_options(&files, ChoiceAction::MoveContinue, vec![
+                option("Abort the rebase  (the old history is restored)", ChoiceAction::MoveAbort),
+                option("Decide later      (E reopens this)", ChoiceAction::Cancel),
+            ]),
+            // Continue, or while files are in conflict: resolve them.
+            selected: 0,
+        });
     }
 }
 
@@ -387,6 +400,16 @@ mod tests {
         app.replace_commits(commits);
         app.status_message = None;
         app
+    }
+
+    fn conflict_asked(app: &App) -> bool {
+        app.ref_choice.as_ref().is_some_and(|choice| choice.title == "Rebase: conflict")
+    }
+
+    fn abort(app: &mut App) {
+        let choice = app.ref_choice.as_mut().unwrap();
+        choice.selected = choice.options.iter().position(|option| option.label.starts_with("Abort")).unwrap();
+        press(app, KeyCode::Enter);
     }
 
     fn cleanup(dir: &Path) {
@@ -785,16 +808,10 @@ mod tests {
         ] {
             press(&mut app, code);
         }
-        let in_conflict = |app: &App| {
-            matches!(
-                app.mode(),
-                Mode::Confirm(ConfirmAction::MoveConflict { .. }, true)
-            )
-        };
-        assert!(in_conflict(&app), "{:?} {:?}", app.mode(), app.status_message);
+        assert!(conflict_asked(&app), "{:?} {:?}", app.mode(), app.status_message);
         assert_eq!(
             status(&app),
-            "Rebase in progress — fix conflicts, stage them, then E: continue / abort."
+            "Rebase in progress — resolve the conflicts, then E: continue / abort."
         );
 
         press(&mut app, KeyCode::Esc);
@@ -802,14 +819,14 @@ mod tests {
         assert!(git::rebase_in_progress(&dir), "Esc does not abort");
 
         press(&mut app, KeyCode::Char('E'));
-        assert!(in_conflict(&app), "E asks again");
-        let Mode::Confirm(action, _) = app.mode().clone() else {
-            unreachable!()
-        };
-        assert_eq!(action.prompt_lines()[0], "Rebase stopped at an earlier conflict");
+        assert!(conflict_asked(&app), "E asks again");
+        let choice = app.ref_choice.as_ref().unwrap();
+        assert_eq!(choice.lines[0], "The rebase stopped at an earlier conflict.");
+        assert!(choice.options[choice.selected].label.starts_with("Resolve them"));
+        assert!(!choice.options.iter().any(|option| option.label.starts_with("Continue")));
         assert!(app.move_state.is_none(), "no second move is started");
 
-        press(&mut app, KeyCode::Char('n'));
+        abort(&mut app);
         assert!(matches!(app.mode(), Mode::Normal));
         assert_eq!(status(&app), "Rebase aborted — original history restored.");
         assert!(!git::rebase_in_progress(&dir));
@@ -943,7 +960,7 @@ mod tests {
     }
 
     /// A later commit changes the same file: the rebase stops, the
-    /// conflict popup of a move asks, and No gives the old history back.
+    /// conflict popup of a move asks, and Abort gives the old history back.
     #[test]
     fn delete_conflict_is_aborted_back_to_the_old_history() {
         let dir = repo_with_merge("delete-conflict", 1);
@@ -953,12 +970,8 @@ mod tests {
         select(&mut app, "work 1");
         press(&mut app, KeyCode::Char('D'));
         press(&mut app, KeyCode::Char('y'));
-        assert!(
-            matches!(app.mode(), Mode::Confirm(ConfirmAction::MoveConflict { .. }, _)),
-            "{}",
-            status(&app)
-        );
-        press(&mut app, KeyCode::Char('n'));
+        assert!(conflict_asked(&app), "{}", status(&app));
+        abort(&mut app);
         assert_eq!(status(&app), "Rebase aborted — original history restored.");
         assert_eq!(log(&dir), before);
         assert!(app.move_before.is_none(), "nothing to undo");

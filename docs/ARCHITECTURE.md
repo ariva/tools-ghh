@@ -61,6 +61,7 @@ layers, each knowing only the ones below it:
 | `git/history.rs` | loading commits (streamed `git rev-list`), commit details, diff and stats, edit (`modify_commit`), squash, file search |
 | `git/code_search.rs` | search by code: several `git log -S` beside each other, each on a part of the commits, their matches handed on in the order of the list |
 | `git/compare.rs` | two revisions, or one and the files on disk: the patch between them up to a size, the numbers, where they parted; read beside the caller, git ended when nobody waits (`Reading`) |
+| `git/conflict.rs` | a file in conflict as parts (shared text, conflicts with both sides), byte for byte; written back only over what was read; names of the sides, the diffs that explain them, a whole side, marking resolved |
 | `git/reorder.rs` | moving a commit: a scripted `git rebase -i`, continue, abort |
 | `git/staging.rs` | status, counters and the working tree patch (the `git` command: it walks a large work tree several times faster); stage / unstage as an `IndexJob` beside the caller (`git add`, `git reset`; one file unstaged by libgit2; all of the tree or of one folder), commit, per-file diff (libgit2); the untracked folders of a status (`untracked_folders`: no index entry below them) and the status with them folded (`fold_untracked`) |
 | `git/hunks.rs` | one hunk or some of its lines staged or unstaged: cut out of the raw `git diff`, compared with the hunk on screen, given to `git apply --cached`; picked lines of an untracked file as a blob of their own (`git update-index --cacheinfo`) |
@@ -82,7 +83,7 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `put_into`, `staging`, `submodule`, `diff_find`, `file_find`, `go`, `line_origin`, `working_tree`, `repo_watch`, `refs`, `pins`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `compare`, `views`, `stash`, `context_menu`, `shell`, `help`, `help_search` (reads its entries from the texts of `help`) |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `put_into`, `staging`, `conflict`, `submodule`, `diff_find`, `file_find`, `go`, `line_origin`, `working_tree`, `repo_watch`, `refs`, `pins`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `compare`, `views`, `stash`, `context_menu`, `shell`, `help`, `help_search` (reads its entries from the texts of `help`) |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
 | `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `reflog`, `compare`, `debugger` |

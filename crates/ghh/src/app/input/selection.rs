@@ -66,6 +66,11 @@ impl App {
                     regions.extend([list, commits, details]);
                 }
             }
+            Mode::Conflict => {
+                let (first, others) = crate::app::layout::conflict_regions_in(Self::screen_area()?);
+                regions.push(first);
+                regions.extend(others.into_iter().flat_map(|(right, lower)| [right, lower]));
+            }
             Mode::Compare => {
                 if let Some((commits, _, details)) = self.compare_regions() {
                     regions.extend([commits, details]);
@@ -94,7 +99,10 @@ impl App {
             .or_else(Self::screen_area)?;
         let gutter = match diff_pane == Some(region) {
             true => self.diff_look.gutter,
-            false => 0,
+            false => match &self.conflict {
+                Some(view) if matches!(self.mode(), Mode::Conflict) && view.explained.is_none() => view.gutter(),
+                _ => 0,
+            },
         };
         let left = region.x.saturating_add(1).saturating_add(gutter);
         let top = region.y.saturating_add(1);
@@ -111,7 +119,8 @@ impl App {
     pub(crate) fn selection_is_cells_only(&self) -> bool {
         matches!(
             self.mode(),
-            Mode::Options | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog | Mode::Compare | Mode::Debugger
+            Mode::Options | Mode::Stash | Mode::UndoList | Mode::Refs | Mode::Repos | Mode::Reflog | Mode::Compare | Mode::Conflict
+                | Mode::Debugger
         )
     }
 

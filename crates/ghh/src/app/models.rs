@@ -50,14 +50,19 @@ pub enum ConfirmAction {
     },
     /// Quit the program (`confirm_quit`).
     Quit,
-    /// A move (rebase) stopped on a conflict: Yes = continue, No = abort.
-    MoveConflict { stopped_at: String },
     /// Apply a stash to the working tree and remove it from the stash list.
     StashPop { entry: crate::git::StashEntry },
     /// Delete a stash without applying it.
     StashDrop { entry: crate::git::StashEntry },
     /// Debug log, "Save as": the file is there already.
     OverwriteLog { path: std::path::PathBuf },
+    /// About a file in conflict; the caller wrote the prompt, as for
+    /// `RefOp`.
+    Conflict {
+        ask: crate::app::features::conflict::ConflictAsk,
+        lines: Vec<String>,
+        danger: bool,
+    },
     /// A branch action (switch, delete, undo): the caller wrote the prompt
     /// and decided whether it is a DANGER one.
     RefOp {
@@ -81,6 +86,7 @@ impl ConfirmAction {
                 | ConfirmAction::AdvancedGitUser
                 | ConfirmAction::OverwriteLog { .. }
                 | ConfirmAction::RefOp { danger: true, .. }
+                | ConfirmAction::Conflict { danger: true, .. }
         )
     }
 
@@ -151,15 +157,6 @@ impl ConfirmAction {
                 "(every commit from the lowest moved row up to HEAD).".into(),
                 "Already pushed? A force-push will be needed.".into(),
             ],
-            ConfirmAction::MoveConflict { stopped_at } => vec![
-                format!(
-                    "Rebase stopped at {}",
-                    stopped_at.chars().take(36).collect::<String>()
-                ),
-                "Fix the conflict and stage the files (git add).".into(),
-                "Yes: continue    No: abort, restore old history".into(),
-                "Esc: decide later (E reopens this)".into(),
-            ],
             ConfirmAction::StashPop { entry } => vec![
                 format!("Pop {}?", entry.name),
                 entry.message.chars().take(52).collect(),
@@ -172,9 +169,9 @@ impl ConfirmAction {
                 "Its changes are deleted without being applied.".into(),
                 "U puts the stash back, while ghh remembers it.".into(),
             ],
-            ConfirmAction::RefOp { lines, .. } | ConfirmAction::RestoreOptions { lines } => {
-                lines.clone()
-            }
+            ConfirmAction::RefOp { lines, .. }
+            | ConfirmAction::RestoreOptions { lines }
+            | ConfirmAction::Conflict { lines, .. } => lines.clone(),
             ConfirmAction::AdvancedGitUser => vec![
                 "Preselect Yes on every question?".into(),
                 "Enter will answer Yes to every question of ghh,".into(),
@@ -245,6 +242,10 @@ pub enum Mode {
     /// Two commits, branches or tags compared, over the view they were
     /// chosen in (`App::compare`).
     Compare,
+    /// A file in conflict, over staging (`App::conflict`).
+    Conflict,
+    /// The text of one of its conflicts in the message editor.
+    EditConflict,
     /// Popup with several answers and, for some, a name to type
     /// (`App::ref_choice`): switch with changes, new branch, rename.
     RefChoice,
@@ -570,6 +571,8 @@ pub enum ContextMenuAction {
     StashFile,
     /// Staging, on the row of an untracked folder: what `Enter` does.
     OpenFolder,
+    /// Staging, on a file in conflict: what `Enter` does.
+    ResolveConflict,
     /// Staging, inside a folder: what `Esc` does.
     FolderUp,
     /// Hand the terminal to `$VISUAL` / `$EDITOR` with the file.
@@ -645,6 +648,8 @@ pub enum ContextMenuAction {
     /// Compare view: the other way to compare the same two.
     CompareSinceParted,
     CompareAsTheyAre,
+    /// Conflict editor: what has no key there.
+    Conflict(crate::app::features::conflict::ConflictEntry),
 }
 
 impl ContextMenuAction {
@@ -660,6 +665,7 @@ impl ContextMenuAction {
     pub fn is_destructive(self) -> bool {
         match self {
             Self::ViewKey(key) => key.danger,
+            Self::Conflict(entry) => entry.drops_choices(),
             _ => matches!(
                 self,
                 Self::EditCommit
@@ -708,6 +714,7 @@ impl ContextMenuAction {
             | Self::CopyDiff => "copy",
             Self::CopyStagedDiff | Self::CopyUnstagedDiff => "copy changes",
             Self::ViewKey(key) => key.section,
+            Self::Conflict(entry) => entry.section(),
             Self::ReflogNewBranch | Self::ReflogBranchAgain | Self::ReflogNewTag => "create",
             Self::ReflogPick | Self::ReflogSwitch => "apply",
             Self::ReflogShowInList | Self::ReflogEntryDiff => "view",
@@ -770,6 +777,7 @@ impl ContextMenuAction {
             | Self::DeleteFile
             | Self::StashFile
             | Self::OpenFolder
+            | Self::ResolveConflict
             | Self::FolderUp
             | Self::OpenInEditor => "file",
             // Sections of their own, under the copy entries of the commit.
@@ -819,6 +827,7 @@ impl ContextMenuAction {
             Self::DeleteFile => "Delete  d",
             Self::StashFile => "Stash this file\u{2026}  W",
             Self::OpenFolder => "Open folder  Enter",
+            Self::ResolveConflict => "Resolve conflict\u{2026}  Enter",
             Self::FolderUp => "Up one folder  Esc",
             Self::OpenInEditor => "Open in editor",
             Self::PickCommit => "Cherry-pick into the current branch\u{2026}  c",
@@ -849,6 +858,7 @@ impl ContextMenuAction {
             Self::CopyStagedDiff => "Copy all staged changes",
             Self::CopyUnstagedDiff => "Copy all unstaged changes",
             Self::ViewKey(key) => key.label,
+            Self::Conflict(entry) => entry.label(),
             Self::CompareMark => "Mark to compare  |",
             Self::CompareWithMarked => "Compare with the marked one  |",
             Self::CompareMarkInstead => "Mark this one instead",

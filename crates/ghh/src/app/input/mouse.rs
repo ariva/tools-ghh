@@ -124,7 +124,7 @@ impl App {
         if left_click
             && matches!(
                 self.mode(),
-                Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage
+                Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict | Mode::SquashMessage
             )
         {
             return self.mouse_in_editor_buttons(mouse);
@@ -165,7 +165,7 @@ impl App {
         if (wheel_up || mouse.kind == MouseEventKind::ScrollDown)
             && matches!(
                 self.mode(),
-                Mode::SquashMessage | Mode::EditCommitField | Mode::EditCommitMessage
+                Mode::SquashMessage | Mode::EditCommitField | Mode::EditConflict | Mode::EditCommitMessage
             )
             && let Some(editor) = self.multiline_editor_mut()
         {
@@ -252,6 +252,8 @@ impl App {
                 // A folder is gone into, as Enter does; a file is staged.
                 match self.staging.as_ref().and_then(|staging| staging.selected_file()) {
                     Some(file) if file.stage_state == crate::git::StageState::UntrackedDir => KeyCode::Enter,
+                    // One in conflict is opened.
+                    Some(_) if self.selected_conflict_file().is_some() => KeyCode::Enter,
                     _ => KeyCode::Char(' '),
                 },
             ),
@@ -300,6 +302,14 @@ impl App {
                 }),
                 KeyCode::Enter,
             ),
+            // A side is taken; on the result, its text is edited.
+            Mode::Conflict => {
+                let (conflict, side) = self.conflict_at(mouse.column, mouse.row)?;
+                let chosen = self.conflict.as_ref().is_some_and(|view| {
+                    view.current == conflict && side.is_none_or(|side| side == view.side)
+                });
+                (chosen, if side.is_some() { KeyCode::Char(' ') } else { KeyCode::Enter })
+            }
             // Enter: the changes of this commit only, or of all again.
             Mode::Compare if !self.compare_typing() => (
                 self.compare.as_ref().zip(self.compare_regions()).is_some_and(|(view, (commits, ..))| {
@@ -641,6 +651,20 @@ impl App {
         // The debugger: its menu, wherever the click is.
         if right_click && matches!(self.mode(), Mode::Debugger) && !self.debug_log_typing() {
             self.open_debugger_menu(mouse.column, mouse.row);
+            return Some(false);
+        }
+
+        // Conflict editor: its menu, about the side under the click.
+        if right_click && matches!(self.mode(), Mode::Conflict) {
+            if let Some((conflict, side)) = self.conflict_at(mouse.column, mouse.row)
+                && let Some(view) = self.conflict.as_mut()
+            {
+                view.current = conflict;
+                view.side = side.unwrap_or(view.side);
+            }
+            if self.conflict.as_ref().is_some_and(|view| view.explained.is_none()) {
+                self.open_conflict_menu(mouse.column, mouse.row);
+            }
             return Some(false);
         }
 
@@ -1119,6 +1143,7 @@ impl App {
             Mode::Repos => self.mouse_in_repos(mouse),
             Mode::Reflog => self.mouse_in_reflog(mouse),
             Mode::Compare => self.mouse_in_compare(mouse),
+            Mode::Conflict => self.mouse_in_conflict(mouse),
             // The commit list, also under squash and move.
             _ => self.mouse_in_list(mouse),
         }

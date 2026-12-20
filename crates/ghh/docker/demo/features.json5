@@ -369,11 +369,20 @@
           id: "pull-conflict",
           title: "A conflict that can wait, continue or be taken back",
           keys: "`F`, `4`, `Space`",
-          text: "A pull that stops on a conflict names the files. Resolve them in your editor, mark each resolved in staging with `Space`, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.",
+          text: "A pull that stops on a conflict names the files. Resolve them in ghh or in your editor, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.",
           stills: [
             { file: "pull-conflict.png", alt: "Pull stopped on a conflict: continue, abort or decide later" },
             { file: "pull-conflict-staging.png", alt: "Staging lists the file in conflict first" },
           ],
+          scene: "pull-conflict",
+        },
+        // No scene and pictures of its own yet.
+        {
+          id: "resolve-conflicts",
+          title: "Resolve conflicts side by side",
+          keys: "`4`, `Enter`, `Space`",
+          text: "`Enter` on a file in conflict in staging shows ours on the left, theirs on the right and the result below (one pane on a narrow terminal). `←` and `→` choose a side, `Space` takes it, both in any order; `Enter` edits the text of the conflict, `j` / `k` go through them, `U` takes a change back. The titles say whose side it is, also in a rebase, where git has them the other way round. The menu shows what each side changed and the commits behind it. After the last conflict ghh marks the file, opens the next one and then continues the merge, rebase or pick.",
+          stills: [],
           scene: "pull-conflict",
         },
         // No scene and pictures of its own yet.

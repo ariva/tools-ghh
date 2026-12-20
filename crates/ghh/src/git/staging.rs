@@ -269,7 +269,8 @@ pub fn change_stats_of(
     let side = |cached: bool| -> Result<CommitStats> {
         let mut args = vec!["diff", "--no-renames", "--no-ext-diff", "--raw", "--numstat"];
         if cached {
-            args.push("--cached");
+            // A file in conflict is not staged; git names it here too.
+            args.extend(["--cached", "--diff-filter=u"]);
         }
         Ok(parse_raw_numstat(&cli(repo_path, &args)?))
     };
@@ -301,10 +302,18 @@ pub fn change_stats_of(
 /// the kind of each file, `added\tdeleted\tpath` its lines (`-` = binary).
 fn parse_raw_numstat(out: &str) -> CommitStats {
     let mut stats = CommitStats::default();
+    // The last file in conflict: `U`, and right after it `M` when its
+    // changes against ours are listed too. One file.
+    let mut conflict = "";
     for line in out.lines() {
-        if let Some(raw) = line.strip_prefix(':') {
+        if let Some((meta, path)) = line.strip_prefix(':').and_then(|raw| raw.split_once('\t')) {
             // The status letter is the last character before the tab.
-            match raw.split('\t').next().and_then(|meta| meta.chars().last()) {
+            match meta.chars().last() {
+                _ if !path.is_empty() && path == conflict => {}
+                Some('U') => {
+                    conflict = path;
+                    stats.files_modified += 1;
+                }
                 Some('A' | 'C') => stats.files_added += 1,
                 Some('D') => stats.files_deleted += 1,
                 _ => stats.files_modified += 1,
@@ -1618,6 +1627,11 @@ mod tests {
                 lines_deleted: 8,
             }
         );
+        // A file in conflict is named twice and is one file.
+        let conflict = ":000000 100644 0000000 0000000 U\tc.txt\n:100644 100644 4444444 0000000 M\tc.txt\n\
+                        0\t0\tc.txt\n4\t0\tc.txt\n";
+        let stats = parse_raw_numstat(conflict);
+        assert_eq!((stats.files_modified, stats.lines_inserted), (1, 4));
     }
 
     /// On a real repository: a staged rename is a deletion and a new file,

@@ -551,9 +551,9 @@ commit before anything happens.
 - It runs in the background: `Cherry-picking 7c1d2aa into main… (1 s)`,
   then `Picked 7c1d2aa into main (now 3f9e2b1). U: undo`. The screen
   stays on the branch and the commit, for the next one.
-- The commit changes nothing here (the branch already has its changes):
-  no empty commit is made — `Nothing picked: main already has the changes
-  of 7c1d2aa.`
+- The commit changes nothing here (the branch already has its changes, or
+  only its own side was taken in every conflict): no empty commit is made
+  — `Nothing picked: with 7c1d2aa the result is the same as main.`
 - `U` puts the branch back where it was (one entry in the undo list:
   `Cherry-picked 7c1d2aa on main`).
 
@@ -584,15 +584,15 @@ flowchart TD
     E -- conflict --> K
     E -- done --> R[stash back; undo entry; lists reload;<br>Picked ... U: undo]
     K -- decide later --> L[red notice on every status line;<br>c reopens] --> K
-    K -- continue, files still in conflict --> K
-    K -- continue --> R
+    K -- resolve them --> Q[The files in conflict, one after the other] --> K
+    K -- continue, offered when none is left --> R
     K -- cancel the pick --> M[git cherry-pick --abort; stash back;<br>as before c]
 ```
 
 ### A conflict of a cherry-pick
 
-The same three steps as for a [pull](#a-conflict): resolve in your
-editor, mark resolved in staging, continue.
+The same steps as for a [pull](#a-conflict): resolve the files, here or in
+your editor, and continue.
 
 ```text
 ┌ Cherry-pick into main: conflict ───────────────────────────┐
@@ -600,19 +600,18 @@ editor, mark resolved in staging, continue.
 │  7c1d2aa "search: tabs" (Ned)                              │
 │  stopped on a conflict.                                    │
 │  In conflict: src/search.rs, src/ui/list.rs                │
-│  Resolve them in your editor, then mark each               │
+│  Resolve them here, or in your editor and mark each        │
 │  resolved in staging (4, Space).                           │
 │                                                            │
-│    Continue          (needs every conflict resolved)       │
+│  > Resolve them      (2 files, opens the first)            │
 │    Cancel the pick   (everything as it was before)         │
-│  > Decide later      (c reopens this)                      │
+│    Decide later      (c reopens this)                      │
 │                                                            │
 └────────────────────────────────────────────────────────────┘
 ```
 
-- Continue is refused while a file is in conflict (`Not continued: 1
-  file is still in conflict.`); with none left it is the preselected
-  answer and makes the commit, with the message of the picked one.
+- Continue takes the place of "Resolve them" when no file is in conflict
+  any more. It makes the commit, with the message of the picked one.
 - Cancel the pick: `git cherry-pick --abort`, then the stash back. The
   branch, the files and the uncommitted changes are exactly as before
   `c`.
@@ -647,7 +646,7 @@ revert:
 | a pull of ghh unfinished | `A pull is unfinished: F continues or aborts it first.` |
 | a rebase, merge, cherry-pick, revert in progress | `Cannot revert: a rebase is in progress. Finish or abort it first.` (for ghh's own: `c continues or cancels the cherry-pick.`) |
 | the commit is not on the branch any more | `7c1d2aa is not on main: not reverted.` |
-| its changes are gone already | `Nothing reverted: the changes of 7c1d2aa are already gone.` (after the try; nothing changed) |
+| its changes are gone already | `Nothing reverted: without 7c1d2aa the result is the same as main.` (after the try; nothing changed) |
 
 ### Filter the commits
 
@@ -834,12 +833,12 @@ A rebase or merge that cannot go on stops, and ghh says where:
 │                                                            │
 │  The rebase with origin/main stopped on a conflict.        │
 │  In conflict: src/search.rs, src/ui/list.rs                │
-│  Resolve them in your editor, then mark each               │
+│  Resolve them here, or in your editor and mark each        │
 │  resolved in staging (4, Space).                           │
 │                                                            │
-│    Continue          (needs every conflict resolved)       │
+│  > Resolve them      (2 files, opens the first)            │
 │    Abort the pull    (everything as it was before)         │
-│  > Decide later      (F reopens this)                      │
+│    Decide later      (F reopens this)                      │
 │                                                            │
 └────────────────────────────────────────────────────────────┘
 ```
@@ -848,19 +847,22 @@ A rebase or merge that cannot go on stops, and ghh says where:
 flowchart TD
     K[Conflict popup] -- decide later --> L[Popup closes; every status line says the pull is unfinished;<br>F reopens the popup]
     L --> K
+    K -- resolve them --> Q[The files in conflict, one after the other] --> K
     K -- abort --> M[git rebase --abort / git merge --abort] --> M1[stash put back] --> M2[Everything as before the pull]
-    K -- continue --> N{conflicts left?}
-    N -- yes --> N1[Popup again: Not continued, N files still in conflict] --> K
-    N -- no --> O[git rebase --continue / the merge is concluded]
+    K -- continue, offered when none is left --> O[git rebase --continue / the merge is concluded]
     O -- the next commit conflicts --> K
     O -- done --> P[stash put back]
     P -- applies --> R[Pulled ... U: undo]
     P -- does not apply --> R2[Pull done; your changes stay in the stash list, S shows them]
 ```
 
-- Resolving is done in your editor. Staging (`4`) lists the files in
-  conflict first, marked `[U] … conflict`; `Space` on one marks it
-  resolved (`git add`).
+- "Resolve them" opens the first file: both sides, and the result, where
+  `Space` takes a side and `Enter` edits the text
+  ([README](../README.md#resolve-conflicts)). After the last file this
+  popup is there again, with Continue in place of "Resolve them".
+- Or resolve in your editor. Staging (`4`) lists the files in conflict
+  first, marked `[U] … conflict`; `Enter` on one opens it, `Space` marks
+  it resolved (`git add`).
 - While a pull is unfinished every view says so on its status line:
   `Pull of main is unfinished (rebase stopped on a conflict). F: continue
   or abort`. `F` opens the popup again; it fetches nothing then.

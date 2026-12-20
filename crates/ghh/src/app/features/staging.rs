@@ -1106,6 +1106,14 @@ impl App {
             staging.focus == StagingFocus::FileList
                 && staging.selected_file().is_some_and(|file| file.stage_state == git::StageState::UntrackedDir)
         });
+        // On the row of a file in conflict it opens its conflicts.
+        if key.code == KeyCode::Enter
+            && !self.diff_pane_focused()
+            && let Some(path) = self.selected_conflict_file()
+        {
+            self.open_conflict(&path);
+            return false;
+        }
         let writes = match key.code {
             KeyCode::Char(' ' | 'a' | 'A' | 'c' | 'm' | 'W' | 'x' | 'X' | 'd' | 'D') => plain,
             KeyCode::Enter => !on_folder,
@@ -1180,6 +1188,7 @@ impl App {
             // A nested repository, or a submodule that is not committed
             // yet: these rows are not toggled like files (`submodule.rs`).
             KeyCode::Char(' ') if self.space_on_submodule_row() => return false,
+            KeyCode::Char(' ') if self.space_on_conflict_row() => return false,
             KeyCode::Char('A') if plain && self.unstage_all_asks_about_submodules() => return false,
             _ => {}
         }

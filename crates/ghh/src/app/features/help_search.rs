@@ -290,8 +290,10 @@ pub(crate) fn what_key_does(mode: &Mode, with_diff: bool, pressed: &str) -> Opti
     let mut of_key = entries.iter().filter(|entry| entry.keys.contains(&key)).peekable();
     let views = !matches!(mode, Mode::Confirm(..) | Mode::Edit | Mode::Squash | Mode::Move | Mode::Debugger);
     // `n` is No in a question.
+    // The arrows stay inside these two.
+    let sides = matches!(mode, Mode::Compare | Mode::Conflict) && ["left", "right"].contains(&key.as_str());
     let shared = (SHARED.iter())
-        .find(|(name, _)| *name == key && (views || !"nNbtsSuoi".contains(name)))
+        .find(|(name, _)| *name == key && !sides && (views || !"nNbtsSuoi".contains(name)))
         .map(|(_, does)| does.to_string());
     if views && key.len() == 1 && key.starts_with(|c: char| c.is_ascii_digit()) && of_key.peek().is_some_and(|entry| entry.keys.len() > 1) {
         return Some(format!("view {key}"));
@@ -498,6 +500,7 @@ impl HelpSearch {
             Mode::UndoList,
             Mode::Options,
             Mode::Compare,
+            Mode::Conflict,
             Mode::Squash,
             Mode::Move,
             Mode::Search,
@@ -885,9 +888,9 @@ mod tests {
 
     /// Key columns that name no key, on purpose. A new one has to be put
     /// here, or be written as the others are.
-    const NO_KEYS: [&str; 37] = [
+    const NO_KEYS: [&str; 41] = [
         "mouse", "Mouse", "session", "questions", "diffs", "[U]", "[R]", "locked", "missing", "markers", "Upstream",
-        "Merged", "In main", "Remote", "bottom", "Conflict", "typing", "Dates", "File name", "File opts", "Code",
+        "Merged", "In main", "Remote", "bottom", "Conflict", "ours", "theirs", "result", "outside", "typing", "Dates", "File name", "File opts", "Code",
         "Scope", "Quick", "Hash", "Message", "Author", "Date", "File", "Branch", "Tag", "exit",
         "$GHH_HASH $GHH_BRANCH $GHH_FILE $GHH_PATH", "Message field is read-only preview", "Reference", "Tree", "panes",
         "Subject",
@@ -904,6 +907,7 @@ mod tests {
             Mode::UndoList,
             Mode::Options,
             Mode::Compare,
+            Mode::Conflict,
             Mode::Squash,
             Mode::Move,
             Mode::Search,

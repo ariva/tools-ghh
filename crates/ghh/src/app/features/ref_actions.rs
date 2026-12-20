@@ -219,6 +219,17 @@ pub enum ChoiceAction {
     /// Conflict popup of a cherry-pick or a revert.
     PickContinue,
     PickAbort,
+    /// Conflict popup of a move or a delete.
+    MoveContinue,
+    MoveAbort,
+    /// Every conflict popup: the first file in conflict, opened.
+    ResolveConflicts,
+    /// A file in conflict that has no lines to choose in: this side's
+    /// file stays (none, when that side deleted it).
+    TakeWholeFile {
+        path: String,
+        side: git::Side,
+    },
     /// A switch, with what to do about uncommitted changes decided.
     Switch(PendingSwitch),
     /// Remote proposal: local branch named by the input, tracking `remote`.
@@ -1194,6 +1205,22 @@ impl App {
             ChoiceAction::PullAbort => {
                 self.close_choice();
                 self.abort_pull();
+            }
+            ChoiceAction::MoveContinue => {
+                self.close_choice();
+                self.resolve_move_conflict(true);
+            }
+            ChoiceAction::MoveAbort => {
+                self.close_choice();
+                self.resolve_move_conflict(false);
+            }
+            ChoiceAction::ResolveConflicts => {
+                self.close_choice();
+                self.resolve_conflicts();
+            }
+            ChoiceAction::TakeWholeFile { path, side } => {
+                self.close_choice();
+                self.take_whole_file(&path, side);
             }
             ChoiceAction::PickContinue => {
                 self.close_choice();

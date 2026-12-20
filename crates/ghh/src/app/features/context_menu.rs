@@ -276,6 +276,8 @@ impl App {
         let discardable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
             file.stage_state == git::StageState::Unstaged && file.status_char != 'U'
         });
+        let in_conflict = (staging.zip(file).and_then(|(staging, file)| staging.files.get(file)))
+            .is_some_and(|file| file.in_conflict());
         // What `d` deletes: an untracked file or folder.
         let deletable = staging.zip(file).and_then(|(staging, file)| staging.files.get(file)).is_some_and(|file| {
             matches!(file.stage_state, git::StageState::Untracked | git::StageState::UntrackedDir)
@@ -305,6 +307,9 @@ impl App {
             }
             if folder_row {
                 actions.push(ContextMenuAction::OpenFolder);
+            }
+            if in_conflict {
+                actions.push(ContextMenuAction::ResolveConflict);
             }
             if matches!(self.mode(), Mode::Staging) {
                 actions.push(ContextMenuAction::StageFile);
@@ -625,6 +630,7 @@ impl App {
             | ContextMenuAction::DeleteFile
             | ContextMenuAction::StashFile
             | ContextMenuAction::OpenFolder
+            | ContextMenuAction::ResolveConflict
             | ContextMenuAction::OpenInEditor => self.run_file_menu_action(action),
             // What Esc does in the folder the list stands in. Not the key
             // itself: Esc first drops a search, and the entry says "up".
@@ -702,6 +708,7 @@ impl App {
             | ContextMenuAction::CompareWithDisk
             | ContextMenuAction::CompareSinceParted
             | ContextMenuAction::CompareAsTheyAre => self.run_compare_action(action),
+            ContextMenuAction::Conflict(entry) => self.run_conflict_entry(entry),
             ContextMenuAction::ResetSoftHere => self.ask_reset_soft_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {
@@ -772,6 +779,7 @@ impl App {
                     staging.enter_folder(&repo);
                 }
             }
+            ContextMenuAction::ResolveConflict => self.open_conflict(&path),
             ContextMenuAction::FindFileInHistory => self.find_file_in_history(&path),
             ContextMenuAction::OpenInEditor => self.ask_for_editor(root.as_deref(), &path),
             _ => {}
@@ -797,7 +805,7 @@ impl App {
     /// the file (`main.rs` does it before the next frame). Without
     /// `$VISUAL` / `$EDITOR`, or without the file in the working tree,
     /// the status line says so.
-    fn ask_for_editor(&mut self, root: Option<&std::path::Path>, path: &str) {
+    pub(crate) fn ask_for_editor(&mut self, root: Option<&std::path::Path>, path: &str) {
         let editor = ["VISUAL", "EDITOR"]
             .iter()
             .filter_map(|name| std::env::var(name).ok())

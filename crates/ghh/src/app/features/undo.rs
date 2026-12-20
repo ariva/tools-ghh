@@ -2264,7 +2264,6 @@ mod tests {
     /// and `U` puts that history back.
     #[test]
     fn a_move_through_a_conflict_is_recorded_when_it_ends() {
-        use crate::app::models::{ConfirmAction, Mode};
         use crate::git::refs::testing::commit;
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let dir = repo("undo-move-conflict");
@@ -2276,8 +2275,11 @@ mod tests {
         app.history_loading = false;
         let press = |app: &mut App, code| app.process_key(KeyEvent::new(code, KeyModifiers::NONE));
         let head = || git::head_commit_hash(&dir).unwrap();
-        let in_conflict = |app: &App| {
-            matches!(app.mode(), Mode::Confirm(ConfirmAction::MoveConflict { .. }, _))
+        let in_conflict = |app: &App| app.ref_choice.as_ref().is_some_and(|choice| choice.title == "Rebase: conflict");
+        let answer = |app: &mut App, label: &str| {
+            let choice = app.ref_choice.as_mut().unwrap();
+            choice.selected = choice.options.iter().position(|option| option.label.starts_with(label)).unwrap();
+            press(app, KeyCode::Enter);
         };
         let start_move = |app: &mut App| {
             let commits = git::load_commits(&dir, app.commit_sort).unwrap();
@@ -2299,7 +2301,7 @@ mod tests {
         assert_eq!(app.undo.entries().len(), recorded);
         assert!(app.move_before.is_some());
         // Aborted: the history as it was, and nothing to undo.
-        press(&mut app, KeyCode::Char('n'));
+        answer(&mut app, "Abort");
         assert_eq!(head(), before);
         assert_eq!(app.undo.entries().len(), recorded);
         assert!(app.move_before.is_none());
@@ -2314,7 +2316,10 @@ mod tests {
             }
             std::fs::write(dir.join("x.txt"), format!("resolved {round}\n")).unwrap();
             run(&dir, &["add", "x.txt"]);
-            press(&mut app, KeyCode::Char('y'));
+            // Resolved outside: the popup on screen does not know yet.
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('E'));
+            answer(&mut app, "Continue");
         }
         assert!(!in_conflict(&app), "{:?}", app.status_message);
         assert!(git::operation_in_progress(&dir).is_none());

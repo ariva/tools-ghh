@@ -278,11 +278,17 @@ When only the remote has new commits there is nothing to decide: the branch move
 
 Keys: `F`, `4`, `Space`
 
-A pull that stops on a conflict names the files. Resolve them in your editor, mark each resolved in staging with `Space`, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.
+A pull that stops on a conflict names the files. Resolve them in ghh or in your editor, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.
 
 <p><img src="assets/features/pull-conflict.png" alt="Pull stopped on a conflict: continue, abort or decide later" width="860"></p>
 
 <p><img src="assets/features/pull-conflict-staging.png" alt="Staging lists the file in conflict first" width="860"></p>
+
+### Resolve conflicts side by side
+
+Keys: `4`, `Enter`, `Space`
+
+`Enter` on a file in conflict in staging shows ours on the left, theirs on the right and the result below (one pane on a narrow terminal). `←` and `→` choose a side, `Space` takes it, both in any order; `Enter` edits the text of the conflict, `j` / `k` go through them, `U` takes a change back. The titles say whose side it is, also in a rebase, where git has them the other way round. The menu shows what each side changed and the commits behind it. After the last conflict ghh marks the file, opens the next one and then continues the merge, rebase or pick.
 
 ### Merge a branch or rebase based on it
 

@@ -46,6 +46,7 @@ impl App {
                 | Mode::Edit
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField
+                | Mode::EditConflict
                 | Mode::SquashMessage
                 | Mode::RefChoice
         ) && !self.refs_filter_input()
@@ -139,6 +140,8 @@ pub(crate) fn help_title_of(mode: &Mode) -> &'static str {
         Mode::Repos => "Repositories Help",
         Mode::Reflog => "Reflog Help",
         Mode::Compare => "Compare Help",
+        Mode::Conflict => "Conflict Help",
+        Mode::EditConflict => "Conflict Text Help",
         Mode::Squash => "Squash Help",
         Mode::Move => "Move Commit Help",
         Mode::Edit => "Edit Help",
@@ -171,6 +174,7 @@ pub(crate) fn help_lines_of(mode: &Mode, with_diff: bool) -> Vec<String> {
             | Mode::Repos
             | Mode::Reflog
             | Mode::Compare
+            | Mode::Conflict
             | Mode::Squash
             | Mode::Move
     ) {
@@ -363,8 +367,10 @@ fn view_help_lines(mode: &Mode, with_diff: bool) -> Vec<String> {
             "j/k, ↑/↓   navigate file list or scroll diff".into(),
             "PgUp/PgDn  page file list or diff (also P / p)".into(),
             "[U]        a file in conflict (a pull or rebase stopped on it):".into(),
-            "           listed first; Space marks it resolved. No commit from".into(),
-            "           here while the operation is open — F continues a pull,".into(),
+            "           listed first; Enter (or a double click) opens it to".into(),
+            "           choose between the two sides, Space marks it resolved".into(),
+            "           (asks while it has conflicts). No commit from here".into(),
+            "           while the operation is open — F continues a pull,".into(),
             "           c (or Enter) a cherry-pick or a revert".into(),
             "g / G      first / last file, top / end of diff".into(),
             "mouse      a click on a file selects it and shows its diff (it".into(),
@@ -853,6 +859,45 @@ fn view_help_lines(mode: &Mode, with_diff: bool) -> Vec<String> {
             "h / ?      open help; / in it finds an action or a key".into(),
             "q          quit".into(),
         ],
+        Mode::Conflict => vec![
+            "── What is on screen ──".into(),
+            "ours       left: what the branch has that you are on; in a rebase".into(),
+            "           the branch your commits are put on".into(),
+            "theirs     right: what comes in; in a rebase your own commit".into(),
+            "result     below: the file as it is on disk. A conflict without a".into(),
+            "           choice keeps git's markers. Under 120 columns all is in".into(),
+            "           one pane, the sides under each other; same keys".into(),
+            "── Choose ──".into(),
+            "← / →      ours / theirs: the side Space is about (also Tab)".into(),
+            "Space      take the side, or leave it out again. Both can be".into(),
+            "           taken: they stand in the order you took them".into(),
+            "Enter      edit the result of this conflict as text. Nothing".into(),
+            "           taken yet: starts with both sides. Saved empty: neither".into(),
+            "           side stays. Only this conflict; the rest of the file".into(),
+            "           in your editor (. menu)".into(),
+            "U          take back the last change made here, one by one. It".into(),
+            "           is not in the undo list".into(),
+            ".          menu: what each side changed, the result against a".into(),
+            "           side, the commits behind a side, open in $EDITOR, a".into(),
+            "           whole side, start over (the last two ask first)".into(),
+            "── Move around ──".into(),
+            "j/k, ↑/↓   next / previous conflict (also J / K)".into(),
+            "g / G      first / last conflict".into(),
+            "PgUp/PgDn  scroll by page (also P / p); the panes go together".into(),
+            "Shift+←/→  sideways (also ( and ))".into(),
+            "mouse      a click chooses conflict and side, a double click".into(),
+            "           takes the side (on the result: edits it); wheel".into(),
+            "           scrolls; right click: the menu".into(),
+            "── Other ──".into(),
+            "Esc, Bksp  back to staging; every choice is in the file already.".into(),
+            "           No conflict left: asks to mark the file resolved, then".into(),
+            "           opens the next one, after the last the question that".into(),
+            "           continues the merge, rebase or pick".into(),
+            "outside    a file changed by another program is read again,".into(),
+            "           never written over".into(),
+            "h / ?      open help; / in it finds an action or a key".into(),
+            "q          quit".into(),
+        ],
         Mode::Compare => vec![
             "── What is on screen ──".into(),
             "left       the commits only one side has; the title names both".into(),
@@ -1079,6 +1124,20 @@ fn view_help_lines(mode: &Mode, with_diff: bool) -> Vec<String> {
             "Esc        cancel edit".into(),
             "q          quit app".into(),
         ],
+        // The same editor without the history of messages; Tab is text.
+        Mode::EditConflict => {
+            let lines = view_help_lines(&Mode::EditCommitMessage, with_diff);
+            let history = lines.iter().position(|line| line.starts_with("── Earlier"));
+            let after = lines.iter().position(|line| line.starts_with("Esc        cancel"));
+            let mut lines: Vec<String> = (lines.into_iter().enumerate())
+                .filter(|(n, _)| Some(*n) < history || Some(*n) >= after)
+                .map(|(_, line)| line)
+                .collect();
+            if let Some(tab) = lines.iter_mut().find(|line| line.starts_with("Tab ")) {
+                *tab = "Shift+Tab  switch Save / Cancel; Tab is a tab".into();
+            }
+            lines
+        }
         Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage => [
             "── Edit mode [INSERT] ──",
             "typing     text; Enter adds a line",
@@ -1220,6 +1279,8 @@ mod tests {
             Mode::Repos,
             Mode::Reflog,
             Mode::Compare,
+            Mode::Conflict,
+            Mode::EditConflict,
             Mode::Refs,
             Mode::Edit,
             Mode::Move,
@@ -1283,6 +1344,8 @@ mod content_tests {
             Mode::Repos,
             Mode::Reflog,
             Mode::Compare,
+            Mode::Conflict,
+            Mode::EditConflict,
             Mode::RefChoice,
             Mode::EditCommitMessage,
             Mode::EditCommitField,
@@ -1305,6 +1368,8 @@ mod content_tests {
                 | Mode::Repos
                 | Mode::Reflog
                 | Mode::Compare
+                | Mode::Conflict
+                | Mode::EditConflict
                 | Mode::RefChoice
                 | Mode::EditCommitMessage
                 | Mode::EditCommitField
@@ -1434,7 +1499,7 @@ mod content_tests {
             let app = app_in(&mode, "help-own-key");
             let text = app.help_lines().join("\n");
             match mode {
-                Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage => {
+                Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict | Mode::SquashMessage => {
                     assert!(text.contains("F1         this help"), "{mode:?}");
                     assert!(text.contains("? , F1     this help"), "{mode:?}");
                 }
@@ -1635,6 +1700,7 @@ mod content_tests {
                     | Mode::Edit
                     | Mode::EditCommitMessage
                     | Mode::EditCommitField
+                    | Mode::EditConflict
                     | Mode::SquashMessage
                     | Mode::RefChoice
             );

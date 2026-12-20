@@ -2,6 +2,7 @@
 //! mouse selection, the dimming behind a popup, the popup of the mode, and
 //! the About, help and context-menu overlays on top, in that order.
 
+use crate::app::features::input_history::Offer;
 use crate::app::{App, ConfirmAction, Mode};
 use crate::ui::popups;
 use ratatui::{Frame, layout::Rect, style::{Color, Style}};
@@ -219,10 +220,11 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         Mode::Staging
             | Mode::Confirm(ConfirmAction::Commit { .. }, _)
             | Mode::Confirm(ConfirmAction::DiscardStagingMessageEditor, _)
+            | Mode::Confirm(ConfirmAction::Conflict { .. }, _)
             | Mode::EditCommitMessage
     )
-        // A question asked from staging (the fixup, the name of a stash)
-        // stays over staging.
+        // A question asked from staging (the fixup, the name of a
+        // stash) stays over staging.
         || (app.staging.is_some()
             && matches!(
                 &app.mode(),
@@ -244,7 +246,9 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
 
     // The Refs screen stays behind its popups (choice, confirm, help): its
     // state exists exactly while the screen is open.
-    if app.compare.is_some() {
+    if app.conflict.is_some() {
+        super::screens::render_conflict(frame, app);
+    } else if app.compare.is_some() {
         super::screens::render_compare(frame, app);
     } else if app.reflog.is_some() {
         super::screens::render_reflog(frame, app);
@@ -324,6 +328,21 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
             app.editor_save_selected,
             app.multiline_editor_changed(),
             &app.editor_offer(editor),
+        );
+    }
+
+    if render_mode_popup
+        && matches!(app.mode(), Mode::EditConflict)
+        && let Some(editor) = &app.commit_msg_editor
+    {
+        popups::render_multiline_editor_popup(
+            frame,
+            editor,
+            &app.conflict_editor_title(),
+            area,
+            app.editor_save_selected,
+            app.multiline_editor_changed(),
+            &Offer { code: true, ..Default::default() },
         );
     }
 

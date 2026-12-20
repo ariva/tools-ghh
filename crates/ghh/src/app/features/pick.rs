@@ -15,7 +15,7 @@
 //! unfinished, and the words of the messages follow it. Ticket G-0044.
 
 use crate::app::App;
-use crate::app::features::pull::{conflict_lines, put_stash_back};
+use crate::app::features::pull::{conflict_lines, conflict_options, put_stash_back};
 use crate::app::features::ref_actions::{ChoiceAction, RefChoice, RefOp, option};
 use crate::app::features::remote_actions::NetDone;
 use crate::app::features::undo::UndoAction;
@@ -368,10 +368,12 @@ impl App {
         let hash = short(&state.hash).to_string();
         let revert = state.operation == Operation::Revert;
         // Said when there was nothing to do: the branch is as it was.
+        // True of both ways here: the branch had the change already, or
+        // only its own side was taken in every conflict.
         let nothing = if revert {
-            format!("Nothing reverted: the changes of {hash} are already gone.")
+            format!("Nothing reverted: without {hash} the result is the same as {}.", state.branch)
         } else {
-            format!("Nothing picked: {} already has the changes of {hash}.", state.branch)
+            format!("Nothing picked: with {hash} the result is the same as {}.", state.branch)
         };
         if git::operation_in_progress(&repo).is_some() {
             if !git::pick_is_empty(&repo) {
@@ -479,8 +481,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
-            options: vec![
-                option("Continue          (needs every conflict resolved)", ChoiceAction::PickContinue),
+            options: conflict_options(&files, ChoiceAction::PickContinue, vec![
                 option(
                     match state.operation {
                         Operation::Pick => "Cancel the pick   (everything as it was before)",
@@ -489,9 +490,9 @@ impl App {
                     ChoiceAction::PickAbort,
                 ),
                 option("Decide later      (c reopens this)", ChoiceAction::Cancel),
-            ],
-            // With conflicts open the safe answer is the one that waits.
-            selected: if files.is_empty() { 0 } else { 2 },
+            ]),
+            // Continue, or while files are in conflict: resolve them.
+            selected: 0,
         });
     }
 
@@ -736,7 +737,7 @@ mod tests {
         press(&mut app, KeyCode::Char('c'));
         press(&mut app, KeyCode::Enter);
         finish(&mut app);
-        assert!(status(&app).starts_with("Nothing picked: main already has the changes of "), "{}", status(&app));
+        assert!(status(&app).starts_with("Nothing picked: with ") && status(&app).contains("the result is the same as main."), "{}", status(&app));
         assert_eq!(head(&dir), picked);
         assert_eq!(git::operation_in_progress(&dir), None);
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "edited here\n");
@@ -866,6 +867,30 @@ mod tests {
         cleanup(&dir);
     }
 
+    /// Our side taken in every conflict: the popup offers Continue once
+    /// nothing is in conflict, and says that the branch stays as it is.
+    #[test]
+    fn only_our_side_taken_picks_nothing() {
+        let (mut app, dir) = app("pick-ours-only");
+        let before = head(&dir);
+        on_commit(&mut app, "topic", 0);
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        let (_, _, labels, _) = popup(&app);
+        assert!(!labels.iter().any(|label| label.starts_with("Continue")), "{labels:?}");
+        // main does not have the file: our side is without it.
+        run(&dir, &["rm", "-q", "t.txt"]);
+        choose(&mut app, 0);
+        let (_, _, labels, selected) = popup(&app);
+        assert!(labels[selected].starts_with("Continue"), "resolved outside meanwhile: {labels:?}");
+        choose(&mut app, selected);
+        assert!(status(&app).contains("the result is the same as main."), "{}", status(&app));
+        assert_eq!(head(&dir), before);
+        assert!(app.pick_state.is_none());
+        cleanup(&dir);
+    }
+
     /// A conflict: the popup, later, `c` again from another view, continue
     /// refused, found by a new ghh, cancelled back to exactly before.
     #[test]
@@ -880,8 +905,8 @@ mod tests {
         let (title, text, labels, selected) = popup(&app);
         assert_eq!(title, "Cherry-pick into main: conflict");
         assert!(text.contains("\"topic two\"") && text.contains("In conflict: t.txt"), "{text}");
-        assert_eq!(labels.len(), 3);
-        assert_eq!(selected, 2, "with a conflict open, waiting is on offer");
+        assert!(labels.len() == 3 && labels[0].starts_with("Resolve them"), "{labels:?}");
+        assert_eq!(selected, 0, "with a conflict open, resolving it is on offer");
         let state = app.pick_state.clone().unwrap();
         assert_eq!((state.branch.as_str(), state.before.as_str()), ("main", before.as_str()));
         assert!(state.stash.is_some(), "the uncommitted change was set aside");
@@ -892,13 +917,14 @@ mod tests {
         );
 
         // Decide later; `c` in the commit list is the way back.
-        press(&mut app, KeyCode::Enter);
+        choose(&mut app, 2);
         assert!(app.pick_state.is_some());
         press(&mut app, KeyCode::Char('1'));
         assert!(matches!(app.mode(), Mode::Normal));
         press(&mut app, KeyCode::Char('c'));
         assert_eq!(popup(&app).0, "Cherry-pick into main: conflict");
-        choose(&mut app, 0);
+        // In conflict again after the popup offered to continue.
+        app.continue_pick();
         let (_, text, _, _) = popup(&app);
         assert!(text.starts_with("Not continued: 1 file is still in conflict."), "{text}");
         assert_eq!(git::operation_in_progress(&dir), Some("cherry-pick"));
@@ -1046,8 +1072,8 @@ mod tests {
         press(&mut app, KeyCode::Char('R'));
         press(&mut app, KeyCode::Enter);
         finish(&mut app);
-        assert!(status(&app).starts_with("Nothing reverted: the changes of "), "{}", status(&app));
-        assert!(status(&app).contains("are already gone. Your changes are back."), "{}", status(&app));
+        assert!(status(&app).starts_with("Nothing reverted: without "), "{}", status(&app));
+        assert!(status(&app).contains("the result is the same as main. Your changes are back."), "{}", status(&app));
         assert_eq!(head(&dir), reverted);
         assert_eq!(git::operation_in_progress(&dir), None);
         assert!(app.pick_state.is_none() && git::list_stashes(&dir).unwrap().is_empty());
@@ -1143,7 +1169,7 @@ mod tests {
         assert_eq!(title, "Revert on main: conflict");
         assert!(text.contains("\"main two\"") && text.contains("In conflict: b.txt"), "{text}");
         assert!(labels[1].starts_with("Cancel the revert"), "{labels:?}");
-        assert_eq!(selected, 2);
+        assert_eq!(selected, 0);
         let state = app.pick_state.clone().unwrap();
         assert_eq!(state.operation, Operation::Revert);
         assert!(state.stash.is_some());
@@ -1152,7 +1178,7 @@ mod tests {
             Some("Revert on main is unfinished (stopped on a conflict). c: continue or cancel")
         );
         assert_eq!(app.how_to_end_operation(), "c continues or cancels the revert.");
-        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
 
         // A second revert is not started over it.
         app.initial_history_loader_rx = None;

@@ -36,7 +36,7 @@ impl App {
             Mode::Search => self.paste_search_text(&text),
             Mode::Edit => self.paste_edit_text(&text),
             Mode::EditCommitMessage => self.paste_commit_message_editor(&text),
-            Mode::EditCommitField => self.paste_commit_field_editor(&text),
+            Mode::EditCommitField | Mode::EditConflict => self.paste_commit_field_editor(&text),
             Mode::SquashMessage => self.paste_squash_message_editor(&text),
             Mode::RefChoice => {
                 if let Some(choice) = self.ref_choice.as_mut()
@@ -101,7 +101,7 @@ impl App {
                 .as_ref()
                 .map(|edit| edit.field != crate::app::EditField::Message)
                 .unwrap_or(false),
-            Mode::EditCommitMessage | Mode::EditCommitField => self.commit_msg_editor.is_some(),
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict => self.commit_msg_editor.is_some(),
             Mode::SquashMessage => self.squash_msg.is_some(),
             Mode::RefChoice => (self.ref_choice.as_ref()).is_some_and(|choice| choice.input.is_some()),
             Mode::Refs => self.refs_filter_input(),

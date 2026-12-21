@@ -255,6 +255,68 @@ fn pad(text: &str, width: usize) -> String {
     format!("{:<width$}", truncate(text, width))
 }
 
+/// In front of the name: `*` the checked-out branch, `w` checked out in
+/// another worktree, `-` the branch `git switch -` would go to.
+fn marker(state: &RefsState, entry: &RefEntry) -> (char, Color) {
+    if entry.is_head {
+        ('*', Color::Green)
+    } else if entry.worktree.is_some() {
+        ('w', Color::Magenta)
+    } else if entry.group == RefGroup::Local && state.previous_branch() == Some(entry.name.as_str()) {
+        ('-', Color::Yellow)
+    } else {
+        (' ', Color::Reset)
+    }
+}
+
+/// The name in the colour of its sign, as the legend has it. A ref with
+/// several signs takes the first of: marked to compare, current,
+/// previous, pinned. `w` gives none: magenta is the mark's.
+fn name_style(state: &RefsState, entry: &RefEntry, marked: bool) -> Style {
+    let plain = Style::default();
+    if marked {
+        plain.fg(Color::Magenta)
+    } else if entry.is_head {
+        plain.fg(Color::Green).add_modifier(Modifier::BOLD)
+    } else if marker(state, entry).0 == '-' {
+        plain.fg(Color::Yellow)
+    } else if state.is_pinned(entry) {
+        plain.fg(Color::Cyan)
+    } else {
+        plain
+    }
+}
+
+/// Not `display_glyph`: there `●` is a commit, an `o`.
+fn pin_sign() -> char {
+    if crate::ui::helpers::ascii_symbols() { '+' } else { '\u{25CF}' }
+}
+
+/// What the signs in front of the names mean, for the bottom border: only
+/// those the rows have, as many as fit into `width`.
+fn legend(state: &RefsState, marked: bool, width: usize) -> Line<'static> {
+    let rows = || state.rows.iter().map(|&index| &state.entries[index]);
+    let has = |sign: char| rows().any(|entry| marker(state, entry).0 == sign);
+    let signs = [
+        (has('*'), '*', Color::Green, "current"),
+        (has('-'), '-', Color::Yellow, "previous"),
+        (has('w'), 'w', Color::Magenta, "in a worktree"),
+        (rows().any(|entry| state.is_pinned(entry)), pin_sign(), Color::Cyan, "pinned"),
+        (marked, display_glyph(MARKED), Color::Magenta, "to compare"),
+    ];
+    let muted = Style::default().fg(crate::ui::helpers::MUTED);
+    let mut line = Line::default();
+    for (_, sign, color, word) in signs.into_iter().filter(|(shown, ..)| *shown) {
+        let gap = if line.spans.is_empty() { " " } else { "  " };
+        // gap, sign, blank, word, blank
+        if line.width() + gap.len() + word.len() + 3 > width {
+            break;
+        }
+        line.spans.extend([Span::raw(gap), sign_cell(sign, color), Span::styled(format!(" {word} "), muted)]);
+    }
+    line
+}
+
 /// The list pane: title (count, filter, sort, age of the last fetch for
 /// remote branches), a header row, then a ref a row. An empty list says
 /// why it is empty.
@@ -286,6 +348,7 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect, mark: Optio
     spans.push(Span::raw(title.rest));
     let block = Block::default()
         .title(Line::from(spans))
+        .title_bottom(legend(state, marked, usize::from(rect.width.saturating_sub(2))))
         .borders(Borders::ALL)
         .border_style(border(state.side.focus == RefsFocus::List));
     let inner = block.inner(rect);
@@ -341,33 +404,17 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect, mark: Optio
     );
 
     // ── Rows ──
-    // Marker: `*` the checked-out branch, `w` checked out in another
-    // worktree, `-` the branch `git switch -` would go to; after it `●`
-    // for a pinned ref, then `◆` for the one marked to compare.
-    let previous = state.previous_branch().map(String::from);
-    // Not `display_glyph`: there `●` is a commit, an `o`.
-    let pin = if crate::ui::helpers::ascii_symbols() { '+' } else { '\u{25CF}' };
+    // The marker, after it `●` for a pinned ref, then `◆` for the one
+    // marked to compare.
+    let pin = pin_sign();
     let items: Vec<ListItem<'static>> = state
         .rows
         .iter()
         .map(|&index| {
             let entry = &state.entries[index];
-            let (marker, marker_color) = if entry.is_head {
-                ('*', Color::Green)
-            } else if entry.worktree.is_some() {
-                ('w', Color::Magenta)
-            } else if entry.group == RefGroup::Local && previous.as_deref() == Some(&entry.name) {
-                ('-', Color::Yellow)
-            } else {
-                (' ', Color::Reset)
-            };
-            let name_style = if entry.is_head {
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
+            let (marker, marker_color) = marker(state, entry);
+            let here = mark == Some(&entry.full_name);
+            let name_style = name_style(state, entry, here);
             let mut spans = vec![
                 sign_cell(marker, marker_color),
                 Span::raw(" "),
@@ -375,7 +422,6 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect, mark: Optio
                 Span::raw(" "),
             ];
             if marked {
-                let here = mark == Some(&entry.full_name);
                 spans.push(sign_cell(if here { display_glyph(MARKED) } else { ' ' }, Color::Magenta));
                 spans.push(Span::raw(" "));
             }
@@ -678,7 +724,13 @@ pub(super) fn details_lines(state: &RefsState) -> Vec<Line<'static>> {
             }
         }
         lines.push(Line::from(first));
-        // The `-` in front of the name in words, by the rule of the list.
+        // The `*` or `-` in front of the name, and what it is good for.
+        if entry.group == RefGroup::Local && entry.is_head {
+            lines.push(Line::styled(
+                "Current branch: you are on it.",
+                Style::default().fg(Color::Yellow),
+            ));
+        }
         if entry.group == RefGroup::Local
             && !entry.is_head
             && entry.worktree.is_none()
@@ -1038,19 +1090,101 @@ mod tests {
         }
     }
 
-    /// `-` in the list is the previous branch and nothing else: Details
-    /// says so for that branch only, and no upstream is the word "none".
+    /// `*` in the list is the branch you are on, `-` the previous one and
+    /// nothing else: Details says so for those branches only, and no
+    /// upstream is the word "none".
     #[test]
-    fn the_previous_branch_is_explained_and_no_upstream_is_a_word() {
+    fn current_and_previous_branch_are_explained_and_no_upstream_is_a_word() {
         let mut app = app_with_refs("previous");
         let said = "Previous branch: press - to switch back to it.";
         for (name, previous) in [("main", false), ("feature/search", false), ("release/0.4", true)] {
             app.refs.as_mut().unwrap().select_named(Some(&format!("refs/heads/{name}")));
             let screen = draw(&mut app, 160);
             assert_eq!(screen.contains(said), previous, "{name}\n{screen}");
+            assert_eq!(screen.contains("Current branch: you are on it."), name == "main", "{name}\n{screen}");
             let row = screen.lines().find(|line| line.contains("release/0.4 ") && line.contains("Ned Flanders")).unwrap();
             assert!(row.contains(" none "), "{row}");
         }
+    }
+
+    /// The bottom border of the list explains the signs its rows have and
+    /// no others, in their colours; what does not fit is left out whole.
+    #[test]
+    fn the_legend_names_the_signs_of_the_list() {
+        let mut app = app_with_refs("legend");
+        let legend = |app: &mut crate::app::App, width: u16| -> String {
+            let screen = draw(app, width);
+            let row = screen.lines().find(|line| line.starts_with('\u{2514}')).unwrap();
+            row.split('\u{2518}').next().unwrap().trim_matches(['\u{2514}', '\u{2500}']).to_string()
+        };
+        assert_eq!(legend(&mut app, 160), " * current   - previous   \u{25CF} pinned ");
+        for (width, shown) in [(37, " * current   - previous   \u{25CF} pinned "), (36, " * current   - previous "), (12, "")] {
+            assert_eq!(legend(&mut app, width), shown, "{width}");
+        }
+
+        app.refs.as_mut().unwrap().entries[0].worktree = Some("/tmp/other".into());
+        app.compare_mark = Some(crate::app::features::compare::CompareSide {
+            label: "main".into(),
+            rev: Some("refs/heads/main".into()),
+            is_ref: true,
+        });
+        let all = " * current   - previous   w in a worktree   \u{25CF} pinned   \u{25C6} to compare ";
+        assert_eq!(legend(&mut app, 160), all);
+
+        let state = app.refs.as_mut().unwrap();
+        state.group = RefGroup::Tag;
+        state.rebuild_rows();
+        assert_eq!(legend(&mut app, 160), "", "no tag is pinned");
+    }
+
+    /// The name has the colour of its sign in the legend; with several
+    /// signs the mark wins, then current, previous, pinned. A branch in
+    /// another worktree and one without a sign stay plain.
+    #[test]
+    fn the_name_has_the_colour_of_its_sign() {
+        use ratatui::style::{Color, Modifier};
+        let mut app = app_with_refs("name-colour");
+        let colours = |app: &mut crate::app::App| -> Vec<(Color, bool)> {
+            let mut terminal = Terminal::new(TestBackend::new(160, 20)).unwrap();
+            terminal.draw(|frame| super::render_refs(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            ["main ", "feature/search ", "release/0.4 "]
+                .map(|name| {
+                    let (x, y) = (0..20u16)
+                        .find_map(|y| {
+                            let row: Vec<&str> = (0..80u16).map(|x| buffer[(x, y)].symbol()).collect();
+                            let at = row.concat().find(name)?;
+                            Some((row.concat()[..at].chars().count() as u16, y))
+                        })
+                        .unwrap();
+                    (buffer[(x, y)].fg, buffer[(x, y)].modifier.contains(Modifier::BOLD))
+                })
+                .to_vec()
+        };
+        // The cursor row is reversed, not recoloured: leave it on main.
+        app.refs.as_mut().unwrap().select_named(Some("refs/heads/main"));
+        assert_eq!(colours(&mut app), [(Color::Green, true), (Color::Reset, false), (Color::Yellow, false)]);
+
+        let state = app.refs.as_mut().unwrap();
+        state.pins.insert("refs/heads/feature/search".into());
+        state.pins.insert("refs/heads/release/0.4".into());
+        state.rebuild_rows();
+        assert_eq!(colours(&mut app)[1..], [(Color::Cyan, false), (Color::Yellow, false)], "previous before pinned");
+
+        app.compare_mark = Some(crate::app::features::compare::CompareSide {
+            label: "main".into(),
+            rev: Some("refs/heads/main".into()),
+            is_ref: true,
+        });
+        // Bold there is the cursor's.
+        assert_eq!(colours(&mut app)[0].0, Color::Magenta, "the mark before current");
+
+        app.compare_mark = None;
+        let state = app.refs.as_mut().unwrap();
+        state.pins.clear();
+        state.entries[0].worktree = Some("/tmp/other".into());
+        state.rebuild_rows();
+        assert_eq!(colours(&mut app)[1], (Color::Reset, false), "in a worktree");
     }
 
     /// The Merged column never cuts its count, whatever its size, and the

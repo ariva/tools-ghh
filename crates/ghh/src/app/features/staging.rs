@@ -3814,6 +3814,9 @@ mod tests {
         };
         assert!(yes && !action.is_dangerous(), "plain question, Yes preselected");
         assert_eq!(action.prompt_lines(), ["Create a new commit?", "Message: \"change a\""]);
+        // A message with a body is named by its first line.
+        let long = ConfirmAction::Commit { msg: "change a\n\nand why".into() };
+        assert_eq!(long.prompt_lines(), ["Create a new commit?", "Message: \"change a\""]);
 
         key(&mut app, KeyCode::Char('n'));
         assert!(matches!(app.mode(), Mode::Staging));

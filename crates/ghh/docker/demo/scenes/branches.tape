@@ -1,8 +1,17 @@
-# Branches and tags: the three lists, the filter, the commits of a
-# branch and the changes of one of them.
+# Branches and tags: the three lists, a branch pinned to the top, the
+# filter, the commits of a branch and the changes of one of them.
 Type "2"
 Sleep 2000ms
 Screenshot branches-local.png
+Type "G"
+Sleep 600ms
+Space
+Sleep 1200ms
+Screenshot branches-pinned.png
+Space
+Sleep 600ms
+Type "g"
+Sleep 400ms
 Type "/"
 Sleep 400ms
 Type "feat"

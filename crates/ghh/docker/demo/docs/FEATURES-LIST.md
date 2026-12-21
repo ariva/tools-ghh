@@ -9,7 +9,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [History as a graph, one row per commit](../../../../../docs/FEATURES.md#history-as-a-graph-one-row-per-commit) | `j` `k`, `PgUp` `PgDn`, `g` `G`, `l` `O` | yes |
 | [What a commit changed, beside the list](../../../../../docs/FEATURES.md#what-a-commit-changed-beside-the-list) | `v`, `Tab` | yes |
 | [Line numbers, wrapped lines and sideways scroll in every diff](../../../../../docs/FEATURES.md#line-numbers-wrapped-lines-and-sideways-scroll-in-every-diff) | `#`, `~`, `Shift+←` `Shift+→` or `(` `)`, `^` `$` | yes |
-| [See which words of a line changed](../../../../../docs/FEATURES.md#see-which-words-of-a-line-changed) |  |  |
+| [See which words of a line changed](../../../../../docs/FEATURES.md#see-which-words-of-a-line-changed) |  | yes |
 | [Fast on huge repositories](../../../../../docs/FEATURES.md#fast-on-huge-repositories) |  |  |
 | [Which pull request brought this commit in](../../../../../docs/FEATURES.md#which-pull-request-brought-this-commit-in) | `m`, `M` | yes |
 | [Who wrote this line before](../../../../../docs/FEATURES.md#who-wrote-this-line-before) | `Shift+↓`, `Enter`, `M` |  |
@@ -22,22 +22,22 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Uncommitted changes on top of the list](../../../../../docs/FEATURES.md#uncommitted-changes-on-top-of-the-list) | row 0, `v` |  |
 | [Stage files and commit](../../../../../docs/FEATURES.md#stage-files-and-commit) | `s` or `4`, `Space`, `a` `A`, `Enter`, `W`, `J` `K` `Shift+↓` in the diff | yes |
 | [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
-| [Put a fix into the older commit it belongs to](../../../../../docs/FEATURES.md#put-a-fix-into-the-older-commit-it-belongs-to) | `A` in the commit list |  |
+| [Put a fix into the older commit it belongs to](../../../../../docs/FEATURES.md#put-a-fix-into-the-older-commit-it-belongs-to) | `A` in the commit list | yes |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `5`, `a` `p` `d` | yes |
 | [Discard changes and delete new files, with an undo](../../../../../docs/FEATURES.md#discard-changes-and-delete-new-files-with-an-undo) | `x` `X`, `d` `D` in staging |  |
 | [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` (again: local / remote) `3` (or `b`, `t`), `O` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |
-| [Keep the branches you need on top](../../../../../docs/FEATURES.md#keep-the-branches-you-need-on-top) | `Space` |  |
+| [Keep the branches you need on top](../../../../../docs/FEATURES.md#keep-the-branches-you-need-on-top) | `Space` | yes |
 | [Read a branch without switching to it](../../../../../docs/FEATURES.md#read-a-branch-without-switching-to-it) | `Tab`, `j` `k`, `v` | yes |
-| [Compare two branches, tags or commits](../../../../../docs/FEATURES.md#compare-two-branches-tags-or-commits) | `\|`, or `.` and the section "compare" |  |
+| [Compare two branches, tags or commits](../../../../../docs/FEATURES.md#compare-two-branches-tags-or-commits) | `\|`, or `.` and the section "compare" | yes |
 | [Switch branches without losing work](../../../../../docs/FEATURES.md#switch-branches-without-losing-work) | `Enter`, `-` |  |
 | [Create, rename and delete branches and tags](../../../../../docs/FEATURES.md#create-rename-and-delete-branches-and-tags) | `B`, `T`, `R`, `d` |  |
 | [Pull that knows what the situation needs](../../../../../docs/FEATURES.md#pull-that-knows-what-the-situation-needs) | `F` | yes |
 | [Fast-forward without a question](../../../../../docs/FEATURES.md#fast-forward-without-a-question) | `F` |  |
 | [A conflict that can wait, continue or be taken back](../../../../../docs/FEATURES.md#a-conflict-that-can-wait-continue-or-be-taken-back) | `F`, `4`, `Space` |  |
-| [Resolve conflicts side by side](../../../../../docs/FEATURES.md#resolve-conflicts-side-by-side) | `4`, `Enter`, `Space` |  |
+| [Resolve conflicts side by side](../../../../../docs/FEATURES.md#resolve-conflicts-side-by-side) | `4`, `Enter`, `Space` | yes |
 | [Open a commit, branch or pull request in the browser](../../../../../docs/FEATURES.md#open-a-commit-branch-or-pull-request-in-the-browser) | `.` |  |
 | [Merge a branch or rebase based on it](../../../../../docs/FEATURES.md#merge-a-branch-or-rebase-based-on-it) | `M` |  |
 | [Push a branch, or only part of it](../../../../../docs/FEATURES.md#push-a-branch-or-only-part-of-it) | `w` |  |

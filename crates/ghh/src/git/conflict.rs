@@ -7,7 +7,7 @@
 //! they went in.
 
 use crate::git::pull::checked;
-use crate::git::refs::{commit_summary, current_branch, operation_in_progress};
+use crate::git::refs::{commit_summary, current_branch, operation_in_progress, short_ref_name};
 use crate::git::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -303,7 +303,8 @@ pub fn conflict_sides(repo_path: &Path, labels: Option<&(String, String)>) -> Si
             ours: branch(),
             theirs: match theirs_label.as_str() {
                 "" => commit("MERGE_HEAD").unwrap_or_default(),
-                _ => theirs_label,
+                // A pull merges `refs/remotes/origin/main`.
+                full => short_ref_name(full).to_string(),
             },
         },
         Some("cherry-pick") => Sides { ours: branch(), theirs: commit("CHERRY_PICK_HEAD").unwrap_or(theirs_label) },
@@ -503,6 +504,13 @@ pub(crate) mod tests {
         stops(&dir, &["merge", "feature"]);
         assert_eq!(sides(), Sides { ours: "main".into(), theirs: "feature".into() });
         run(&dir, &["merge", "--abort"]);
+
+        // A pull merges the remote branch by its full name.
+        run(&dir, &["update-ref", "refs/remotes/origin/main", "feature"]);
+        stops(&dir, &["merge", "refs/remotes/origin/main"]);
+        assert_eq!(sides(), Sides { ours: "main".into(), theirs: "origin/main".into() });
+        run(&dir, &["merge", "--abort"]);
+        run(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
 
         stops(&dir, &["cherry-pick", "feature"]);
         let picked = sides();

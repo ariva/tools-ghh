@@ -2,7 +2,7 @@
 # this in front of each tape it composes.
 Set Shell bash
 Set FontSize 14
-Set Width 1100
+Set Width 1140
 Set Height 640
 Set Padding 12
 Set Framerate 20

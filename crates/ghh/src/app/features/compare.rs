@@ -283,7 +283,7 @@ impl CompareView {
 impl App {
     /// What the menu and `|` are about: the commit under the cursor of
     /// the commit list or of a commits pane, the branch or the tag.
-    fn compare_target(&self) -> Option<CompareSide> {
+    pub(crate) fn compare_target(&self) -> Option<CompareSide> {
         let commit = |short: &str, hash: &str| CompareSide {
             label: short.to_string(),
             rev: Some(hash.to_string()),
@@ -446,7 +446,7 @@ impl App {
     /// "Unmark", `|` on the marked one, and Esc in the commit list.
     pub(crate) fn forget_compare_mark(&mut self) {
         if let Some(mark) = self.compare_mark.take() {
-            self.status_message = Some(format!("{} is not marked any more.", mark.label));
+            self.say_about_row(format!("{} is not marked any more.", mark.label));
         }
     }
 
@@ -919,6 +919,49 @@ mod tests {
         press(&mut app, bar);
         settle(&mut app);
         assert_eq!(view(&app).from.label, "topic");
+        clean(&dir);
+    }
+
+    /// What is said about one row is gone with the next row or view, and
+    /// does not come back; a popup in between does not take it away.
+    #[test]
+    fn what_is_said_about_a_row_goes_when_the_row_is_left() {
+        let (mut app, dir) = app("cmp-said");
+        crate::app::layout::TEST_SCREEN.with(|area| area.set(Some(Rect::new(0, 0, 150, 36))));
+        let bar = KeyCode::Char('|');
+        let said = |app: &App| app.status_message.clone().unwrap_or_default();
+        on_branch(&mut app, "topic");
+        for (keys, text) in [(vec![bar, bar], "topic is not marked any more."), (vec![KeyCode::Char(' ')], "Pinned topic. Space: unpin")] {
+            for code in &keys {
+                press(&mut app, *code);
+            }
+            assert_eq!(said(&app), text);
+            press(&mut app, KeyCode::Char('h'));
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(said(&app), text, "a popup over the same row");
+            press(&mut app, KeyCode::Up);
+            assert_eq!(said(&app), "", "another row");
+            press(&mut app, KeyCode::Down);
+            assert_eq!(said(&app), "", "back on the row");
+        }
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(said(&app), "Unpinned topic.");
+        press(&mut app, KeyCode::Char('1'));
+        assert!(!said(&app).contains("npinned"), "another view: {}", said(&app));
+        press(&mut app, KeyCode::Char('2'));
+        assert!(!said(&app).contains("npinned"), "and back: {}", said(&app));
+
+        // In the commit list too, and other messages stay.
+        press(&mut app, KeyCode::Char('1'));
+        app.select_commit_idx(0);
+        press(&mut app, bar);
+        press(&mut app, bar);
+        assert!(said(&app).ends_with("is not marked any more."), "{}", said(&app));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(said(&app), "");
+        app.status_message = Some("Commit deleted. U: undo".into());
+        press(&mut app, KeyCode::Down);
+        assert_eq!(said(&app), "Commit deleted. U: undo");
         clean(&dir);
     }
 

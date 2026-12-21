@@ -28,7 +28,7 @@ too. The Linux kernel, 1.5 million commits: first page in ~50 ms, the whole
 history in a few seconds, and you work while it loads. More numbers:
 [ghh on the Linux kernel](#ghh-on-the-linux-kernel-some-stats).
 
-![ghh on a made-up repository: the commit list and its diff pane with a text found in it, m to the PR merge, the merge view, search and filter, stashes, branches and tags, a pull that rebases, moving a commit, a cherry-pick, a revert and the delete of that commit, the undo list, the options, a switch to another repository, staging with a commit, a fixup and a stash, a changed picture](docs/assets/demo.gif)
+![ghh on a made-up repository: the commit list and its diff pane with the changed words of a line and a text found in it, m to the PR merge, the merge view, search and filter, stashes, branches and tags with one pinned, two branches compared, a pull that rebases, moving a commit, a cherry-pick, a revert and the delete of that commit, the undo list, the options, a switch to another repository, staging with a commit, a fixup, a fix put into an older commit and a stash, two conflicts resolved side by side, a changed picture](docs/assets/demo.gif)
 
 **Every feature with a picture: [docs/FEATURES.md](docs/FEATURES.md).** At
 the command line: `ghh features`.
@@ -163,7 +163,9 @@ A pane too narrow for all of it drops the counts first, then the words; the two 
   a search — is there again when you come back from another view, and so
   is what that view said. What the list has to say while another view is
   open (the history finished loading, the session was restored) waits for
-  the list. Notices that concern every view stay everywhere: a change made
+  the list. What is only about the selected row (`Pinned x.`, `x is not
+  marked any more.`) goes when you move to another row or view. Notices
+  that concern every view stay everywhere: a change made
   outside ghh, a pull not finished, a fetch or push that is running.
 - The line starts with the program's name; a click on `ghh` opens the
   About popup: full name, version, build hash and date, author, license,

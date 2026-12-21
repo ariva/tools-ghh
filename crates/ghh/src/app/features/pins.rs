@@ -93,7 +93,7 @@ impl App {
         };
         let (name, full_name) = (entry.name.clone(), entry.full_name.clone());
         if refs.always_pinned(entry).is_some() {
-            self.status_message = Some(format!("{name} is always pinned: a main branch stays on top."));
+            self.say_about_row(format!("{name} is always pinned: a main branch stays on top."));
             return;
         }
         // What the screen shows decides, not the file: the key does what
@@ -106,14 +106,14 @@ impl App {
                 pins.remove(&full_name);
             }
         });
-        self.status_message = Some(match changed {
+        match changed {
             Ok(pins) => {
                 refs.pins = pins;
                 refs.rebuild_rows();
-                if pin { format!("Pinned {name}. Space: unpin") } else { format!("Unpinned {name}.") }
+                self.say_about_row(if pin { format!("Pinned {name}. Space: unpin") } else { format!("Unpinned {name}.") });
             }
-            Err(e) => format!("The pins cannot be written: {e}."),
-        });
+            Err(e) => self.status_message = Some(format!("The pins cannot be written: {e}.")),
+        }
     }
 }
 

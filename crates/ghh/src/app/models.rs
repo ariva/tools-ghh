@@ -130,7 +130,7 @@ impl ConfirmAction {
             ],
             ConfirmAction::Commit { msg } => vec![
                 "Create a new commit?".into(),
-                format!("Message: \"{}\"", msg),
+                format!("Message: \"{}\"", msg.lines().next().unwrap_or("")),
             ],
             ConfirmAction::RemoveOrSegment { preview, .. } => vec![
                 format!("Remove \"{preview}\" from the search input?"),

@@ -314,6 +314,9 @@ pub struct App {
     /// known from the end of the last key or click, so that a popup in
     /// between does not lose it.
     pub(crate) status_home: Option<(usize, Option<String>)>,
+    /// A message about the selected row only (`Pinned x.`) and that row:
+    /// it goes when the row is left.
+    pub(crate) status_of_row: Option<(String, Option<String>)>,
     /// When the stats and the diff of the selected commit are to be read.
     /// Set a moment ahead on every cursor move, so holding an arrow key
     /// reads nothing until the cursor rests.
@@ -546,6 +549,7 @@ impl App {
             drawn_scroll: Default::default(),
             view_status: Default::default(),
             status_home: None,
+            status_of_row: None,
             diff_look: Default::default(),
             squash_msg: None,
             commit_msg_editor: None,
@@ -639,6 +643,40 @@ impl App {
         }
     }
 
+    /// Say something that is about the selected commit, branch or tag
+    /// only: gone once another row or view is on screen.
+    pub(crate) fn say_about_row(&mut self, said: String) {
+        self.status_of_row = Some((said.clone(), self.selected_row()));
+        self.status_message = Some(said);
+    }
+
+    /// The commit, branch or tag the cursor is on, by its full name.
+    fn selected_row(&self) -> Option<String> {
+        self.compare_target().and_then(|target| target.rev)
+    }
+
+    /// Drop what was said about a row that is not the selected one now.
+    fn drop_status_of_left_row(&mut self, view: usize) {
+        let Some((said, row)) = self.status_of_row.take() else {
+            return;
+        };
+        let is_it = |message: &Option<String>| message.as_ref() == Some(&said);
+        let same_view = self.status_home.as_ref().is_none_or(|(home, _)| *home == view);
+        if same_view && is_it(&self.status_message) && self.selected_row() == row {
+            self.status_of_row = Some((said, row));
+            return;
+        }
+        if is_it(&self.status_message) {
+            self.status_message = None;
+        }
+        // Not put aside either, for when the view comes back.
+        if let Some((_, left)) = &mut self.status_home
+            && is_it(left)
+        {
+            *left = None;
+        }
+    }
+
     /// After every key and click: when another view is on screen than
     /// last time, the status line of the view that was left is put aside
     /// and the one of the view arrived in comes back — unless that view
@@ -649,6 +687,7 @@ impl App {
         let Some(view) = self.current_view() else {
             return;
         };
+        self.drop_status_of_left_row(view);
         if self.status_home.as_ref().map(|(home, _)| *home) != Some(view) {
             if let Some((left, said)) = self.status_home.take() {
                 self.view_status[left] = said;

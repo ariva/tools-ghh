@@ -36,6 +36,8 @@ Every line of a patch has its number in the file before the change and after it;
 
 In a changed line the words that differ stand on a darker red and green ground, so a renamed variable or a new argument is seen at once. In every diff: commits, staging, stashes, branches, undo. The menu of the diff switches it off.
 
+<p><img src="assets/features/changed-words.png" alt="A changed line: only the words that were added stand out" width="860"></p>
+
 ### Fast on huge repositories
 
 The first commits are on screen at once, and you read them and their diffs while the rest of the history loads. The Linux kernel, 1.5 million commits: the first page after about 50 ms, the whole history with its graph in about 6 seconds, every commit of one author found in 80 ms. Diffs are read off the screen's thread, the ones around the cursor ahead of time. A file search over a large history runs beside ghh too: the status line says so and `Esc` stops it.
@@ -152,6 +154,10 @@ Keys: `A` in the commit list
 
 Stage the fix, select the commit it belongs to and press `A`: it goes into that commit, which keeps its message, author and dates; the commits above follow with new hashes. Your files and what is not staged are not touched. When the change does not fit there, ghh does nothing and names the commit in the way. A commit that is on the remote is a DANGER question. `U` gives the staged changes back.
 
+<p><img src="assets/features/put-into.png" alt="A on an older commit: the question names the commit the staged changes go into" width="860"></p>
+
+<p><img src="assets/features/put-into-done.png" alt="The change is in the older commit, the commits above it follow" width="860"></p>
+
 ### A message editor with vim keys and its own help
 
 Keys: `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?`
@@ -220,6 +226,8 @@ Keys: `Space`
 
 The main branch is always the first row of the branches list, whatever the order. `Space` pins any other branch or tag under it, and `Space` again unpins it. Pins are kept per repository and follow a rename.
 
+<p><img src="assets/features/branches-pinned.png" alt="release/1.1 pinned: it stands right under main" width="860"></p>
+
 ### Read a branch without switching to it
 
 Keys: `Tab`, `j` `k`, `v`
@@ -233,6 +241,10 @@ Beside the list are the last commits of the selected branch or tag — also of o
 Keys: `|`, or `.` and the section "compare"
 
 One entry of the menu compares a branch with the one you are on: the commits only it has, the files and the changes since the two parted. `←` and `→` go between the commits of the two sides, `Enter` shows one commit alone, `I` swaps the sides. It stays until `Esc`, also while you look at another view. Any two commits, branches or tags are compared with `|` on the first and `|` on the second, and each of them with the uncommitted changes. The comparison says in words what is compared, how many files and lines differ, and where the two parted. Releases of a huge repository are read beside the UI.
+
+<p><img src="assets/features/compare-mark.png" alt="| on main: the first side is marked" width="860"></p>
+
+<p><img src="assets/features/compare.png" alt="main compared with feature/coupons: the commits only one of them has, the files and the changes" width="860"></p>
 
 ### Switch branches without losing work
 
@@ -280,7 +292,7 @@ Keys: `F`, `4`, `Space`
 
 A pull that stops on a conflict names the files. Resolve them in ghh or in your editor, then `F` continues — or aborts, and everything is as it was before the pull, uncommitted changes included. Until then every screen reminds you that a pull is unfinished.
 
-<p><img src="assets/features/pull-conflict.png" alt="Pull stopped on a conflict: continue, abort or decide later" width="860"></p>
+<p><img src="assets/features/pull-conflict.png" alt="Pull stopped on a conflict: resolve it, abort or decide later" width="860"></p>
 
 <p><img src="assets/features/pull-conflict-staging.png" alt="Staging lists the file in conflict first" width="860"></p>
 
@@ -290,17 +302,29 @@ Keys: `4`, `Enter`, `Space`
 
 `Enter` on a file in conflict in staging shows ours on the left, theirs on the right and the result below (one pane on a narrow terminal). `←` and `→` choose a side, `Space` takes it, both in any order; `Enter` edits the text of the conflict, `j` / `k` go through them, `U` takes a change back. The titles say whose side it is, also in a rebase, where git has them the other way round. The menu shows what each side changed and the commits behind it. After the last conflict ghh marks the file, opens the next one and then continues the merge, rebase or pick.
 
+<p><img src="assets/features/conflict-editor.png" alt="The conflict editor: ours, theirs and the result; the first conflict took ours, the second is open" width="860"></p>
+
+<p><img src="assets/features/conflict-resolved.png" alt="Both conflicts resolved, one from each side" width="860"></p>
+
+<p><img src="assets/features/conflict-continue.png" alt="No file is in conflict any more: the rebase can continue" width="860"></p>
+
 ### Open a commit, branch or pull request in the browser
 
 Keys: `.`
 
 The menu of a commit, a branch or a tag opens its page on GitHub, GitLab, Bitbucket or Codeberg, or the pull request the commit came with; on a branch also the form for a new one. Host names of your own in `~/.ssh/config` are understood, a server of your own is named in the settings. What is not pushed yet is said, not opened. Over ssh the address is copied instead.
 
+<p><img src="assets/features/open-in-browser.png" alt="The menu of a commit with its page and its pull request" width="860"></p>
+
 ### Merge a branch or rebase based on it
 
 Keys: `M`
 
 In the branches view `M` brings the selected branch or tag and the one you are on together: rebase yours based on it, or merge it in. The popup counts the commits on both sides, puts the likely answer on top and says under the answers what each does, with its git command. The main branch is never rebased, a rebase of pushed commits asks again, and a branch made from main can move to another base without the commits of main. Uncommitted changes are put back; `U` undoes it.
+
+<p><img src="assets/features/merge-rebase.png" alt="M on main: merge it into the branch you are on, or rebase based on it, and what the answer does" width="860"></p>
+
+<p><img src="assets/features/merge-rebase-done.png" alt="After the merge" width="860"></p>
 
 ### Push a branch, or only part of it
 
@@ -491,6 +515,8 @@ Keys: `h` or `?`, then `/`
 Keys: `F12`, then `/`
 
 `F12` in any view, also while text is typed, lists what happened: which key did what, which screen was opened, every message of the status line, what was read and how long each took. `/` keeps the rows with the words typed, `slow` those that took 100 ms and more; `y` copies them, `w` saves them to a file, and `ghh --debug-log <file or pipe>` writes every event there while ghh runs. Typed text is only counted and passwords in addresses are left out. The last 5000 events are kept, or 2000 to 20000 by the setting `debug.max_events`.
+
+<p><img src="assets/features/debug-log.png" alt="The debug log: what was pressed, shown and read, with times" width="860"></p>
 
 ### ghh starts where you left it
 

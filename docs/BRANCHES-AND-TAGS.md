@@ -55,7 +55,7 @@ other one. From another view `2` / `b` always open the local ones.
 │                                                                           ││search: tabs                                 │
 │                                                                           ││ src/search.rs | 12 ++++++---                │
 │                                                                           ││+    let tabs = Tabs::new();                 │
-└───────────────────────────────────────────────────────────────────────────┘└─────────────────────────────────────────────┘
+└ * current   - previous   ● pinned ────────────────────────────────────────┘└─────────────────────────────────────────────┘
 ┌ Details ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │refs/heads/feature/search  fd073e6   upstream: origin/feature/search (1 to push, 0 to pull)                                │
 │Not merged into main: 2 commits only here, 3 behind.                                                                       │
@@ -65,6 +65,15 @@ On main. Previous: release/0.4.
 ```
 
 ### Columns
+
+The bottom border of the list explains the signs in front of the names,
+only those the list has right now: `* current`, `- previous`,
+`w in a worktree`, `● pinned`, `◆ to compare`.
+
+The name has the colour of its sign: marked to compare magenta, current
+green and bold, previous yellow, pinned cyan. A ref with several signs
+takes the first of these (`main`, current and pinned, is green). A branch
+in another worktree keeps the plain colour: magenta is the mark's.
 
 | Column | Meaning |
 |---|---|
@@ -184,7 +193,8 @@ Each list shows three parts, each in the order chosen with `O`:
 - `v` hides both right panes and shows them again; on a terminal narrower
   than 100 columns they are hidden and the list has the whole width.
 - Bottom pane: full ref name, commit, what it tracks and how far it is
-  from it, the last commit — and the Merged cell of the selected line in
+  from it, whether it is the branch you are on or the previous one, the
+  last commit — and the Merged cell of the selected line in
   a sentence, so the short form in the list needs no guessing:
 
   ```text

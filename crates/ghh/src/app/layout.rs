@@ -632,7 +632,7 @@ impl App {
         let width = state
             .actions
             .iter()
-            .map(|action| action.label(state.clipboard_available).chars().count() as u16 + around)
+            .map(|action| action.text(state.clipboard_available).chars().count() as u16 + around)
             .max()
             .unwrap_or(20)
             .max(24)

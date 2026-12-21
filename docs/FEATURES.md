@@ -290,6 +290,12 @@ Keys: `4`, `Enter`, `Space`
 
 `Enter` on a file in conflict in staging shows ours on the left, theirs on the right and the result below (one pane on a narrow terminal). `←` and `→` choose a side, `Space` takes it, both in any order; `Enter` edits the text of the conflict, `j` / `k` go through them, `U` takes a change back. The titles say whose side it is, also in a rebase, where git has them the other way round. The menu shows what each side changed and the commits behind it. After the last conflict ghh marks the file, opens the next one and then continues the merge, rebase or pick.
 
+### Open a commit, branch or pull request in the browser
+
+Keys: `.`
+
+The menu of a commit, a branch or a tag opens its page on GitHub, GitLab, Bitbucket or Codeberg, or the pull request the commit came with; on a branch also the form for a new one. Host names of your own in `~/.ssh/config` are understood, a server of your own is named in the settings. What is not pushed yet is said, not opened. Over ssh the address is copied instead.
+
 ### Merge a branch or rebase based on it
 
 Keys: `M`

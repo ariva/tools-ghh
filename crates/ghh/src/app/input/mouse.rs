@@ -609,6 +609,8 @@ impl App {
             self.schedule_selected_stats_load();
             // Same menu as the keyboard path (`.`): ONE source for the
             // commit-row actions, so the two menus can never drift apart.
+            // The menu names the pull request of the merge.
+            self.merge_point_of(commit_idx);
             let actions = self.commit_list_context_actions();
             self.open_context_menu(mouse.column, mouse.row, actions);
             return Some(false);

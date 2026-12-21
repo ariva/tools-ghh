@@ -1219,6 +1219,7 @@ impl App {
         if let Some(label) = pin {
             actions.push(Entry::key(label, KeyCode::Char(' '), "list"));
         }
+        actions.extend(self.web_entries());
         if !(local && entry.is_head) {
             actions.push(Entry::key(
                 if tag { "Switch to this tag (detached)\u{2026}  Enter" } else { "Switch to this branch  Enter" },

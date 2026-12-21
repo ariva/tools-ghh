@@ -42,4 +42,5 @@ pub mod stash;
 pub mod submodule;
 pub mod undo;
 pub mod views;
+pub mod web;
 pub mod working_tree;

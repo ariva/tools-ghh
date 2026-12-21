@@ -387,6 +387,15 @@
         },
         // No scene and pictures of its own yet.
         {
+          id: "open-in-browser",
+          title: "Open a commit, branch or pull request in the browser",
+          keys: "`.`",
+          text: "The menu of a commit, a branch or a tag opens its page on GitHub, GitLab, Bitbucket or Codeberg, or the pull request the commit came with; on a branch also the form for a new one. Host names of your own in `~/.ssh/config` are understood, a server of your own is named in the settings. What is not pushed yet is said, not opened. Over ssh the address is copied instead.",
+          stills: [],
+          scene: "cherry-pick",
+        },
+        // No scene and pictures of its own yet.
+        {
           id: "merge-rebase",
           title: "Merge a branch or rebase based on it",
           keys: "`M`",

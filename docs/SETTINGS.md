@@ -122,10 +122,14 @@ the Options view.
 | Field | Type | Meaning |
 |-------|------|---------|
 | `global.lost_days` | number | Days the file of a repository whose folder is gone waits in `lost/` before it is deleted. `0`: never deleted. Default `180` |
+| `global.web_hosts` | object | Your own web servers, for "Open … in the browser" in the menus: host to `"github"` (GitHub Enterprise), `"gitlab"` or `"gitea"` (also `"forgejo"`). github.com, gitlab.com, bitbucket.org and codeberg.org are known. A Bitbucket server of your own is not supported. The page is looked for at `https://<host>/`, or at the address of an `http(s)` remote. Default: none |
 
 ```json5
 {
-  global: { lost_days: 365 },
+  global: {
+    lost_days: 365,
+    web_hosts: { "git.example.com": "gitlab" },
+  },
 }
 ```
 

@@ -67,6 +67,7 @@ layers, each knowing only the ones below it:
 | `git/hunks.rs` | one hunk or some of its lines staged or unstaged: cut out of the raw `git diff`, compared with the hunk on screen, given to `git apply --cached`; picked lines of an untracked file as a blob of their own (`git update-index --cacheinfo`) |
 | `git/refs.rs` | branches and tags as a list (`for-each-ref`), merged / ahead-behind against the main branch, the last commits of a ref, checkout history; switch, create, rename, delete, upstream, stash and snapshot for a switch (`git` command) |
 | `git/remote.rs` | fetch with prune, push, delete on the remote: `git` commands started with no terminal to prompt on |
+| `git/web.rs` | the address of a remote as the pages of a web server (commit, branch, tag, pull request), every part checked or encoded; the number of a pull request out of a message |
 | `git/watch.rs` | `repo_snapshot`: status, HEAD, branch and labels in one background reading |
 | `git/stash.rs` | stash list, patch, stat, apply/pop/drop (git command) |
 | `git/reflog.rs` | entries of a reflog, and which of their commits no ref reaches (git command) |
@@ -83,11 +84,11 @@ layers, each knowing only the ones below it:
 | `app/models.rs` | `Mode`, `ConfirmAction`, `CommitListView`, `VisibleRow`, … |
 | `app/layout.rs` | pane regions, popup rectangles, hit tests |
 | `app/input/` | `dispatch.rs` (keys), `mouse.rs`, `selection.rs` (mouse text selection), `clipboard.rs` |
-| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `put_into`, `staging`, `conflict`, `submodule`, `diff_find`, `file_find`, `go`, `line_origin`, `working_tree`, `repo_watch`, `refs`, `pins`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `compare`, `views`, `stash`, `context_menu`, `shell`, `help`, `help_search` (reads its entries from the texts of `help`) |
+| `app/features/` | one file per feature: `commit_list`, `history_load`, `search`, `edit`, `squash`, `move_commit`, `put_into`, `staging`, `conflict`, `submodule`, `diff_find`, `file_find`, `go`, `line_origin`, `working_tree`, `repo_watch`, `refs`, `pins`, `ref_actions`, `remote_actions`, `undo`, `options`, `repos`, `reflog`, `compare`, `views`, `stash`, `context_menu`, `web`, `shell`, `help`, `help_search` (reads its entries from the texts of `help`) |
 | `app/editor/` | the multi-line editor shared by every message popup: edit mode and a vim-like view mode |
 | `ui/renderer.rs` | picks what to draw for the current mode |
 | `ui/screens/` | `commit_list`, `details`, `diff`, `staging`, `stash`, `refs`, `undo`, `options`, `repos`, `reflog`, `compare`, `debugger` |
-| `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `shell`, `help` |
+| `ui/popups/` | `confirm`, `choice` (several answers and a name to type), `edit`, `search`, `squash_msg`, `context_menu`, `web`, `shell`, `help` |
 | `ui/widgets/` | `text_input`: the single-line input used by search and edit |
 | `events/` | `AppEvent`, `EventBus` (ring buffer of the last 5000 events, `debug.max_events`) |
 | `tracer.rs` | `tracing` setup: log file plus a layer that forwards into the event bus |

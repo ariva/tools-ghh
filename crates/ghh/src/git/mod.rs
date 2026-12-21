@@ -28,6 +28,7 @@ pub mod stash;
 pub mod submodule;
 pub mod tree_layout;
 pub mod watch;
+mod web;
 
 pub use code_search::CodeSearch;
 pub use compare::{CompareFact, Comparison, PATCH_CUT, Reading};
@@ -78,6 +79,7 @@ pub use remote::{
     default_remote, delete_on_remote, delete_on_remote_if, fetch_prune, last_fetch, push_branch, push_object, push_tag,
     RemoteTagHashes, remote_object, remote_tags, split_remote_branch,
 };
+pub use web::{WebKind, WebPage, WebSite, is_on_remote, web_site};
 pub use reorder::{
     RebaseOutcome, movable_chain, move_commit, parent_of, rebase_abort, rebase_continue,
     rebase_in_progress, replayed,

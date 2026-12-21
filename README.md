@@ -1038,6 +1038,31 @@ Changing branches:
   and rule:
   [docs/BRANCHES-AND-TAGS.md](docs/BRANCHES-AND-TAGS.md).
 
+## Open in the browser
+
+The menu (`.` or a right click) of a commit, a branch or a tag has a section
+for the server of its remote, "on GitHub" for example:
+
+- "Open the commit in the browser", also "the branch" and "the tag".
+- "Open pull request #42 in the browser", on a commit in the commit list,
+  when its message or that of the merge that brought it in names one.
+- "New pull request from it, in the browser", on a branch that is not the
+  main one.
+- "Copy the web address".
+
+GitHub, GitLab, Bitbucket and Codeberg are known, also behind a host name
+of your own in `~/.ssh/config`. For another server say once what it is, in
+the [settings](docs/SETTINGS.md#global-settings): `web_hosts`.
+
+- The remote is the one the branch tracks, else `origin`. In a fork that is
+  the fork: a pull request of the original is not found there.
+- A commit or branch that is not pushed has no page. ghh says so and opens
+  nothing. It goes by the last fetch or push.
+- Without a browser (over ssh, no desktop) the address is copied, and shown
+  on the status line.
+- The address is made from the remote without a user name or password in it,
+  and handed to `xdg-open` (macOS: `open`) without a shell.
+
 ## Compare two commits or branches
 
 Which commits only one of two branches has, and what differs between their

@@ -51,7 +51,7 @@ pub fn render_context_menu(frame: &mut Frame, area: Rect, menu: &ContextMenuStat
                 format!(
                     "- {} [{}]",
                     menu.shortcut_for(index),
-                    action.label(menu.clipboard_available)
+                    action.text(menu.clipboard_available)
                 ),
                 style,
             ),

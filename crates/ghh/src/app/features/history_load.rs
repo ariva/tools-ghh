@@ -136,6 +136,7 @@ impl App {
         self.maybe_reload_settings();
         self.maybe_refit_pictures();
         self.maybe_finish_net_job();
+        self.maybe_finish_web_job();
         // What the load and the session say below is the commit list's.
         let (view_before, said_before) = (self.current_view(), self.status_message.clone());
         self.take_history_batch();

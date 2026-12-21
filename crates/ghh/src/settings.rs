@@ -642,6 +642,11 @@ pub struct GlobalSettings {
     /// in `lost/` before it is deleted. `0`: never deleted. Default 180.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lost_days: Option<u32>,
+    /// Your own web servers: host to `github`, `gitlab` or `gitea`
+    /// (`forgejo`). For the pages opened in the browser; the public
+    /// servers are known.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub web_hosts: BTreeMap<String, String>,
 }
 
 /// `global.lost_days` when the file does not say.
@@ -722,6 +727,8 @@ pub struct Layers {
     pub local: RepoSettings,
     /// Global file, `overrides`: what the app cannot change.
     pub overrides: RepoSettings,
+    /// Global file, `global.web_hosts`.
+    pub web_hosts: BTreeMap<String, String>,
 }
 
 impl Layers {
@@ -733,6 +740,7 @@ impl Layers {
             repo: repo.cloned().unwrap_or_default(),
             local: local.cloned().unwrap_or_default(),
             overrides: global.overrides.clone().unwrap_or_default(),
+            web_hosts: global.global.web_hosts.clone(),
         }
     }
 }
@@ -1291,6 +1299,11 @@ const EXAMPLE_BODY: &str = r#"// Reference for ~/.config/ghh/ghh-settings.json, 
     // was moved or cloned again takes its file from there. 0: never
     // deleted. Default: 180.
     lost_days: 180,
+    // Your own web servers, for "Open … in the browser" of the menus:
+    // host -> "github" (Enterprise) | "gitlab" | "gitea" (also "forgejo").
+    // github.com, gitlab.com, bitbucket.org and codeberg.org are known.
+    // e.g. web_hosts: { "git.example.com": "gitlab" }. Default: none.
+    web_hosts: {},
   },
 
   // God level: merged LAST — beats defaults, the files of the repositories

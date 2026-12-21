@@ -650,6 +650,8 @@ pub enum ContextMenuAction {
     CompareAsTheyAre,
     /// Conflict editor: what has no key there.
     Conflict(crate::app::features::conflict::ConflictEntry),
+    /// The page of the commit, branch or tag on the web.
+    Web(crate::app::features::web::WebEntry),
 }
 
 impl ContextMenuAction {
@@ -715,6 +717,7 @@ impl ContextMenuAction {
             Self::CopyStagedDiff | Self::CopyUnstagedDiff => "copy changes",
             Self::ViewKey(key) => key.section,
             Self::Conflict(entry) => entry.section(),
+            Self::Web(entry) => entry.section(),
             Self::ReflogNewBranch | Self::ReflogBranchAgain | Self::ReflogNewTag => "create",
             Self::ReflogPick | Self::ReflogSwitch => "apply",
             Self::ReflogShowInList | Self::ReflogEntryDiff => "view",
@@ -791,6 +794,7 @@ impl ContextMenuAction {
     /// without a clipboard.
     pub fn label(self, clipboard_available: bool) -> &'static str {
         match self {
+            Self::Web(entry) => entry.label(),
             Self::CopySelection => "Copy selection  Ctrl+C",
             Self::FindInDiff => "Find in diff\u{2026}  /",
             Self::ShowLineOrigin => "Show where this line comes from",
@@ -892,6 +896,15 @@ impl ContextMenuAction {
             Self::ResetSoftHere => "Reset branch to here, keep changes staged\u{2026} (soft)",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",
             Self::PasteClipboard => "No clipboard",
+        }
+    }
+
+    /// The text of the entry as the open menu has it: `label`, and which
+    /// pull request it is.
+    pub fn text(self, clipboard_available: bool) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Web(entry) => entry.text(),
+            _ => self.label(clipboard_available).into(),
         }
     }
 }

@@ -274,6 +274,11 @@ pub struct App {
     /// Asked for by "Open in editor": the editor's command line and the
     /// file. The main loop takes it and hands the terminal over.
     pub editor_request: Option<(String, std::path::PathBuf)>,
+    /// The program that opens a page in the browser; `None` where there
+    /// is no screen for one (`features::web`).
+    pub(crate) browser: Option<String>,
+    /// A page on its way to the browser or the clipboard.
+    pub(crate) web_job: Option<std::sync::mpsc::Receiver<crate::app::features::web::WebDone>>,
     /// The shell of `!` and whether its popup is shown
     /// (`features::shell`).
     pub shell: crate::app::features::shell::ShellState,
@@ -564,6 +569,8 @@ impl App {
             menu_file: None,
             menu_line: None,
             editor_request: None,
+            browser: crate::app::features::web::find_browser(),
+            web_job: None,
             shell: Default::default(),
             text_selection: None,
             text_selection_drag_start: None,

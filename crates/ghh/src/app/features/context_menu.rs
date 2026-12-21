@@ -455,6 +455,7 @@ impl App {
             ContextMenuAction::ViewDetails
         });
         actions.push(ContextMenuAction::ShowRefsHere);
+        actions.extend(self.web_entries());
         actions.push(ContextMenuAction::NewBranchHere);
         actions.push(ContextMenuAction::NewTagHere);
         actions.push(ContextMenuAction::PushUpToHere);
@@ -487,9 +488,13 @@ impl App {
         if self.show_commit_diff && self.commit_list_focus == CommitListFocus::Files {
             return self.open_file_menu_for_pick();
         }
-        if self.selected_commit().is_none() {
+        let Some(hash) = self.selected_commit().map(|commit| commit.hash.clone()) else {
             self.status_message = Some("No commit selected.".into());
             return;
+        };
+        // The menu names the pull request of the merge.
+        if let Some(at) = self.commit_position(&hash) {
+            self.merge_point_of(at);
         }
 
         let pane_and_actions = match self.commit_list_focus {
@@ -541,6 +546,7 @@ impl App {
             Mode::Repos => {}
             Mode::Compare => actions.extend(self.compare_view_actions()),
             _ => {
+                actions.extend(self.web_entries());
                 actions.push(ContextMenuAction::PickCommit);
                 actions.extend(self.compare_actions());
             }
@@ -709,6 +715,7 @@ impl App {
             | ContextMenuAction::CompareSinceParted
             | ContextMenuAction::CompareAsTheyAre => self.run_compare_action(action),
             ContextMenuAction::Conflict(entry) => self.run_conflict_entry(entry),
+            ContextMenuAction::Web(entry) => self.run_web_entry(entry),
             ContextMenuAction::ResetSoftHere => self.ask_reset_soft_to_selected(),
             ContextMenuAction::EditCommit => {
                 if !self.full_history_required("editing commits") {

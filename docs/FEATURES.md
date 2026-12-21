@@ -186,6 +186,18 @@ The stashes view lists every stash with what it holds. `a` applies one and keeps
 
 <p><img src="assets/features/stashes.png" alt="Stashes: the list and the changes of the selected stash" width="860"></p>
 
+### Stage what you changed, without the new files
+
+Keys: `a` in staging, `Enter`
+
+`a` stages all that is not staged, and never a new file without asking. With new files in the list it asks what to stage: only the changed files, which is selected, so `a` `Enter` leaves notes and build output where they are; or everything. Each answer says how many files it takes. The numbers are files, also for a folder that is one row of the list, and the folder that holds most of the new files is named before you choose. With only new files left `a` asks too; without any it stages at once. `A` takes it back.
+
+<p><img src="assets/features/stage-ask.png" alt="a in staging with new files: the changed files only, selected, or everything" width="860"></p>
+
+<p><img src="assets/features/stage-ask-everything.png" alt="Everything: 44 files, 41 of the new ones in build/" width="860"></p>
+
+<p><img src="assets/features/stage-ask-done.png" alt="The changed files are staged, the new files are left" width="860"></p>
+
 ### Discard changes and delete new files, with an undo
 
 Keys: `x` `X`, `d` `D` in staging
@@ -335,6 +347,16 @@ In the branches view `w` pushes the selected branch or tag, and says how many co
 <p><img src="assets/features/push-up-to.png" alt="Push up to a commit: how many commits go, how many stay" width="860"></p>
 
 <p><img src="assets/features/push-branch.png" alt="Push a branch" width="860"></p>
+
+### A branch that tracks another name asks where to push
+
+Keys: `w`
+
+A branch made from `origin/main` tracks it, whatever it is called, and a push to the branch it tracks would put its commits into main. So `w` asks where to push: under the branch's own name, which is preselected and can be undone with `U`, or into the branch it tracks. Into the main branch is red and asks once more, with the commits listed and No preselected. In the list the upstream of such a branch is yellow.
+
+<p><img src="assets/features/push-other-name.png" alt="w on a branch that tracks origin/main: push under its own name, or into main" width="860"></p>
+
+<p><img src="assets/features/push-other-name-main.png" alt="Push into the main branch: DANGER, the commits listed, No preselected" width="860"></p>
 
 ### A refused push asks about a force-push
 

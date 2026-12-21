@@ -1526,15 +1526,20 @@ mod tests {
                 .filter(|file| file.stage_state == crate::git::StageState::Staged)
                 .count()
         };
-        // The list is read in the background after each of them.
-        press(&mut app, 'a');
-        app.finish_staging_reading();
+        // The list is read in the background after each of them. With
+        // the untracked file `a` asks: everything is the second answer.
+        let stage_all = |app: &mut App| {
+            press(app, 'a');
+            arrow(app, KeyCode::Down);
+            arrow(app, KeyCode::Enter);
+            app.finish_staging_reading();
+        };
+        stage_all(&mut app);
         assert_eq!(staged(&app), 2);
         press(&mut app, 'A');
         app.finish_staging_reading();
         assert_eq!(staged(&app), 0);
-        press(&mut app, 'a');
-        app.finish_staging_reading();
+        stage_all(&mut app);
         press(&mut app, 'u');
         assert_eq!(
             app.current_view(),

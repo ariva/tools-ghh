@@ -26,6 +26,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `5`, `a` `p` `d` | yes |
+| [Stage what you changed, without the new files](../../../../../docs/FEATURES.md#stage-what-you-changed-without-the-new-files) | `a` in staging, `Enter` |  |
 | [Discard changes and delete new files, with an undo](../../../../../docs/FEATURES.md#discard-changes-and-delete-new-files-with-an-undo) | `x` `X`, `d` `D` in staging |  |
 | [Local branches, remote branches and tags as lists](../../../../../docs/FEATURES.md#local-branches-remote-branches-and-tags-as-lists) | `2` (again: local / remote) `3` (or `b`, `t`), `O` | yes |
 | [Find a branch by typing](../../../../../docs/FEATURES.md#find-a-branch-by-typing) | `/` | yes |
@@ -41,6 +42,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Open a commit, branch or pull request in the browser](../../../../../docs/FEATURES.md#open-a-commit-branch-or-pull-request-in-the-browser) | `.` |  |
 | [Merge a branch or rebase based on it](../../../../../docs/FEATURES.md#merge-a-branch-or-rebase-based-on-it) | `M` |  |
 | [Push a branch, or only part of it](../../../../../docs/FEATURES.md#push-a-branch-or-only-part-of-it) | `w` |  |
+| [A branch that tracks another name asks where to push](../../../../../docs/FEATURES.md#a-branch-that-tracks-another-name-asks-where-to-push) | `w` |  |
 | [A refused push asks about a force-push](../../../../../docs/FEATURES.md#a-refused-push-asks-about-a-force-push) | `w` |  |
 | [Fetch, and delete on the remote](../../../../../docs/FEATURES.md#fetch-and-delete-on-the-remote) | `f`, `X` |  |
 | [Edit a commit's message, author or date](../../../../../docs/FEATURES.md#edit-a-commits-message-author-or-date) | `e` |  |

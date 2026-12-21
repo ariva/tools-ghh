@@ -409,6 +409,8 @@ fn view_help_lines(mode: &Mode, with_diff: bool) -> Vec<String> {
             "           Space takes only those. ↓ / ↑ (j / k) then go to another".into(),
             "           line, Esc back to the whole hunk".into(),
             "a / A      stage all / unstage all".into(),
+            "           a asks when untracked files would go along: the".into(),
+            "           changed files only (Enter), or everything".into(),
             "           Staging runs beside ghh: a large file or many files".into(),
             "           are named on the status line with their seconds, the".into(),
             "           lists stay free; what writes the index waits. Esc stops".into(),

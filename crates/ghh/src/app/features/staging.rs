@@ -16,7 +16,7 @@
 use crate::app::App;
 use crate::app::editor::MultilineEditor;
 use crate::app::editor::{EditorKeyOutcome, handle_editor_key};
-use crate::app::features::ref_actions::{ChoiceAction, RefChoice, option};
+use crate::app::features::ref_actions::{ChoiceAction, ChoiceOption, RefChoice, option};
 use crate::app::models::{ConfirmAction, Mode, StashWhat};
 use crate::events::EventTime;
 use crate::events::{ActionKind, AppEvent};
@@ -136,6 +136,9 @@ pub(crate) enum StagingWork {
     },
     /// `a`. With a folder (its path, with `/`): only what is below it.
     StageAll(Option<String>),
+    /// `a`, answered "the changed files": what git knows, no untracked
+    /// file. The folder as in `StageAll`.
+    StageTracked(Option<String>),
     /// `A`. With a folder: only what is staged below it.
     UnstageAll(Option<String>),
     /// `d` / `D`, answered Yes: the untracked rows `paths` are deleted.
@@ -178,6 +181,8 @@ impl StagingWork {
             }
             Self::StageAll(None) => "Staging all".into(),
             Self::StageAll(Some(folder)) => format!("Staging all in {folder}"),
+            Self::StageTracked(None) => "Staging the changed files".into(),
+            Self::StageTracked(Some(folder)) => format!("Staging the changed files in {folder}"),
             Self::UnstageAll(None) => "Unstaging all".into(),
             Self::UnstageAll(Some(folder)) => format!("Unstaging all in {folder}"),
             Self::DeleteUntracked { paths, .. } => {
@@ -208,6 +213,8 @@ impl StagingWork {
             }
             Self::StageAll(None) => "Staged all files".into(),
             Self::StageAll(Some(folder)) => format!("Staged all in {folder}"),
+            Self::StageTracked(None) => "Staged the changed files".into(),
+            Self::StageTracked(Some(folder)) => format!("Staged the changed files in {folder}"),
             Self::UnstageAll(None) => "Unstaged everything".into(),
             Self::UnstageAll(Some(folder)) => format!("Unstaged all in {folder}"),
             Self::DeleteUntracked { paths, .. } => {
@@ -239,6 +246,112 @@ impl StagingJob {
     pub(crate) fn doing(&self) -> String {
         self.work.doing()
     }
+}
+
+/// `2 changed files`, `1 untracked file`, `5,012 untracked files`.
+fn files_words(count: usize, kind: &str) -> String {
+    format!("{} {kind} file{}", crate::app::state::grouped(count), if count == 1 { "" } else { "s" })
+}
+
+/// What `a` has to stage: how many changed files git knows, and the
+/// untracked files. `files`: the status as git gives it, every untracked
+/// file an entry of its own, so a folder that is one row of the list
+/// counts all its files. `below`: the folder the list stands in.
+fn not_staged<'a>(files: &'a [git::FileStatus], below: Option<&str>) -> (usize, Vec<&'a str>) {
+    let folder = below.unwrap_or("");
+    let of = |state: git::StageState| {
+        (files.iter())
+            .filter(move |file| file.stage_state == state && file.path.starts_with(folder))
+            .map(|file| file.path.as_str())
+    };
+    (of(git::StageState::Unstaged).count(), of(git::StageState::Untracked).collect())
+}
+
+/// The question of `a` when untracked files would go along: only the
+/// changed files, which is the selected answer, or everything. `None`:
+/// no untracked file is among them, and there is nothing to ask.
+fn stage_all_question(files: &[git::FileStatus], below: Option<&str>) -> Option<RefChoice> {
+    let grouped = crate::app::state::grouped;
+    let (changed, untracked) = not_staged(files, below);
+    let count = untracked.len();
+    if count == 0 {
+        return None;
+    }
+    // The folder right below that holds more than half of them is
+    // named: a build folder is seen before it is staged.
+    let base = below.map_or(0, str::len);
+    let mut folders: std::collections::HashMap<&str, usize> = Default::default();
+    for path in &untracked {
+        if let Some(slash) = path[base..].find('/') {
+            *folders.entry(&path[..=base + slash]).or_default() += 1;
+        }
+    }
+    let most = folders.into_iter().find(|(_, files)| count > 1 && files * 2 > count);
+    let most = |first: bool| {
+        most.map(|(folder, files)| match (files == count, first) {
+            (true, true) => format!("All {} are in {folder}.", grouped(count)),
+            (true, false) => format!("all {} are in {folder}.", grouped(count)),
+            (false, _) => format!("{} of the {} are in {folder}.", grouped(files), grouped(count)),
+        })
+    };
+    let place = below.map(|folder| format!(" in {folder}")).unwrap_or_default();
+    let back = match below {
+        Some(_) => "Taken back with A (unstage all in the folder).",
+        None => "Taken back with A (unstage all).",
+    };
+    let stage = |untracked: bool| ChoiceAction::StageAll { below: below.map(String::from), untracked };
+    let new_files = files_words(count, "untracked");
+    let (line, mut options) = if changed == 0 {
+        let label = match untracked[..] {
+            [one] => format!("Stage {one}"),
+            _ => format!("Stage the {new_files}"),
+        };
+        let line = match below {
+            Some(_) => format!("Not staged{place}: {new_files}."),
+            None => format!("Not staged: {new_files}. No changed file."),
+        };
+        let help = most(true).into_iter().chain([back.to_string()]).collect();
+        (line, vec![ChoiceOption { help, ..option(label, stage(true)) }])
+    } else {
+        let changed_files = files_words(changed, "changed");
+        let stay = match count {
+            1 => "The untracked file stays as it is.".to_string(),
+            _ => format!("The {new_files} stay as they are."),
+        };
+        let along = match (most(false), count) {
+            (Some(most), _) => format!("The untracked files go along: {most}"),
+            (None, 1) => "The untracked file goes along.".into(),
+            (None, _) => "The untracked files go along.".into(),
+        };
+        let all = format!("Stage everything, {} files", grouped(changed + count));
+        (
+            format!("Not staged{place}: {changed_files} and {new_files}."),
+            vec![
+                ChoiceOption { help: vec![stay], ..option(format!("Stage the {changed_files}"), stage(false)) },
+                ChoiceOption { help: vec![along, back.into()], ..option(all, stage(true)) },
+            ],
+        )
+    };
+    options.push(option("Cancel", ChoiceAction::Cancel));
+    Some(RefChoice {
+        title: format!("Stage all{place}"),
+        lines: vec![line],
+        input: None,
+        cursor: 0,
+        error: None,
+        warn_first: false,
+        options,
+        selected: 0,
+    })
+}
+
+/// How many untracked files `a` left where they are, for the status
+/// line after the changed files were staged. The list may be the one
+/// from before the job or the one after it: both have the same
+/// untracked files.
+fn untracked_left(files: &[git::FileStatus], below: Option<&str>) -> String {
+    let left = not_staged(files, below).1.len();
+    format!("{} {} not staged.", files_words(left, "untracked"), if left == 1 { "is" } else { "are" })
 }
 
 /// The status row says nothing about a job younger than this.
@@ -1190,6 +1303,7 @@ impl App {
             KeyCode::Char(' ') if self.space_on_submodule_row() => return false,
             KeyCode::Char(' ') if self.space_on_conflict_row() => return false,
             KeyCode::Char('A') if plain && self.unstage_all_asks_about_submodules() => return false,
+            KeyCode::Char('a') if plain && self.stage_all_asks() => return false,
             _ => {}
         }
         let Some(staging) = self.staging.as_mut() else {
@@ -1240,7 +1354,8 @@ impl App {
                         self.start_staging_job(StagingWork::Toggle { file, below });
                     }
                 }
-                // Inside a folder both are for that folder alone.
+                // Inside a folder both are for that folder alone. With
+                // untracked files `a` has asked above (`stage_all_asks`).
                 KeyCode::Char('a') => {
                     let below = staging.folder().map(String::from);
                     self.start_staging_job(StagingWork::StageAll(below))
@@ -1404,6 +1519,19 @@ impl App {
         }
     }
 
+    /// `a` with untracked files among what it would stage: the question
+    /// is open. `false`: nothing to ask, `a` stages at once.
+    fn stage_all_asks(&mut self) -> bool {
+        let Some(staging) = self.staging.as_ref().filter(|staging| staging.focus == StagingFocus::FileList) else {
+            return false;
+        };
+        let Some(question) = stage_all_question(&staging.all_files, staging.folder()) else {
+            return false;
+        };
+        self.open_choice(question);
+        true
+    }
+
     /// Start `work` on the index beside the UI. The list follows when it
     /// is done ([`Self::maybe_finish_staging_job`]); the status row says
     /// meanwhile what runs.
@@ -1426,6 +1554,7 @@ impl App {
                 Ok(git::IndexJob::toggle_hunk(&repo, file, lines.clone(), picked.clone()))
             }
             StagingWork::StageAll(below) => Ok(git::IndexJob::stage_all(&repo, below.as_deref())),
+            StagingWork::StageTracked(below) => Ok(git::IndexJob::stage_tracked(&repo, below.as_deref())),
             StagingWork::UnstageAll(below) => Ok(git::IndexJob::unstage_all(&repo, below.as_deref())),
             StagingWork::DeleteUntracked { paths, keep, snapshot } => {
                 Ok(git::IndexJob::delete_untracked(&repo, paths.clone(), *keep, snapshot.clone()))
@@ -1541,6 +1670,9 @@ impl App {
                 staging.status_msg = match work {
                     _ if !done => error,
                     StagingWork::StageAll(below) => staging.left_out_by_stage_all(below.as_deref()),
+                    StagingWork::StageTracked(below) => {
+                        Some(format!("{}. {}", work.done(), untracked_left(&staging.all_files, below.as_deref())))
+                    }
                     StagingWork::UnstageAll(Some(folder)) => Some(format!("Unstaged all in {folder}.")),
                     StagingWork::Hunk { .. } => Some(format!("{}.", work.done())),
                     _ => None,
@@ -1640,7 +1772,9 @@ impl App {
             // git writes the index last: stopped before, nothing of
             // the job is in it.
             (Ok(false), StagingWork::Toggle { file, .. }) => format!("Staging stopped: {} is not staged.", file.path),
-            (Ok(false), StagingWork::StageAll(_)) => "Staging stopped: nothing was staged.".into(),
+            (Ok(false), StagingWork::StageAll(_) | StagingWork::StageTracked(_)) => {
+                "Staging stopped: nothing was staged.".into()
+            }
             (Ok(false), StagingWork::UnstageAll(_)) => "Unstaging stopped: everything is still staged.".into(),
             // Stopped while git read the files: none was removed yet.
             (Ok(false), StagingWork::DeleteUntracked { .. }) => "Delete stopped: nothing was deleted.".into(),
@@ -1672,7 +1806,9 @@ impl App {
                 }
                 (StagingWork::RestoreUntracked { .. } | StagingWork::Hunk { .. }, true) => "q again waits for it and quits.",
                 (StagingWork::Toggle { .. }, true) => "q again to quit, the file stays unstaged.",
-                (StagingWork::StageAll(_), true) => "q again to quit, nothing is staged then.",
+                (StagingWork::StageAll(_) | StagingWork::StageTracked(_), true) => {
+                    "q again to quit, nothing is staged then."
+                }
                 (StagingWork::UnstageAll(_), true) => "q again to quit, everything stays staged.",
             };
             let said = format!("{}: {then}", job.work.doing());
@@ -2908,7 +3044,9 @@ mod tests {
         key(&mut app, KeyCode::Char('r'));
         app.finish_staging_reading();
         assert_eq!(rows(&app), [("n.txt".to_string(), Untracked), ("inner/".to_string(), NestedRepo)]);
+        // An untracked file: `a` asks first.
         key(&mut app, KeyCode::Char('a'));
+        key(&mut app, KeyCode::Enter);
         assert_eq!(status(&app), "Staged all files. Left out, a git repository of its own: inner/");
         app.finish_staging_reading();
         assert_eq!(rows(&app), [("n.txt".to_string(), Staged), ("inner/".to_string(), NestedRepo)]);
@@ -3754,8 +3892,9 @@ mod tests {
         dir
     }
 
-    /// `a` stages every file, `A` unstages every one; the list on screen
-    /// follows once the reading is in, and no file is touched.
+    /// `a` with an untracked file asks; "everything" stages every file,
+    /// `A` unstages every one; the list on screen follows once the
+    /// reading is in, and no file is touched.
     #[test]
     fn a_stages_every_file_and_capital_a_unstages_them() {
         use git::StageState::{Staged, Unstaged, Untracked};
@@ -3770,6 +3909,10 @@ mod tests {
         assert!(!app.staging.as_ref().unwrap().has_staged());
 
         key(&mut app, KeyCode::Char('a'));
+        assert!(matches!(app.mode(), Mode::RefChoice) && !git::has_staged_changes(&dir), "asked first");
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Staging));
         assert!(app.staging.as_ref().unwrap().refreshing, "read again in the background");
         app.finish_staging_reading();
         assert!(states(&app).iter().all(|(_, state)| *state == Staged), "{:?}", states(&app));
@@ -3795,6 +3938,116 @@ mod tests {
             assert_eq!(said(&app), NOTHING_STAGED);
         }
         cleanup(&dir);
+    }
+
+    /// `a` never stages an untracked file without asking. The first
+    /// answer, the selected one, stages only what git knows; with only
+    /// untracked files left `a` asks again, and `Esc` stages nothing.
+    #[test]
+    fn a_asks_before_untracked_files_and_stages_the_changed_ones_alone() {
+        use git::StageState::{Staged, Untracked};
+        let dir = dirty("staging-ask");
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('a'));
+        let asked = app.ref_choice.clone().expect("asked");
+        assert_eq!(asked.title, "Stage all");
+        assert_eq!(asked.lines, ["Not staged: 2 changed files and 1 untracked file."]);
+        let labels: Vec<&str> = asked.options.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(labels, ["Stage the 2 changed files", "Stage everything, 3 files", "Cancel"]);
+        assert_eq!(asked.selected, 0);
+        assert_eq!(asked.options[0].help, ["The untracked file stays as it is."]);
+        assert!(!git::has_staged_changes(&dir), "nothing before the answer");
+
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode(), Mode::Staging));
+        assert_eq!(said(&app), "Staged the changed files. 1 untracked file is not staged.");
+        app.finish_staging_reading();
+        assert_eq!(
+            states(&app),
+            [("a.txt".to_string(), Staged), ("b.txt".to_string(), Staged), ("n.txt".to_string(), Untracked)]
+        );
+
+        // Only the untracked file is left: still a question.
+        key(&mut app, KeyCode::Char('a'));
+        let asked = app.ref_choice.clone().expect("asked again");
+        assert_eq!(asked.lines, ["Not staged: 1 untracked file. No changed file."]);
+        assert_eq!(asked.options[0].label, "Stage n.txt");
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode(), Mode::Staging));
+        app.finish_staging_reading();
+        assert_eq!(states(&app)[2], ("n.txt".to_string(), Untracked));
+
+        // With the keys in the diff `a` does nothing, as before.
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Char('a'));
+        assert!(matches!(app.mode(), Mode::Staging) && app.ref_choice.is_none());
+        cleanup(&dir);
+    }
+
+    /// Without untracked files there is nothing to ask: `a` stages at
+    /// once.
+    #[test]
+    fn a_stages_at_once_when_no_file_is_untracked() {
+        let dir = repo("staging-no-ask");
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        let mut app = open(&dir);
+        key(&mut app, KeyCode::Char('a'));
+        assert!(matches!(app.mode(), Mode::Staging) && app.ref_choice.is_none());
+        app.finish_staging_reading();
+        assert!(states(&app).iter().all(|(_, state)| *state == git::StageState::Staged), "{:?}", states(&app));
+        assert_eq!(states(&app).len(), 2);
+        cleanup(&dir);
+    }
+
+    /// The numbers of the question are files, not rows: a folder that
+    /// is one row of the list counts every file in it, and the folder
+    /// that holds most of them is named.
+    #[test]
+    fn the_question_counts_the_files_of_untracked_folders() {
+        use git::StageState::{NestedRepo, Staged, Unstaged, Untracked};
+        let file = |path: String, stage_state| git::FileStatus { path, stage_state, status_char: '?' };
+        let mut files = vec![
+            file("src/a.rs".into(), Unstaged),
+            file("src/b.rs".into(), Unstaged),
+            file("src/c.rs".into(), Staged),
+            file("notes.txt".into(), Untracked),
+            file("docs/new.md".into(), Untracked),
+            file("inner/".into(), NestedRepo),
+        ];
+        files.extend((0..5000).map(|n| file(format!("build/obj/o{n}.o"), Untracked)));
+        let asked = stage_all_question(&files, None).unwrap();
+        assert_eq!(asked.lines, ["Not staged: 2 changed files and 5,002 untracked files."]);
+        assert_eq!(asked.options[0].help, ["The 5,002 untracked files stay as they are."]);
+        assert_eq!(asked.options[1].label, "Stage everything, 5,004 files");
+        assert_eq!(
+            asked.options[1].help,
+            ["The untracked files go along: 5,000 of the 5,002 are in build/.", "Taken back with A (unstage all)."]
+        );
+        assert_eq!(
+            asked.options[1].action,
+            ChoiceAction::StageAll { below: None, untracked: true },
+            "the first one: {:?}",
+            asked.options[0].action
+        );
+        assert_eq!(asked.options[0].action, ChoiceAction::StageAll { below: None, untracked: false });
+
+        // Inside the folder: its files only, and the folder below it.
+        let inside = stage_all_question(&files, Some("build/")).unwrap();
+        assert_eq!(inside.lines, ["Not staged in build/: 5,000 untracked files."]);
+        assert_eq!(
+            inside.options[0].help,
+            ["All 5,000 are in build/obj/.", "Taken back with A (unstage all in the folder)."]
+        );
+        assert_eq!(inside.options.len(), 2, "one answer and Cancel");
+
+        // No folder holds more than half: none is named.
+        files.truncate(6);
+        let asked = stage_all_question(&files, None).unwrap();
+        assert_eq!(asked.options[1].help[0], "The untracked files go along.");
+        // No untracked file: no question.
+        files.retain(|file| file.stage_state != Untracked);
+        assert_eq!(stage_all_question(&files, None), None);
     }
 
     /// The whole way of a commit with the keys: Space stages, Enter opens
@@ -4583,6 +4836,12 @@ mod tests {
         key(&mut app, KeyCode::Enter);
 
         key(&mut app, KeyCode::Char('a'));
+        let asked = app.ref_choice.clone().expect("untracked files: asked");
+        assert_eq!(asked.title, "Stage all in new/");
+        assert_eq!(asked.lines, ["Not staged in new/: 4 untracked files."]);
+        assert_eq!(asked.options[0].label, "Stage the 4 untracked files");
+        assert_eq!(asked.options[0].help, ["Taken back with A (unstage all in the folder)."], "no folder has most");
+        key(&mut app, KeyCode::Enter);
         assert_eq!(said(&app), "Staged all in new/.");
         app.finish_staging_reading();
         assert_eq!(folder(&app).as_deref(), Some("new/"), "still in the folder");

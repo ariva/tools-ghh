@@ -665,6 +665,17 @@ numbered 0, above the newest commit:
   while it runs asks once (`q again to quit, the file stays unstaged`); the
   second `q` stops it and quits. Staging is done by `git add`, so the
   filters of a shell (git-lfs) apply.
+- `a` stages all that is not staged, and never an untracked file without
+  asking. With untracked files among them a popup asks what to stage:
+  "Stage the 2 changed files" (selected, so `a` `Enter` stages what git
+  knows and leaves the new files; as `git add -u`), "Stage everything, 44
+  files", or Cancel. The numbers are files, also for a folder that is one
+  row of the list, and the folder that holds most of the untracked files
+  is named (`41 of the 42 are in build/`). With only untracked files left
+  it asks too: "Stage the 42 untracked files". Without untracked files `a`
+  stages at once. After the changed files alone the status line says what
+  was left: `Staged the changed files. 42 untracked files are not staged.`
+  `A` takes all of it back.
 - Many new files in one folder do not fill the list: a folder git knows
   no file of is one row, `[?] new/ untracked folder, 5000 files`, the
   folder `git status` prints as one line. `\` in staging (and on row 0 of
@@ -685,6 +696,7 @@ numbered 0, above the newest commit:
     up to 500 names.
   - Inside a folder `a` and `A` are for that folder alone: nothing outside
     is staged or unstaged, and the status line says `Staged all in new/.`
+    The question of `a` counts the files of that folder.
     A commit (`Enter` on a file, `c`, `m`) takes everything that is staged,
     inside the folder or not, as git does.
   - One file staged inside a folder makes git know a file of it: at the top

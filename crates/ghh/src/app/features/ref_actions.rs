@@ -241,6 +241,13 @@ pub enum ChoiceAction {
         what: crate::app::features::remote_actions::PushWhat,
         lines: Vec<String>,
     },
+    /// `a` in staging with untracked files: what to stage was chosen.
+    /// `below`: the folder the list stands in. `untracked`: everything,
+    /// else only the changed files git knows.
+    StageAll {
+        below: Option<String>,
+        untracked: bool,
+    },
     /// Remote proposal: local branch named by the input, tracking `remote`.
     SwitchNewTracking {
         remote: String,
@@ -1207,6 +1214,14 @@ impl App {
             ChoiceAction::Push(what) => {
                 self.close_choice();
                 self.execute_push(what);
+            }
+            ChoiceAction::StageAll { below, untracked } => {
+                use crate::app::features::staging::StagingWork;
+                self.close_choice();
+                self.start_staging_job(match untracked {
+                    true => StagingWork::StageAll(below),
+                    false => StagingWork::StageTracked(below),
+                });
             }
             ChoiceAction::PushIntoMain { what, lines } => {
                 self.close_choice();

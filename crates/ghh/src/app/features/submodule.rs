@@ -526,7 +526,9 @@ mod tests {
         assert_eq!(rows(&app), [row("n.txt", Untracked), row("inner/", NestedRepo)]);
         assert_eq!(state(&dir), before);
 
+        // An untracked file: `a` asks first.
         key(&mut app, KeyCode::Char('a'));
+        key(&mut app, KeyCode::Enter);
         assert_eq!(rows(&app), [row("n.txt", Staged), row("inner/", NestedRepo)]);
         done(&dir);
     }

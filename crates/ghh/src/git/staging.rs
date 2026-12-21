@@ -769,6 +769,19 @@ impl IndexJob {
         })
     }
 
+    /// `git add -u`: the changes and deletions of the files git knows,
+    /// no untracked file. `below` as in [`Self::stage_all`]. A nested
+    /// repository is untracked, so nothing has to be excluded here.
+    pub fn stage_tracked(repo_path: &Path, below: Option<&str>) -> Self {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(repo_path).args(["add", "-u", "--verbose", "--"]);
+        command.arg(match below {
+            Some(folder) => format!(":(top,literal){}", folder.trim_end_matches('/')),
+            None => ":(top)".into(),
+        });
+        Self::start(true, move |running, tx| run_git(running, tx, command, None))
+    }
+
     /// Delete the untracked files `paths`. With `keep` they go into a
     /// commit first ([`keep_untracked`]), whose hash is put into
     /// `snapshot` before the first file is removed; `take` counts the
@@ -2218,6 +2231,49 @@ mod tests {
         IndexJob::stage_all(&dir, Some("new/sub/")).wait().unwrap();
         IndexJob::unstage_all(&dir, Some("new/")).wait().unwrap();
         assert_eq!(staged(&dir), ["loose.txt"], "outside the folder: still staged");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Stage tracked takes changed and deleted files and leaves the new
+    /// ones where they are; with a folder, only what is below it.
+    #[test]
+    fn the_changed_files_are_staged_without_the_new_ones() {
+        use StageState::{Staged, Unstaged, Untracked};
+        use crate::git::refs::testing::{commit, repo};
+        let dir = repo("stage-tracked");
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        commit(&dir, "lib/t.txt", "tracked in lib");
+        std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        std::fs::write(dir.join("lib/t.txt"), "changed\n").unwrap();
+        std::fs::write(dir.join("lib/n.txt"), "new\n").unwrap();
+        std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+
+        IndexJob::stage_tracked(&dir, Some("lib/")).wait().unwrap();
+        assert_eq!(
+            listed(&dir),
+            [
+                ("lib/t.txt".to_string(), Staged, 'M'),
+                ("a.txt".to_string(), Unstaged, 'M'),
+                ("b.txt".to_string(), Unstaged, 'D'),
+                ("lib/n.txt".to_string(), Untracked, '?'),
+                ("n.txt".to_string(), Untracked, '?'),
+            ],
+            "only what git knows in lib/"
+        );
+
+        IndexJob::stage_tracked(&dir, None).wait().unwrap();
+        assert_eq!(
+            listed(&dir),
+            [
+                ("a.txt".to_string(), Staged, 'M'),
+                ("b.txt".to_string(), Staged, 'D'),
+                ("lib/t.txt".to_string(), Staged, 'M'),
+                ("lib/n.txt".to_string(), Untracked, '?'),
+                ("n.txt".to_string(), Untracked, '?'),
+            ]
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("n.txt")).unwrap(), "new\n");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

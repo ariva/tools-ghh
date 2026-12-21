@@ -232,6 +232,18 @@ comes before the tag. The tag must name the version of `Cargo.toml`.
 `install.sh` reads those files from the latest release
 (`crates/ghh/tests/install_script.rs` runs it against a made-up one).
 
+The same workflow then brings the Homebrew formula up to date:
+`.github/homebrew/render.sh` fills `.github/homebrew/ghh.rb.tmpl` with the
+version and the four sums of `SHA256SUMS`, `brew style` and `brew audit`
+check it, and it is pushed to
+[ariva/homebrew-tap](https://github.com/ariva/homebrew-tap) as
+`Formula/ghh.rb`; `brew install ariva/tap/ghh` is then run on macOS (Apple
+silicon and Intel) and on Linux. The push needs the repository secret
+`HOMEBREW_TAP_TOKEN`, a fine-grained token that may write the contents of
+`ariva/homebrew-tap` and nothing else; without it the formula is only
+checked. A formula is tried before a release with a third argument of
+`render.sh`: a `file://` folder that holds the tarballs.
+
 Started by hand under Actions, the workflow only builds: the tarballs are
 artifacts of that run, to try before a tag. `just release-static` builds
 the Linux x86_64 one here. That binary uses mimalloc (`main.rs`): with

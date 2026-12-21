@@ -276,6 +276,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options,
             selected: 0,
         })

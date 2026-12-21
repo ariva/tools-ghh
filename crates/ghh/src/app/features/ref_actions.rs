@@ -232,6 +232,15 @@ pub enum ChoiceAction {
     },
     /// A switch, with what to do about uncommitted changes decided.
     Switch(PendingSwitch),
+    /// A push whose remote branch has another name than the local one:
+    /// where it goes was chosen (`ask_push_other_name`).
+    Push(crate::app::features::remote_actions::PushWhat),
+    /// The same, into the main branch of the remote: the DANGER confirm
+    /// with these lines follows.
+    PushIntoMain {
+        what: crate::app::features::remote_actions::PushWhat,
+        lines: Vec<String>,
+    },
     /// Remote proposal: local branch named by the input, tracking `remote`.
     SwitchNewTracking {
         remote: String,
@@ -316,6 +325,8 @@ pub struct RefChoice {
     pub cursor: usize,
     /// Why the input was not accepted.
     pub error: Option<String>,
+    /// The first of `lines` is drawn in yellow: it must not be missed.
+    pub warn_first: bool,
     /// The answers, top to bottom, and the one the cursor is on.
     pub options: Vec<ChoiceOption>,
     pub selected: usize,
@@ -475,6 +486,7 @@ impl App {
             input: Some(("Local branch".into(), name)),
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option(
                     format!("Create it, tracking {remote}, and switch"),
@@ -601,6 +613,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option(
                     "Stash them, switch        (kept in the stash list)",
@@ -755,6 +768,7 @@ impl App {
             input: Some(("Name".into(), String::new())),
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option(
                     "Create",
@@ -799,6 +813,7 @@ impl App {
             input: Some(("Name".into(), String::new())),
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option("Create lightweight tag", create(false)),
                 option("Create annotated tag (asks for a message)", create(true)),
@@ -820,6 +835,7 @@ impl App {
                 input: Some(("New name".into(), entry.name.clone())),
                 cursor: 0,
                 error: None,
+                warn_first: false,
                 options: vec![
                     option("Rename", ChoiceAction::RenameTag { old: entry.name }),
                     option("Cancel", ChoiceAction::Cancel),
@@ -842,6 +858,7 @@ impl App {
             input: Some(("New name".into(), entry.name.clone())),
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option("Rename", ChoiceAction::Rename { old: entry.name }),
                 option("Cancel", ChoiceAction::Cancel),
@@ -877,6 +894,7 @@ impl App {
             input: Some(("Track".into(), proposal)),
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option("Set", ChoiceAction::SetUpstream { branch: entry.name }),
                 option("Cancel", ChoiceAction::Cancel),
@@ -1186,6 +1204,14 @@ impl App {
                 self.close_choice();
                 self.start_integrate(job);
             }
+            ChoiceAction::Push(what) => {
+                self.close_choice();
+                self.execute_push(what);
+            }
+            ChoiceAction::PushIntoMain { what, lines } => {
+                self.close_choice();
+                self.confirm_ref_op(RefOp::Push(what), lines, true, false);
+            }
             ChoiceAction::ResetSoft(pending) => {
                 self.close_choice();
                 self.confirm_reset_soft(pending);
@@ -1344,6 +1370,7 @@ impl App {
                         input: Some(("Message".into(), String::new())),
                         cursor: 0,
                         error: None,
+                        warn_first: false,
                         options: vec![
                             option("Create", ChoiceAction::TagMessage { name: text, target }),
                             option("Cancel", ChoiceAction::Cancel),

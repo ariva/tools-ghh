@@ -8,7 +8,7 @@
 //! when it is done. Ticket G-0013, phase 4.
 
 use crate::app::App;
-use crate::app::features::ref_actions::RefOp;
+use crate::app::features::ref_actions::{ChoiceAction, ChoiceOption, RefChoice, RefOp, option};
 use crate::app::features::undo::UndoAction;
 use crate::app::models::{ConfirmAction, Mode};
 use crate::git::{self, RefGroup};
@@ -78,6 +78,29 @@ impl PushWhat {
     /// "origin/main", "origin/tag v1": where the push goes, for the messages.
     pub(crate) fn target(&self) -> String {
         format!("{}/{}", self.remote(), self.label())
+    }
+
+    /// The same push to the branch of the local name on that remote; the
+    /// local branch tracks it afterwards.
+    fn under_own_name(&self) -> Self {
+        let mut own = self.clone();
+        if let Self::Branch { local, remote_branch, set_upstream, .. }
+        | Self::BranchUpTo { local, remote_branch, set_upstream, .. } = &mut own
+        {
+            *remote_branch = local.clone();
+            *set_upstream = true;
+        }
+        own
+    }
+
+    /// A branch goes to a remote branch that is not called as it is.
+    fn has_other_name(&self) -> bool {
+        match self {
+            Self::Branch { local, remote_branch, .. } | Self::BranchUpTo { local, remote_branch, .. } => {
+                local != remote_branch
+            }
+            Self::Tag { .. } => false,
+        }
     }
 
     /// What the push puts there: a commit, or the object of a tag.
@@ -332,16 +355,16 @@ impl App {
                     fit(&what),
                     undo_of("branch"),
                 ];
-                self.confirm_net(
-                    RefOp::Push(PushWhat::Branch {
-                        remote,
-                        local: entry.name,
-                        remote_branch,
-                        set_upstream,
-                    }),
-                    lines,
-                    false,
-                );
+                let push = PushWhat::Branch {
+                    remote,
+                    local: entry.name,
+                    remote_branch,
+                    set_upstream,
+                };
+                if push.has_other_name() {
+                    return self.ask_push_other_name(push);
+                }
+                self.confirm_net(RefOp::Push(push), lines, false);
             }
         }
     }
@@ -398,6 +421,16 @@ impl App {
                 (remote, branch.clone(), true, goes, first)
             }
         };
+        if remote_branch != branch {
+            // What goes and what stays is said there by the answers.
+            return self.ask_push_other_name(PushWhat::BranchUpTo {
+                remote,
+                local: branch,
+                remote_branch,
+                hash: commit.hash,
+                set_upstream,
+            });
+        }
         // The commits above the selected one: not pushed.
         let stay = git::count_commits(&repo, &[&format!("{}..refs/heads/{branch}", commit.hash)]);
         let mut lines = vec![
@@ -503,6 +536,115 @@ impl App {
             lines,
             true,
         );
+    }
+
+    /// `into` would put the commits of a branch into a remote branch of
+    /// another name (`input-probe` into `origin/main`). Asked with a choice:
+    /// the answer the cursor is on pushes under the branch's own name
+    /// instead. Into the main branch a DANGER question follows. Ticket
+    /// G-0089.
+    fn ask_push_other_name(&mut self, into: PushWhat) {
+        let repo = self.repo_path.clone();
+        let (PushWhat::Branch { remote, local, remote_branch, .. }
+        | PushWhat::BranchUpTo { remote, local, remote_branch, .. }) = &into
+        else {
+            return;
+        };
+        let Some(source) = into.source(&repo) else {
+            return;
+        };
+        let up_to = match &into {
+            PushWhat::BranchUpTo { hash, .. } => format!(" up to {}", short(hash)),
+            _ => String::new(),
+        };
+        let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+        // The branch `name` of the remote has commits the push does not
+        // build on: git refuses it.
+        let refuses = |name: &str| {
+            git::ref_hash(&repo, &format!("refs/remotes/{name}"))
+                .is_some_and(|there| !git::is_ancestor(&repo, &there, &source))
+        };
+        let own = into.under_own_name();
+        let (target, own_target) = (into.target(), own.target());
+        let range = format!("refs/remotes/{target}..{source}");
+        let goes = git::count_commits(&repo, &[&range]);
+        let go = if goes == 1 { "goes" } else { "go" };
+        let refused = refuses(&target).then(|| format!("{target} has other commits: git will refuse."));
+
+        let mut lines = vec![
+            format!("{local} tracks {target}: a branch with another name."),
+            format!("{} would go into {target}{up_to}.", commits(goes)),
+        ];
+        lines.extend(refused.clone());
+
+        let tracks = format!("{local} tracks it from now.");
+        let own_option = match git::ref_hash(&repo, &format!("refs/remotes/{own_target}")) {
+            None => ChoiceOption {
+                help: vec![format!("New branch on {remote}. {tracks}"), "U can undo it.".into()],
+                ..option(format!("Push as {own_target}"), ChoiceAction::Push(own))
+            },
+            Some(_) if refuses(&own_target) => ChoiceOption {
+                help: vec![format!("{own_target} has other commits: git will refuse."), String::new()],
+                ..option(format!("Push to {own_target}"), ChoiceAction::Push(own))
+            },
+            Some(there) => ChoiceOption {
+                help: vec![
+                    format!(
+                        "{} to push there. {tracks}",
+                        commits(git::count_commits(&repo, &[&format!("{there}..{source}")]))
+                    ),
+                    "U cannot undo it.".into(),
+                ],
+                ..option(format!("Push to {own_target}"), ChoiceAction::Push(own))
+            },
+        };
+
+        let is_main = self.is_main_branch(remote, remote_branch);
+        let mut help = vec![format!("{} of {local} {go} into {remote_branch}.", commits(goes))];
+        let action = if is_main {
+            help.push(format!("It is the main branch of {remote}: asked once more."));
+            let mut lines = vec![
+                format!("Push {local}{up_to} into {target}?"),
+                format!("{target} is the main branch of {remote}."),
+                format!("{} of {local} {go} into it:", commits(goes)),
+            ];
+            const LISTED: usize = 4;
+            // Whole, not cut: the popup grows to the longest line.
+            lines.extend(git::commit_lines(&repo, &range, LISTED).into_iter().map(|line| format!("  {line}")));
+            if goes > LISTED {
+                lines.push(format!("  and {} more", goes - LISTED));
+            }
+            lines.extend(refused);
+            lines.push("U cannot undo it.".into());
+            ChoiceAction::PushIntoMain { what: into.clone(), lines }
+        } else {
+            help.push("U cannot undo it.".into());
+            ChoiceAction::Push(into.clone())
+        };
+        let into_option = ChoiceOption {
+            label: format!("Push into {target}"),
+            danger: is_main,
+            action,
+            help,
+        };
+        self.open_choice(RefChoice {
+            title: format!("Push {local}{up_to}"),
+            lines,
+            input: None,
+            cursor: 0,
+            error: None,
+            warn_first: true,
+            options: vec![own_option, into_option, option("Cancel", ChoiceAction::Cancel)],
+            selected: 0,
+        });
+    }
+
+    /// `branch` on `remote` is the main branch, as the settings or the
+    /// remote name it.
+    fn is_main_branch(&self, remote: &str, branch: &str) -> bool {
+        git::main_branch(&self.repo_path, self.settings.resolved.main_branch.as_deref()).is_some_and(|main| {
+            main == format!("refs/heads/{branch}") || main == format!("refs/remotes/{remote}/{branch}")
+        })
     }
 
     /// Ask before a command on the remote. A DANGER question starts on No,
@@ -626,15 +768,9 @@ impl App {
     /// remote and ask; else say why nothing is offered.
     fn push_refused(&mut self, what: PushWhat) {
         let force = self.settings.resolved.force_push.unwrap_or_default();
-        let repo = self.repo_path.clone();
         let (remote, label) = (what.remote().to_string(), what.label());
         let is_tag = matches!(what, PushWhat::Tag { .. });
-        // The main branch as the settings or the remote name it.
-        let main = git::main_branch(&repo, self.settings.resolved.main_branch.as_deref());
-        let is_main = !is_tag
-            && main.as_deref().is_some_and(|main| {
-                main == format!("refs/heads/{label}") || main == format!("refs/remotes/{remote}/{label}")
-            });
+        let is_main = !is_tag && self.is_main_branch(&remote, &label);
         // Why no force-push is offered, when the settings rule it out.
         let off = if !force.offer {
             Some("Offering a force-push is off (Options).")
@@ -708,6 +844,11 @@ impl App {
             let commits = |n: usize| format!("{n} commit{}", if n == 1 { "" } else { "s" });
             lines.push(fit(&format!("{remote}/{label} has {}", commits(lost))));
             lines.push("your branch does not build on.".into());
+            if what.has_other_name()
+                && let PushWhat::Branch { local, .. } | PushWhat::BranchUpTo { local, .. } = &what
+            {
+                lines.push(fit(&format!("{local} tracks it: a branch with another name.")));
+            }
             lines.push(String::new());
             lines.push(format!(
                 "A force-push removes {} from the remote:",
@@ -909,6 +1050,154 @@ mod tests {
         assert_eq!(on_origin("refs/tags/v1"), Some(moved));
         assert_eq!(app.undo.len(), 1, "the entry stays");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The open choice popup.
+    fn choice(app: &App) -> &RefChoice {
+        assert!(matches!(app.mode(), Mode::RefChoice), "no choice asked: {:?}", app.status_message);
+        app.ref_choice.as_ref().unwrap()
+    }
+
+    /// A branch that tracks a remote branch of another name (ticket
+    /// G-0089): `w` asks where to push, and `Enter` pushes under the
+    /// branch's own name. Into the main branch of the remote takes a
+    /// second answer and a DANGER question; into another branch only the
+    /// second answer.
+    #[test]
+    fn a_push_into_a_branch_of_another_name_is_not_one_enter_away() {
+        use crate::git::refs::testing::commit;
+        let (mut app, dir) = app("net-push-other-name");
+        let origin = dir.parent().unwrap().join("origin.git");
+        let on_origin = |full: &str| git::ref_hash(&origin, full);
+        run(&dir, &["checkout", "-q", "-b", "probe", "--track", "origin/main"]);
+        commit(&dir, "p.txt", "probe 1");
+        commit(&dir, "p.txt", "probe 2");
+        run(&dir, &["checkout", "-q", "-b", "side", "--track", "origin/topic"]);
+        commit(&dir, "s.txt", "side 1");
+        run(&dir, &["checkout", "-q", "main"]);
+        app.reload_refs();
+        let main_before = on_origin("refs/heads/main");
+        let tip = git::ref_hash(&dir, "refs/heads/probe");
+
+        select(&mut app, RefGroup::Local, "probe");
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/main"), main_before, "origin/main as it was");
+        assert_eq!(on_origin("refs/heads/probe"), tip, "{}", status(&app));
+        assert_eq!(git::upstream_of(&dir, "probe").as_deref(), Some("origin/probe"));
+        assert!(status(&app).ends_with("U: undo"), "{}", status(&app));
+
+        // Tracking origin/main again; origin/probe exists now.
+        run(&dir, &["branch", "-q", "--set-upstream-to=origin/main", "probe"]);
+        app.reload_refs();
+        select(&mut app, RefGroup::Local, "probe");
+        press(&mut app, KeyCode::Char('w'));
+        let asked = choice(&app).clone();
+        assert_eq!(asked.title, "Push probe");
+        assert!(asked.warn_first);
+        assert_eq!(asked.lines[0], "probe tracks origin/main: a branch with another name.");
+        assert_eq!(asked.lines[1], "2 commits would go into origin/main.");
+        assert_eq!(asked.selected, 0);
+        assert_eq!(asked.options[0].label, "Push to origin/probe");
+        assert_eq!(asked.options[0].help[0], "0 commits to push there. probe tracks it from now.");
+        assert_eq!(asked.options[1].label, "Push into origin/main");
+        assert!(asked.options[1].danger, "the main branch: red");
+        // The second answer asks once more: DANGER, No preselected.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(confirm_is(&app, true, false), "{}", status(&app));
+        let text = question(&app);
+        assert!(text.contains("Push probe into origin/main?"), "{text}");
+        assert!(text.contains("origin/main is the main branch of origin."), "{text}");
+        assert!(text.contains("2 commits of probe go into it:"), "{text}");
+        assert!(text.contains("\"probe 2\" (Tester)"), "{text}");
+        assert!(text.contains("U cannot undo it."), "{text}");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.net_job.is_none(), "Enter is No");
+        assert_eq!(on_origin("refs/heads/main"), main_before);
+        // Yes: it goes into origin/main, as asked.
+        press(&mut app, KeyCode::Char('w'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('y'));
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/main"), tip, "{}", status(&app));
+
+        // Another name that is not the main branch: no second question.
+        let side = git::ref_hash(&dir, "refs/heads/side");
+        select(&mut app, RefGroup::Local, "side");
+        press(&mut app, KeyCode::Char('w'));
+        let asked = choice(&app).clone();
+        assert_eq!(asked.options[0].label, "Push as origin/side");
+        assert!(!asked.options[1].danger);
+        assert_eq!(asked.options[1].help[0], "1 commit of side goes into topic.");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/topic"), side, "{}", status(&app));
+        assert_eq!(on_origin("refs/heads/side"), None);
+        cleanup(&dir);
+    }
+
+    /// The same from the commit list: `w` on a commit of a branch that
+    /// tracks `origin/main` under another name, then `Enter`.
+    #[test]
+    fn push_up_to_a_commit_asks_when_the_remote_branch_has_another_name() {
+        use crate::git::refs::testing::commit;
+        let dir = repo("net-push-upto-other-name");
+        let origin = dir.parent().unwrap().join("origin.git");
+        let on_origin = |full: &str| git::ref_hash(&origin, full);
+        run(&dir, &["checkout", "-q", "-b", "probe", "--track", "origin/main"]);
+        for n in 1..=3 {
+            commit(&dir, "p.txt", &format!("probe {n}"));
+        }
+        let main_before = on_origin("refs/heads/main");
+        let mut app = App::new(dir.clone(), false);
+        app.initial_history_loader_rx = None;
+        app.history_loading = false;
+        let commits = git::load_commits(&dir, app.commit_sort).unwrap();
+        app.replace_commits(commits);
+        let idx = app.commits.iter().position(|c| c.message == "probe 2").unwrap();
+        app.select_commit_idx(idx);
+        let second = app.commits[idx].hash.clone();
+
+        press(&mut app, KeyCode::Char('w'));
+        let asked = choice(&app).clone();
+        assert_eq!(asked.title, format!("Push probe up to {}", &second[..7]));
+        assert_eq!(asked.lines[1], format!("2 commits would go into origin/main up to {}.", &second[..7]));
+        press(&mut app, KeyCode::Enter);
+        finish(&mut app);
+        assert_eq!(on_origin("refs/heads/main"), main_before, "origin/main as it was");
+        assert_eq!(on_origin("refs/heads/probe").as_deref(), Some(second.as_str()), "{}", status(&app));
+        assert_eq!(git::upstream_of(&dir, "probe").as_deref(), Some("origin/probe"));
+        assert!(status(&app).contains("1 commit still local."), "{}", status(&app));
+        cleanup(&dir);
+    }
+
+    /// The force-push question of a branch that tracks another name says so.
+    #[test]
+    fn the_force_push_question_names_a_branch_of_another_name() {
+        let (mut app, dir) = app("net-force-other-name");
+        rewrite_topic(&dir);
+        run(&dir, &["branch", "-q", "work", "topic"]);
+        app.execute_push(PushWhat::Branch {
+            remote: "origin".into(),
+            local: "work".into(),
+            remote_branch: "topic".into(),
+            set_upstream: false,
+        });
+        finish(&mut app);
+        finish(&mut app);
+        assert!(confirm_is(&app, true, false), "{}", status(&app));
+        assert!(question(&app).contains("work tracks it: a branch with another name."), "{}", question(&app));
+        press(&mut app, KeyCode::Enter);
+        // Under its own name: the line is not there.
+        app.execute_push(push_of("topic"));
+        finish(&mut app);
+        finish(&mut app);
+        assert!(!question(&app).contains("another name"), "{}", question(&app));
+        cleanup(&dir);
     }
 
     /// Let the background command end and its result land.

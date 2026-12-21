@@ -362,6 +362,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: conflict_options(&files, ChoiceAction::MoveContinue, vec![
                 option("Abort the rebase  (the old history is restored)", ChoiceAction::MoveAbort),
                 option("Decide later      (E reopens this)", ChoiceAction::Cancel),

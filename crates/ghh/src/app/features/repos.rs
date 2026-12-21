@@ -691,6 +691,7 @@ impl App {
             input: Some(("Path".into(), start)),
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option("Add and open", ChoiceAction::AddRepo { open: true }),
                 option("Add only", ChoiceAction::AddRepo { open: false }),

@@ -2155,6 +2155,7 @@ impl App {
             input: Some(("Name".into(), String::new())),
             cursor: 0,
             error: None,
+            warn_first: false,
             options,
             selected,
         });
@@ -2239,6 +2240,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![option("OK", ChoiceAction::Cancel)],
             selected: 0,
         });

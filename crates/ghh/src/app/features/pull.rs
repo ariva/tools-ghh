@@ -440,6 +440,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option(
                     "Stash my changes, pull, put them back",
@@ -577,6 +578,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             // Both are always there; the preselected one is on top.
             options: match rebase_first {
                 true => vec![rebase, merge, option("Cancel", ChoiceAction::Cancel)],
@@ -751,6 +753,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: conflict_options(&files, ChoiceAction::PullContinue, vec![
                 option(
                     format!("{:<18}(everything as it was before)", format!("Abort the {}", state.asked())),

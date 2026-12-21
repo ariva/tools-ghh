@@ -81,7 +81,7 @@ in another worktree keeps the plain colour: magenta is the mark's.
 | Name | `main`, `origin/main`, `v0.4.0` |
 | Updated | date and time of the last commit, local time; for an annotated tag, when it was tagged |
 | Author | author of the last commit; for an annotated tag, the tagger |
-| Upstream (local) | `=` in step with the branch it tracks, `↑2 ↓1` two to push and one to pull, `gone` the remote branch was deleted, `none` tracks nothing |
+| Upstream (local) | `=` in step with the branch it tracks, `↑2 ↓1` two to push and one to pull, `gone` the remote branch was deleted, `none` tracks nothing. Yellow: it tracks a remote branch of another name (`input-probe` tracking `origin/main`), and `w` [asks where to push](#a-branch-that-tracks-another-name) |
 | Local (remote) | the local branch that tracks this remote branch, `none` when there is none |
 | Kind (tags) | `annot` annotated (own message and tagger), `light` lightweight |
 | Remote (tags) | is the tag on the remote? `yes`: the remote has it, on the same commit. `no`: only here (`w` pushes it). `differs`: the remote has a tag of that name on another commit. `…`: the remote was asked and has not answered. `?`: it did not answer (Details says what git said; `r` asks again). `-`: the repository has no remote |
@@ -439,6 +439,8 @@ message for annotated tags.
 | Delete the main branch | DANGER confirm | No | that it is the main branch |
 | Undo | confirm | Yes | the change taken back, when it was made, what comes back |
 | Push a branch or a tag | confirm | Yes | where to, how many commits or "first push"; that `U` can undo it only when it creates the branch or tag there |
+| Push a branch that tracks a remote branch of another name | choice | "Push as `origin/<its own name>`" | that the names differ (yellow), how many commits would go where; per answer what it does and whether `U` can undo it |
+| …and "Push into `origin/main`" there, when that is the main branch | DANGER confirm | No | that it is the main branch, the commits that go into it, that `U` cannot undo it |
 | Delete on the remote (branch, tag) | DANGER confirm | No | gone for everyone using the remote; what is local stays |
 | Undo of a delete on the remote | DANGER confirm | No | it is pushed back; needs the network |
 | Undo of a push that created the branch or tag | DANGER confirm | No | it is deleted on the remote again; needs the network |
@@ -907,6 +909,51 @@ a tag pushes the tag.
   there again (see [Undo](#undo)). A push to a branch the remote already
   has cannot be undone from ghh. The confirm says so in one line: whether
   the remote has it is known only once git has asked it.
+
+#### A branch that tracks another name
+
+A branch can track a remote branch that is not called as it is:
+`git switch -c input-probe origin/main` does it, `branch.autoSetupMerge`
+does, and so does "Create it, tracking origin/main, and switch" with the
+name changed. A push to "the branch it tracks" would then put the commits
+of `input-probe` into `origin/main`, and git does not refuse it. So `w`
+asks where to push, with the branch's own name first:
+
+```text
+┌ Push input-probe ────────────────────────────────────────────────────┐
+│                                                                      │
+│  input-probe tracks origin/main: a branch with another name.         │
+│  2 commits would go into origin/main.                                │
+│                                                                      │
+│  > Push as origin/input-probe                                        │
+│    Push into origin/main                                             │
+│    Cancel                                                            │
+│                                                                      │
+├──────────────────────────────────────────────────────────────────────┤
+│                                                                      │
+│  New branch on origin. input-probe tracks it from now.               │
+│  U can undo it.                                                      │
+│                                                                      │
+│  ↑↓ choose   Enter accept   Esc cancel                               │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+| Answer | What it does |
+|---|---|
+| Push as `origin/input-probe` (`Push to …` when the remote has it already) | pushes under the branch's own name, and the branch tracks that one from now. A new branch there: `U` deletes it again and removes the upstream (the old one is set again with `^`) |
+| Push into `origin/main` | what `w` did before: the commits go into the branch it tracks. When that is the main branch (the setting `main_branch`, else what the remote calls it, else `main` / `master`) the answer is red and a DANGER question with No preselected follows, listing the commits. `U` cannot undo it |
+| Cancel, `Esc` | nothing |
+
+- The first line is yellow. In the list the `Upstream` cell of such a
+  branch is yellow too, and so is the upstream in Details.
+- The same question for `w` on a commit in the commit list (`Push
+  input-probe up to 7c1d2aa`).
+- Not asked: the names are equal (also on another remote: `x` tracking
+  `fork/x`), a first push, nothing to push.
+- A force-push question of such a branch says `… tracks it: a branch
+  with another name.`
+- Tracking another name on purpose (`work` for `origin/feature`): one
+  `↓` more on every push.
 
 #### Push only up to a commit
 

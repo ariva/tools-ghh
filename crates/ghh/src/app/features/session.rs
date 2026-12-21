@@ -532,6 +532,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option(format!("{verb}, keep the other session"), ChoiceAction::QuitKeepSession),
                 option(

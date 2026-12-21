@@ -481,6 +481,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: conflict_options(&files, ChoiceAction::PickContinue, vec![
                 option(
                     match state.operation {

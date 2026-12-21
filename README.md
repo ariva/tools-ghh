@@ -1034,6 +1034,12 @@ Changing branches:
 - Push only part of your work: in the commit list `w` on a commit pushes
   the current branch up to that commit; the newer ones stay local
   (`git push origin <commit>:refs/heads/<branch>`). It asks first.
+- A branch that tracks a remote branch of another name (`input-probe`
+  tracking `origin/main`): `w` asks where to push, with "Push as
+  origin/input-probe" preselected; "Push into origin/main" is the second
+  answer, red and followed by a DANGER question when that is the main
+  branch. The `Upstream` cell of such a branch is yellow.
+  [More](docs/BRANCHES-AND-TAGS.md#a-branch-that-tracks-another-name)
 - The remote: `f` fetches (with prune; `f` works in every view), `w` pushes the branch or tag
   (asks), `X` deletes it on the remote (DANGER). They run in
   the background; the status line names the one running. Every flow, popup

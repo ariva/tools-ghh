@@ -249,6 +249,18 @@ fn extra_cell(state: &RefsState, entry: &RefEntry) -> String {
     }
 }
 
+/// A local branch tracks a remote branch that is not called as it is
+/// (`input-probe` tracking `origin/main`): `w` would push into that one,
+/// so the upstream is drawn in yellow. Ticket G-0089.
+fn tracks_other_name(entry: &RefEntry) -> bool {
+    entry.group == RefGroup::Local
+        && !entry.upstream_gone
+        && entry.upstream.as_deref().is_some_and(|upstream| {
+            // `<remote>/<name>`: the remote's name is not known here.
+            !upstream.strip_suffix(entry.name.as_str()).is_some_and(|remote| remote.ends_with('/'))
+        })
+}
+
 /// `text` in a column exactly `width` wide: cut when longer, padded when
 /// shorter.
 fn pad(text: &str, width: usize) -> String {
@@ -446,10 +458,14 @@ fn render_list(frame: &mut Frame, state: &mut RefsState, rect: Rect, mark: Optio
                 ));
             }
             if columns.extra > 0 {
-                spans.push(Span::raw(format!(
-                    "{} ",
-                    pad(&extra_cell(state, entry), columns.extra)
-                )));
+                let style = match tracks_other_name(entry) {
+                    true => Style::default().fg(Color::Yellow),
+                    false => Style::default(),
+                };
+                spans.push(Span::styled(
+                    format!("{} ", pad(&extra_cell(state, entry), columns.extra)),
+                    style,
+                ));
             }
             if columns.remote > 0 {
                 let (cell, color) = remote_cell(state, entry);
@@ -703,7 +719,11 @@ pub(super) fn details_lines(state: &RefsState) -> Vec<Line<'static>> {
             })),
             RefGroup::Local => {
                 first.push(label("   upstream: "));
-                first.push(Span::raw(match (&entry.upstream, entry.upstream_gone) {
+                let style = match tracks_other_name(entry) {
+                    true => Style::default().fg(Color::Yellow),
+                    false => Style::default(),
+                };
+                first.push(Span::styled(match (&entry.upstream, entry.upstream_gone) {
                     (None, _) => "none".to_string(),
                     (Some(upstream), true) => format!("{upstream} (gone from the remote)"),
                     (Some(upstream), false) => match entry.upstream_ahead_behind {
@@ -712,7 +732,7 @@ pub(super) fn details_lines(state: &RefsState) -> Vec<Line<'static>> {
                             format!("{upstream} ({ahead} to push, {behind} to pull)")
                         }
                     },
-                }));
+                }, style));
             }
             RefGroup::Remote => {
                 first.push(label("   local branch: "));
@@ -1023,6 +1043,22 @@ mod tests {
                     + "\n"
             })
             .collect()
+    }
+
+    /// The upstream is yellow only when it is a branch of another name.
+    #[test]
+    fn an_upstream_of_another_name_is_told_apart() {
+        let tracking = |name: &str, upstream: &str| RefEntry {
+            upstream: Some(upstream.into()),
+            ..entry(RefGroup::Local, name, 0)
+        };
+        assert!(super::tracks_other_name(&tracking("input-probe", "origin/main")));
+        assert!(super::tracks_other_name(&tracking("main", "origin/domain")));
+        assert!(!super::tracks_other_name(&tracking("main", "origin/main")));
+        assert!(!super::tracks_other_name(&tracking("feature/x", "fork/feature/x")));
+        assert!(!super::tracks_other_name(&entry(RefGroup::Local, "done", 0)));
+        let gone = RefEntry { upstream_gone: true, ..tracking("probe", "origin/main") };
+        assert!(!super::tracks_other_name(&gone));
     }
 
     /// Landmarks of the three panes for local branches: markers, upstream

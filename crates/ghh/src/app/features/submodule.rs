@@ -107,6 +107,7 @@ impl App {
                 input: Some(("URL".into(), String::new())),
                 cursor: 0,
                 error: None,
+                warn_first: false,
                 options: vec![
                     option("Continue", ChoiceAction::SubmoduleUrlTyped { path: folder.clone() }),
                     option("Cancel", ChoiceAction::Cancel),
@@ -137,6 +138,7 @@ impl App {
                     input: None,
                     cursor: 0,
                     error: None,
+                    warn_first: false,
                     options,
                     // `origin` is first when there is one.
                     selected: 0,

@@ -790,6 +790,7 @@ impl App {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             selected: options.len() - 1,
             options,
         });

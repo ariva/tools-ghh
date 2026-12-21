@@ -32,12 +32,13 @@ pub fn render_choice_popup(
 
     // ── The question, with the names in it coloured ──
     let mut lines: Vec<Line<'static>> = vec![Line::raw("")];
-    for text in &choice.lines {
+    for (index, text) in choice.lines.iter().enumerate() {
+        let colour = if choice.warn_first && index == 0 { Color::Yellow } else { Color::White };
         let mut spans = vec![Span::raw("  ")];
         spans.extend(crate::ui::helpers::highlight_question(
             text,
             refs,
-            Style::default().fg(Color::White),
+            Style::default().fg(colour),
         ));
         lines.push(Line::from(spans));
     }
@@ -211,6 +212,7 @@ mod tests {
             input: Some(("Name".into(), "feature/x".into())),
             cursor: 9,
             error: Some("A branch named feature/x exists already.".into()),
+            warn_first: false,
             options: vec![
                 option("Stash them, switch", false),
                 option("Discard them and switch   DANGER", true),
@@ -295,6 +297,7 @@ mod tests {
             input: None,
             cursor: 0,
             error: None,
+            warn_first: false,
             options: vec![
                 option("Stash them, switch", false),
                 option("Discard them and switch", true),
@@ -366,6 +369,7 @@ mod tests {
             input: Some(("Path".into(), "~/dev/".into())),
             cursor: 6,
             error: None,
+            warn_first: false,
             options: vec![ChoiceOption {
                 label: "Add and open".into(),
                 danger: false,

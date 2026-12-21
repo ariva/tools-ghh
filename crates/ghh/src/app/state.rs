@@ -203,6 +203,10 @@ pub struct App {
     /// `Tab` on the subject line of a message: what was typed and which
     /// earlier subject is shown, between two Tabs.
     pub subject_tab: Option<(String, usize)>,
+    /// A click on `...` in a row of suggestions: the text they were
+    /// shown for and the first one shown now. Another text, or a key:
+    /// from the first one again.
+    pub offer_page: (String, usize),
     /// The size of the diff pane the pictures in the kept diffs were
     /// made for (`git::binary::PANE`).
     pub picture_pane: u32,
@@ -532,6 +536,7 @@ impl App {
             input_walk: None,
             add_offer: None,
             subject_tab: None,
+            offer_page: Default::default(),
             move_before: None,
             conflict: None,
             conflict_edit_start: Vec::new(),

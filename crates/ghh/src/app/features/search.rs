@@ -872,7 +872,8 @@ pub fn fuzzy_rank_scored<'a>(
         if !matched_all {
             continue;
         }
-        score -= (lower.len() as i64) / 8; // shorter paths edge out longer ones
+        // Of the candidates that match as well, the shortest first.
+        score = score * 1024 - (lower.len() as i64).min(1023);
         positions.sort_unstable();
         positions.dedup();
         seen.insert(candidate.to_string());
@@ -1255,6 +1256,16 @@ mod tests {
             "shorter contiguous match first"
         );
         assert_eq!(ranked.len(), 2);
+    }
+
+    /// Of the candidates that match as well, the shortest is first:
+    /// `abc` gives `abcd`, `abcdef`, `abcd more more more`.
+    #[test]
+    fn fuzzy_rank_orders_equal_matches_from_short_to_long() {
+        let subjects = ["abcd more more more", "x-abc", "abcdef", "a-b-c", "abcd"];
+        let ranked = fuzzy_rank(subjects.iter().copied(), "abc", 8);
+        let names: Vec<&str> = ranked.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["abcd", "abcdef", "abcd more more more", "x-abc", "a-b-c"]);
     }
 
     #[test]

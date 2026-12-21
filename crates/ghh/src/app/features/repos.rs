@@ -252,11 +252,12 @@ pub(crate) const ADD_TITLE: &str = "Add repository";
 
 /// What is typed, cut after its last `/`: the folder to look in (as
 /// typed) and the start of a name in it.
-fn split_typed(text: &str) -> (&str, &str) {
+pub(crate) fn split_typed(text: &str) -> (&str, &str) {
     text.split_at(text.rfind('/').map_or(0, |at| at + 1))
 }
 
-/// The folders the typed path could go on with, sorted, each as its
+/// The folders the typed path could go on with, sorted (the shortest
+/// first once a part of the name is typed), each as its
 /// name with `/` at the end. A name matches when it starts with the last
 /// part of `text`: case as typed, and when no folder does, case ignored.
 /// Folders that start with `.` only when that part does. A folder that
@@ -285,6 +286,11 @@ pub(crate) fn path_candidates(text: &str, base: &Path) -> Vec<String> {
         names.retain(|name| name.starts_with(part));
     }
     names.sort();
+    // The shortest first, as every row of suggestions; nothing typed of
+    // the name: the folder as it is listed.
+    if !part.is_empty() {
+        names.sort_by_key(|name| name.chars().count());
+    }
     names.truncate(MOST);
     names.into_iter().map(|name| format!("{name}/")).collect()
 }
@@ -1403,6 +1409,14 @@ mod tests {
         retype(&mut app, "a");
         let offer = app.choice_offer();
         assert_eq!((offer.candidates.len(), offer.note.is_none()), (2, true), "{offer:?}");
+        // A click on a folder under the input: it goes after what was
+        // typed before the last `/`.
+        let (row, _) = app.offer_row().unwrap();
+        let parts = crate::app::layout::offer_parts(&offer, usize::from(row.width));
+        let second = parts.iter().find(|part| part.piece == crate::app::layout::OfferPiece::Candidate(1)).unwrap();
+        assert!(app.click_offer(row.x + second.x as u16, row.y));
+        assert_eq!(typed(&app), offer.candidates[1]);
+        retype(&mut app, "a");
         press(&mut app, KeyCode::Tab);
         assert_eq!(typed(&app), "al");
         assert_eq!(chosen(&app), 0);

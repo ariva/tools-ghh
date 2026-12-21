@@ -20,6 +20,9 @@ impl App {
         let screen_before = self.current_screen();
         let came = std::time::Instant::now();
         self.log_key(key);
+        // A key ends the paging through suggestions (`...`): they are
+        // shown from the first one again, where `Tab` starts.
+        self.offer_page.1 = 0;
         // This key answers "Quit ghh?": it must not be asked about again.
         let answering_quit = matches!(self.mode(), Mode::Confirm(ConfirmAction::Quit, _));
         let should_quit = self.handle_key(key) || std::mem::take(&mut self.quit_now);

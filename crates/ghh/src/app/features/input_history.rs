@@ -4,7 +4,7 @@
 
 use crate::app::App;
 use crate::app::editor::MultilineEditor;
-use crate::app::editor::history::{InputHistory, InputKind, Walk, candidates};
+use crate::app::editor::history::{InputHistory, InputKind, Walk, candidates, shortest_first};
 use crate::app::features::ref_actions::RefChoice;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -30,6 +30,9 @@ pub struct Offer {
     pub note: Option<(Note, String)>,
     /// The candidates that are git repositories: drawn green.
     pub repositories: Vec<String>,
+    /// The first candidate shown: a click on `...` goes on from the last
+    /// one that had room.
+    pub start: usize,
 }
 
 /// How a note of an `Offer` is meant, which is its colour.
@@ -48,18 +51,20 @@ pub const SUGGESTION_WIDTH: usize = 40;
 
 /// The earlier messages, then the subjects of the repository's commits,
 /// whose first line starts with `typed` (case ignored): each once, whole
-/// (a message of the history has its body), not `typed` itself.
+/// (a message of the history has its body), not `typed` itself. The
+/// shortest subject first.
 fn messages_starting_with(history: &InputHistory, existing: &[String], typed: &str) -> Vec<String> {
     let lower = typed.to_lowercase();
     let mut seen = std::collections::HashSet::new();
-    (history.entries(InputKind::Message).iter().chain(existing))
+    let found = (history.entries(InputKind::Message).iter().chain(existing))
         .map(|message| message.trim().to_string())
         .filter(|message| {
             let subject = message.lines().next().unwrap_or("");
             subject.to_lowercase().starts_with(&lower) && message != typed
         })
         .filter(|message| seen.insert(message.clone()))
-        .collect()
+        .collect();
+    shortest_first(found, typed)
 }
 
 /// The first line of a message.
@@ -131,9 +136,22 @@ impl App {
     }
 
     /// The candidates for `typed`: the history of `kind` first, then what
-    /// the repository offers.
+    /// the repository offers. The order of a walk.
     fn candidates_for(&self, kind: InputKind, typed: &str) -> Vec<String> {
         candidates(&self.input_history.entries(kind), &self.existing_inputs(kind), typed)
+    }
+
+    /// The candidates for `typed` as the row under the input shows them,
+    /// which is the order `Tab` takes them in: the shortest first.
+    fn suggestions_for(&self, kind: InputKind, typed: &str) -> Vec<String> {
+        shortest_first(self.candidates_for(kind, typed), typed)
+    }
+
+    /// The first suggestion shown under an input whose text is `typed`:
+    /// where a click on `...` has put it, 0 for any other text (and
+    /// after any key, see `process_key`).
+    fn offer_start(&self, typed: &str) -> usize {
+        if self.offer_page.0 == typed { self.offer_page.1 } else { 0 }
     }
 
     /// `↑` / `↓` in a name popup: the next older / newer candidate into
@@ -187,7 +205,7 @@ impl App {
             return false;
         }
         let lower = typed.to_lowercase();
-        let Some(found) = (self.candidates_for(kind, &typed).into_iter())
+        let Some(found) = (self.suggestions_for(kind, &typed).into_iter())
             .find(|candidate| candidate.to_lowercase().starts_with(&lower))
         else {
             return false;
@@ -238,6 +256,7 @@ impl App {
             let offer = self.add_offer.as_ref().map(|(_, offer)| offer.clone()).unwrap_or_default();
             return Offer {
                 limit: self.suggestion_width(),
+                start: self.offer_start(&offer.typed),
                 ..offer
             };
         }
@@ -253,7 +272,8 @@ impl App {
         let typed = choice.input.as_ref().map_or("", |(_, text)| text.as_str()).to_string();
         Offer {
             walking: None,
-            candidates: self.candidates_for(kind, &typed),
+            candidates: self.suggestions_for(kind, &typed),
+            start: self.offer_start(&typed),
             typed,
             limit: self.suggestion_width(),
             ..Default::default()
@@ -297,10 +317,67 @@ impl App {
         Offer {
             walking: None,
             candidates,
+            start: self.offer_start(&typed),
             typed,
             limit: self.suggestion_width(),
             ..Default::default()
         }
+    }
+
+    /// A left click on the row of suggestions of the popup that is open
+    /// (a message editor, or a popup with an input). A suggestion goes
+    /// into the input, as `Tab` on it; `...` shows the next ones, `...`
+    /// before them the ones before. `false`: the click was not on one.
+    pub(crate) fn click_offer(&mut self, column: u16, row: u16) -> bool {
+        use crate::app::layout::{OfferHit, offer_hit_in};
+        let Some((area, offer)) = self.offer_row() else {
+            return false;
+        };
+        if row != area.y || column < area.x || column >= area.right() {
+            return false;
+        }
+        match offer_hit_in(&offer, usize::from(area.width), usize::from(column - area.x)) {
+            Some(OfferHit::Page(start)) => self.offer_page = (offer.typed, start),
+            Some(OfferHit::Candidate(index)) => self.take_suggestion(&offer, index),
+            None => return false,
+        }
+        true
+    }
+
+    /// Suggestion `index` of `offer` into the input it stands under.
+    fn take_suggestion(&mut self, offer: &Offer, index: usize) {
+        use crate::app::models::Mode;
+        if !matches!(self.mode(), Mode::RefChoice) {
+            // A message: the subject, and its body where `Tab` brings it.
+            let existing = self.existing_inputs(InputKind::Message);
+            let editor = match self.mode() {
+                Mode::SquashMessage => self.squash_msg.as_mut().map(|state| &mut state.editor),
+                _ => self.commit_msg_editor.as_mut(),
+            };
+            if let Some(editor) = editor {
+                let pick = Some((offer.typed.clone(), index));
+                complete_subject(editor, &mut self.subject_tab, &self.input_history, &existing, pick);
+            }
+            return;
+        }
+        let Some(candidate) = offer.candidates.get(index) else {
+            return;
+        };
+        let Some(choice) = self.ref_choice.as_mut() else {
+            return;
+        };
+        let path = choice.title == crate::app::features::repos::ADD_TITLE;
+        if let Some((_, input)) = choice.input.as_mut() {
+            *input = match path {
+                // A folder: after the folders typed before it.
+                true => format!("{}{candidate}", crate::app::features::repos::split_typed(input).0),
+                false => candidate.clone(),
+            };
+            choice.cursor = input.chars().count();
+            choice.error = None;
+        }
+        self.input_walk = None;
+        self.refresh_path_offer();
     }
 
     /// A message was used for a commit (or a squash, or an edit).
@@ -339,7 +416,7 @@ pub(crate) fn message_history_key(
     key: KeyEvent,
 ) -> bool {
     if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE {
-        return complete_subject(editor, subject_tab, history, existing);
+        return complete_subject(editor, subject_tab, history, existing, None);
     }
     // Any other key ends a round of completions.
     *subject_tab = None;
@@ -399,11 +476,14 @@ pub(crate) fn message_history_key(
 
 /// `Tab` on the subject line (see `message_history_key`). `subject_tab`
 /// holds what was typed and which candidate is shown, between two Tabs.
-fn complete_subject(
+/// `pick`: a click on a suggestion, what it was shown for and which one
+/// it is; the round goes on from there.
+pub(crate) fn complete_subject(
     editor: &mut MultilineEditor,
     subject_tab: &mut Option<(String, usize)>,
     history: &InputHistory,
     existing: &[String],
+    pick: Option<(String, usize)>,
 ) -> bool {
     let first = editor.lines.first().cloned().unwrap_or_default();
     let at_end = editor.cursor_line == 0 && editor.cursor_col >= first.chars().count();
@@ -417,9 +497,10 @@ fn complete_subject(
     let going_on = (subject_tab.as_ref())
         .filter(|(typed, shown)| messages(typed).get(*shown).map(|m| subject_of(m)) == Some(first.as_str()))
         .cloned();
-    let (typed, next) = match &going_on {
-        Some((typed, shown)) => (typed.clone(), shown + 1),
-        None => (first.clone(), 0),
+    let (typed, next) = match (pick, &going_on) {
+        (Some(pick), _) => pick,
+        (None, Some((typed, shown))) => (typed.clone(), shown + 1),
+        (None, None) => (first.clone(), 0),
     };
     let found = messages(&typed);
     if found.is_empty() {
@@ -556,6 +637,125 @@ mod tests {
         // On disk, for the next run.
         let again = InputHistory::load(&dir, true, None);
         assert_eq!(again.entries(InputKind::Branch), ["feature/coupons"]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// What is on the screen, row by row, and where `text` starts on it.
+    fn find_on_screen(app: &mut App, text: &str) -> (u16, u16) {
+        use ratatui::{Terminal, backend::TestBackend};
+        // The size the mouse is tested against in tests (`screen_area`).
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| crate::ui::renderer::render(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> =
+            (0..24).map(|y| (0..80).map(|x| buffer[(x, y)].symbol().to_string()).collect()).collect();
+        let found = (rows.iter().enumerate())
+            .find_map(|(y, row)| Some((row.find(text)?, y)))
+            .unwrap_or_else(|| panic!("{text:?} is not on the screen:\n{}", rows.join("\n")));
+        // Cells, not bytes: the border before it is not ASCII.
+        (rows[found.1][..found.0].chars().count() as u16, found.1 as u16)
+    }
+
+    fn click(app: &mut App, column: u16, row: u16) {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    /// Under the name of a new branch: the shortest match is first and is
+    /// what Tab gives; a click on a suggestion puts it into the input,
+    /// a click on `...` shows the next ones and `...` before them the
+    /// first ones again; the answers take no click.
+    #[test]
+    fn suggestions_of_a_name_are_short_first_and_take_clicks() {
+        let (mut app, dir) = app("inputs-click");
+        for n in 1..=9 {
+            app.input_history.add(InputKind::Branch, &format!("feature/number-{n}"));
+        }
+        app.input_history.add(InputKind::Branch, "feature/much-longer-than-the-others");
+        app.input_history.add(InputKind::Branch, "feat/x");
+        app.input_history.add(InputKind::Branch, "a-feat");
+        press(&mut app, KeyCode::Char('B'));
+        type_text(&mut app, "fea");
+        let offered = app.choice_offer().candidates;
+        assert_eq!(offered[..2], ["feat/x", "feature/number-9"], "shortest first, then the newer one");
+        assert_eq!(offered[offered.len() - 2..], ["feature/much-longer-than-the-others", "a-feat"]);
+        // The walk is one through time: newest first, as before.
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(input(&app), "feature/much-longer-than-the-others");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(input(&app), "feat/x", "Tab: the first one shown");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        assert_eq!(input(&app), "fea");
+
+        // `...` after them: the next ones; before them: back.
+        let (_, y) = find_on_screen(&mut app, "feature/number-8");
+        let (more, _) = find_on_screen(&mut app, "...");
+        click(&mut app, more + 1, y);
+        assert_eq!(app.offer_page, ("fea".to_string(), 3));
+        let (first, _) = find_on_screen(&mut app, "feature/number-7");
+        let (back, _) = find_on_screen(&mut app, "...");
+        assert_eq!(first, back + 6, "after the `...` that leads back");
+        click(&mut app, back, y);
+        assert_eq!(app.offer_page.1, 0);
+        click(&mut app, more + 1, y);
+
+        // The answers are for the keys.
+        let selected = app.ref_choice.as_ref().unwrap().selected;
+        let (cancel_x, cancel_y) = find_on_screen(&mut app, "Cancel");
+        click(&mut app, cancel_x, cancel_y);
+        assert!(matches!(app.mode(), Mode::RefChoice));
+        assert_eq!(app.ref_choice.as_ref().unwrap().selected, selected);
+
+        // A suggestion, where it is drawn.
+        let (x, y) = find_on_screen(&mut app, "feature/number-6");
+        click(&mut app, x - 1, y);
+        assert_eq!(input(&app), "fea", "the gap before it");
+        click(&mut app, x + 4, y);
+        assert_eq!(input(&app), "feature/number-6");
+        assert_eq!(app.ref_choice.as_ref().unwrap().cursor, 16);
+        assert_eq!(app.choice_offer().start, 0, "another text: its first page");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Under a message: the shortest subject first; a click on one is
+    /// Tab on it (the body comes along), and Tab goes on from there.
+    #[test]
+    fn suggestions_of_a_message_are_short_first_and_take_clicks() {
+        let (mut app, dir) = app("inputs-click-message");
+        app.input_history.add(InputKind::Message, "fix: cart");
+        app.input_history.add(InputKind::Message, "fix: rounding of the total\n\nTotals use Decimal.");
+        app.input_history.add(InputKind::Message, "fix typo");
+        let mut editor = MultilineEditor::new("fix");
+        editor.insert_mode = true;
+        editor.cursor_col = 3;
+        app.commit_msg_editor = Some(editor);
+        app.nav.push(Mode::EditCommitField);
+        let text = |app: &App| app.commit_msg_editor.as_ref().unwrap().text();
+        let offered = app.editor_offer(app.commit_msg_editor.as_ref().unwrap()).candidates;
+        assert_eq!(offered, ["fix typo", "fix: cart", "fix: rounding of the total (+2 lines)"]);
+
+        // The long one is behind `...` in a popup this narrow.
+        let (more, y) = find_on_screen(&mut app, "...");
+        click(&mut app, more, y);
+        let (x, y) = find_on_screen(&mut app, "fix: rounding of the total (+2 lines)");
+        click(&mut app, x + 10, y);
+        assert_eq!(text(&app), "fix: rounding of the total\n\nTotals use Decimal.");
+        assert!(matches!(app.mode(), Mode::EditCommitField), "the editor stays open");
+        // The round goes on: Tab is the next one, which is the first.
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(text(&app), "fix typo");
+        let (x, y) = find_on_screen(&mut app, "fix: cart");
+        click(&mut app, x, y);
+        assert_eq!(text(&app), "fix: cart");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

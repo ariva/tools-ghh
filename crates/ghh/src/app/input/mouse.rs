@@ -129,6 +129,12 @@ impl App {
         {
             return self.mouse_in_editor_buttons(mouse);
         }
+        // A choice: its answers are for the keys (a stray click must not
+        // pick one); a suggestion under its input only fills the input.
+        if left_click && matches!(self.mode(), Mode::RefChoice) {
+            self.click_offer(mouse.column, mouse.row);
+            return false;
+        }
         if click && matches!(self.mode(), Mode::Confirm(..)) {
             return self.mouse_in_confirm(mouse);
         }
@@ -411,6 +417,9 @@ impl App {
     /// Multiline editor popups: Save/Cancel buttons, outside = escape.
     fn mouse_in_editor_buttons(&mut self, mouse: MouseEvent) -> bool {
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        if left_click && self.click_offer(mouse.column, mouse.row) {
+            return false;
+        }
         if left_click && let Some((popup, save, cancel)) = self.multiline_editor_button_rects() {
             // A click on a button highlights it and presses it, as Enter
             // on the highlighted button would.

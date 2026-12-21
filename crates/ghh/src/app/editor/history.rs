@@ -218,6 +218,21 @@ pub fn candidates(history: &[String], existing: &[String], typed: &str) -> Vec<S
     starting
 }
 
+/// `found` as the row of suggestions shows it: what starts with `typed`
+/// first, each group from the shortest to the longest (a message counts
+/// by its first line); of equal length, in the given order. Nothing
+/// typed: as given.
+pub fn shortest_first(mut found: Vec<String>, typed: &str) -> Vec<String> {
+    let typed = typed.trim().to_lowercase();
+    if !typed.is_empty() {
+        found.sort_by_cached_key(|candidate| {
+            let first = candidate.lines().next().unwrap_or("");
+            (!first.to_lowercase().starts_with(&typed), first.chars().count())
+        });
+    }
+    found
+}
+
 /// A walk through candidates with `↑` / `↓`: what was typed before it
 /// started is kept and comes back at its end.
 #[derive(Debug, Clone, PartialEq)]
@@ -266,6 +281,21 @@ mod tests {
 
     /// History first, then what exists; filtered by every word typed,
     /// what starts with the text first, nothing twice, never the text itself.
+    #[test]
+    fn suggestions_stand_from_the_shortest_match_to_the_longest() {
+        let list = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let found = list(&["zz abc and more", "abcd more more more", "abcdef", "x-abc", "ABCD", "abcx"]);
+        assert_eq!(
+            shortest_first(found.clone(), "abc"),
+            ["ABCD", "abcx", "abcdef", "abcd more more more", "x-abc", "zz abc and more"],
+            "what starts with it first; of equal length, as given"
+        );
+        // A message counts by its subject, not by its body.
+        let messages = list(&["fix: the long one", "fix: x\n\nA body of many words."]);
+        assert_eq!(shortest_first(messages.clone(), "fix")[0], messages[1]);
+        assert_eq!(shortest_first(found.clone(), " "), found, "nothing typed: as given");
+    }
+
     #[test]
     fn candidates_match_what_is_typed() {
         let history = strings(&["feature/coupons", "fix/rounding", "feature/search"]);

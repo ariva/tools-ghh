@@ -1536,6 +1536,173 @@ pub fn help_ok_rect(popup: Rect) -> Rect {
     Rect::new(popup.x + 2, popup.y + popup.height.saturating_sub(2), 6, 1)
 }
 
+// ── The one-line row of suggestions under an input ───────────────────
+
+/// What a piece of the row of suggestions is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferPiece {
+    /// What is said about the typed text itself.
+    Note,
+    /// "Suggestions: ".
+    Label,
+    /// `...` before the candidates: the ones before.
+    Prev,
+    /// A candidate (index into the offer's list).
+    Candidate(usize),
+    /// `...` after the candidates: the next ones, from this index.
+    More(usize),
+}
+
+/// A piece of the row: what it is, its first cell and its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferPart {
+    pub piece: OfferPiece,
+    pub x: usize,
+    pub text: String,
+}
+
+/// What a click on the row of suggestions means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferHit {
+    /// This candidate into the input.
+    Candidate(usize),
+    /// Show the candidates from this one on.
+    Page(usize),
+}
+
+/// The row of suggestions of `offer` in `width` cells, from its `start`.
+/// ONE source for the renderer (`ui::helpers::offer_line`) and the mouse:
+/// whole candidates only, each cut at the offer's limit, `...` after them
+/// when more are left and before them when the row does not start at the
+/// first one. A walk through the history has no pieces.
+pub fn offer_parts(offer: &crate::app::features::input_history::Offer, width: usize) -> Vec<OfferPart> {
+    use crate::ui::helpers::truncate;
+    const LABEL: &str = "  Suggestions: ";
+    let mut parts = Vec::new();
+    if offer.walking.is_some() {
+        return parts;
+    }
+    let mut used = 0;
+    let mut push = |piece, x: usize, text: String| parts.push(OfferPart { piece, x, text });
+    if let Some((_, text)) = &offer.note {
+        let shown = format!("  {}", truncate(text, width.saturating_sub(2)));
+        used = shown.chars().count();
+        push(OfferPiece::Note, 0, shown);
+        // The note goes first: candidates only where one of them has room.
+        if used + LABEL.len() + 12 > width {
+            return parts;
+        }
+        used += 1;
+    }
+    if offer.candidates.is_empty() {
+        return parts;
+    }
+    push(OfferPiece::Label, used, LABEL.into());
+    used += LABEL.len();
+    let start = if offer.start < offer.candidates.len() { offer.start } else { 0 };
+    if start > 0 {
+        push(OfferPiece::Prev, used, "...".into());
+        used += 6;
+    }
+    // Longest a candidate may be: the setting, or the default when the
+    // offer carries no limit (0).
+    let most = match offer.limit {
+        0 => crate::app::features::input_history::SUGGESTION_WIDTH,
+        limit => limit,
+    };
+    for (index, candidate) in offer.candidates.iter().enumerate().skip(start) {
+        let length = candidate.chars().count().min(most);
+        // Whole candidates only, and room for the "..." after them while
+        // another one follows.
+        let after = if index + 1 < offer.candidates.len() { 6 } else { 0 };
+        if used + length + after > width && index > start {
+            // Inside the row also after a first candidate that took what
+            // there was: up to two cells nearer to it.
+            let x = used.min(width.saturating_sub(3)).max(used.saturating_sub(2));
+            push(OfferPiece::More(index), x, "...".into());
+            break;
+        }
+        // Not longer than the settings allow (`suggestion_width`), nor
+        // than the row: cut with "...".
+        let shown = truncate(candidate, most.min(width.saturating_sub(used + 1)).max(4));
+        let cells = shown.chars().count();
+        push(OfferPiece::Candidate(index), used, shown);
+        used += cells + 3;
+    }
+    parts
+}
+
+/// What is under cell `column` of the row of suggestions of `offer`.
+/// The page before the one shown is found by laying out the pages from
+/// the first one, so `...` on both sides lead to the same pages.
+pub fn offer_hit_in(
+    offer: &crate::app::features::input_history::Offer,
+    width: usize,
+    column: usize,
+) -> Option<OfferHit> {
+    let next_of = |start: usize| {
+        let page = crate::app::features::input_history::Offer { start, ..offer.clone() };
+        offer_parts(&page, width).iter().find_map(|part| match part.piece {
+            OfferPiece::More(next) => Some(next),
+            _ => None,
+        })
+    };
+    let parts = offer_parts(offer, width);
+    let part = parts.iter().find(|part| (part.x..part.x + part.text.chars().count()).contains(&column))?;
+    match part.piece {
+        OfferPiece::Candidate(index) => Some(OfferHit::Candidate(index)),
+        OfferPiece::More(next) => Some(OfferHit::Page(next)),
+        OfferPiece::Prev => {
+            let mut at = 0;
+            while let Some(next) = next_of(at).filter(|next| *next < offer.start) {
+                at = next;
+            }
+            Some(OfferHit::Page(at))
+        }
+        OfferPiece::Note | OfferPiece::Label => None,
+    }
+}
+
+impl App {
+    /// The row of suggestions of the popup that is open, and what it
+    /// offers: under the text of a message editor, under the input of a
+    /// choice popup. `None`: no such popup, or the row says something
+    /// else (why a name was refused).
+    pub(crate) fn offer_row(&self) -> Option<(Rect, crate::app::features::input_history::Offer)> {
+        match self.mode() {
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::SquashMessage => {
+                let popup = self.multiline_editor_popup_rect()?;
+                let editor = match self.mode() {
+                    Mode::SquashMessage => &self.squash_msg.as_ref()?.editor,
+                    _ => self.commit_msg_editor.as_ref()?,
+                };
+                // From the bottom: border, buttons, blank, hints, blank,
+                // suggestions (`render_multiline_editor_popup`).
+                let row = popup.bottom().checked_sub(6).filter(|row| *row > popup.y)?;
+                let area = Rect::new(popup.x + 1, row, popup.width.saturating_sub(2), 1);
+                Some((area, self.editor_offer(editor)))
+            }
+            Mode::RefChoice => {
+                let choice = self.ref_choice.as_ref()?;
+                if choice.input.is_none() || choice.error.is_some() {
+                    return None;
+                }
+                let popup = choice_popup_rect_in(choice, Self::screen_area()?);
+                // Border, blank, the question and its blank, the input,
+                // blank (`render_choice_popup`).
+                let question = choice.lines.len() + usize::from(!choice.lines.is_empty());
+                let row = popup.y + 4 + question as u16;
+                if row + 1 >= popup.bottom() {
+                    return None;
+                }
+                let area = Rect::new(popup.x + 1, row, popup.width.saturating_sub(2), 1);
+                Some((area, self.choice_offer()))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Choice popup: as tall as its question, input and options need.
 pub fn choice_popup_rect_in(
     choice: &crate::app::features::ref_actions::RefChoice,
@@ -1913,6 +2080,52 @@ mod search_hit_tests {
 
     /// Candidates wrap whole onto three lines; what does not fit goes to
     /// the next page, which starts where this one ended.
+    /// The one-line row: whole candidates, `...` to the next ones and,
+    /// from the second page on, `...` back; the last page has no `...`
+    /// after it, and the way back ends on the first page.
+    #[test]
+    fn the_row_of_suggestions_pages_forth_and_back() {
+        use super::{OfferHit, OfferPiece, offer_hit_in, offer_parts};
+        use crate::app::features::input_history::Offer;
+        let offer = |start| Offer {
+            candidates: (1..=9).map(|n| format!("feature/number-{n}")).collect(),
+            typed: "fea".into(),
+            start,
+            ..Default::default()
+        };
+        let shown = |start| -> Vec<usize> {
+            (offer_parts(&offer(start), 66).iter())
+                .filter_map(|part| match part.piece {
+                    OfferPiece::Candidate(index) => Some(index),
+                    _ => None,
+                })
+                .collect()
+        };
+        let pager = |start, piece: fn(&OfferPiece) -> bool| {
+            let parts = offer_parts(&offer(start), 66);
+            let part = parts.iter().find(|part| piece(&part.piece))?;
+            offer_hit_in(&offer(start), 66, part.x + 1)
+        };
+        let more = |start| pager(start, |piece| matches!(piece, OfferPiece::More(_)));
+        let prev = |start| pager(start, |piece| matches!(piece, OfferPiece::Prev));
+        assert_eq!(shown(0), [0, 1]);
+        assert_eq!(prev(0), None, "the first page: nothing before it");
+        assert_eq!(more(0), Some(OfferHit::Page(2)));
+        assert_eq!(shown(2), [2, 3]);
+        assert_eq!(more(2), Some(OfferHit::Page(4)));
+        assert_eq!(prev(4), Some(OfferHit::Page(2)));
+        assert_eq!(prev(2), Some(OfferHit::Page(0)));
+        assert_eq!(shown(7), [7, 8]);
+        assert_eq!(more(7), None, "the last page");
+        // A candidate is hit on its cells only, not on the gap after it.
+        let parts = offer_parts(&offer(0), 66);
+        let second = parts.iter().find(|part| part.piece == OfferPiece::Candidate(1)).unwrap();
+        assert_eq!(offer_hit_in(&offer(0), 66, second.x), Some(OfferHit::Candidate(1)));
+        assert_eq!(offer_hit_in(&offer(0), 66, second.x - 1), None);
+        assert_eq!(offer_hit_in(&offer(0), 66, 3), None, "the label");
+        assert_eq!(shown(99), [0, 1], "a start past the end: the first page");
+    }
+
     #[test]
     fn suggestion_wrap_places_lines_and_pager() {
         // Width 40: line fits from x=13 to 40.

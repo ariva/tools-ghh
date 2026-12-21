@@ -674,62 +674,46 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
     if let Some(walking) = &offer.walking {
         return Line::styled(format!("  {}", truncate(walking, width.saturating_sub(2))), gray);
     }
-    const LABEL: &str = "  Suggestions: ";
+    use crate::app::features::input_history::Note;
+    use crate::app::layout::{OfferPiece, offer_parts};
+    let hit = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    let pager = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    let words: Vec<String> = offer.typed.to_lowercase().split_whitespace().map(String::from).collect();
     let mut spans = Vec::new();
     let mut used = 0;
-    if let Some((kind, text)) = &offer.note {
-        use crate::app::features::input_history::Note;
-        let color = match kind {
-            Note::Good => Color::Green,
-            Note::Quiet => MUTED,
-            Note::Bad => Color::Red,
-        };
-        let shown = format!("  {}", truncate(text, width.saturating_sub(2)));
-        used = shown.chars().count();
-        spans.push(Span::styled(shown, Style::default().fg(color)));
-        // The note goes first: candidates only where one of them has room.
-        if used + LABEL.len() + 12 > width {
-            return Line::from(spans);
+    for part in offer_parts(offer, width) {
+        // The cells between two pieces.
+        if part.x > used {
+            spans.push(Span::raw(" ".repeat(part.x - used)));
         }
-        if !offer.candidates.is_empty() {
-            spans.push(Span::raw(" "));
-            used += 1;
-        }
-    }
-    if offer.candidates.is_empty() {
-        return Line::from(spans);
-    }
-    let hit = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-    let words: Vec<String> = offer.typed.to_lowercase().split_whitespace().map(String::from).collect();
-    spans.push(Span::styled(LABEL, gray));
-    used += LABEL.len();
-    for (index, candidate) in offer.candidates.iter().enumerate() {
-        // Longest a candidate may be: the setting, or the default when
-        // the offer carries no limit (0).
-        let most = match offer.limit {
-            0 => crate::app::features::input_history::SUGGESTION_WIDTH,
-            limit => limit,
+        used = part.x + part.text.chars().count();
+        let candidate = match part.piece {
+            OfferPiece::Candidate(index) => &offer.candidates[index],
+            OfferPiece::Note => {
+                let color = match offer.note.as_ref().map(|(kind, _)| kind) {
+                    Some(Note::Good) => Color::Green,
+                    Some(Note::Bad) => Color::Red,
+                    _ => MUTED,
+                };
+                spans.push(Span::styled(part.text, Style::default().fg(color)));
+                continue;
+            }
+            OfferPiece::Label => {
+                spans.push(Span::styled(part.text, gray));
+                continue;
+            }
+            OfferPiece::Prev | OfferPiece::More(_) => {
+                spans.push(Span::styled(part.text, pager));
+                continue;
+            }
         };
-        let length = candidate.chars().count().min(most);
         // A git repository among the folders of a path stands out.
         let plain = match offer.repositories.contains(candidate) {
             true => Style::default().fg(Color::Green),
             false => gray,
         };
-        // Whole candidates only, and room for the "..." after them.
-        if used + length + 5 > width && index > 0 {
-            spans.push(Span::styled("...", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
-            break;
-        }
-        // Not longer than the settings allow (`suggestion_width`), nor
-        // than the row: cut with "...".
-        let most = match offer.limit {
-            0 => crate::app::features::input_history::SUGGESTION_WIDTH,
-            limit => limit,
-        };
-        let shown = truncate(candidate, most.min(width.saturating_sub(used + 1)).max(4));
         // The characters of the candidate that a typed word covers.
-        let lower: Vec<char> = shown.to_lowercase().chars().collect();
+        let lower: Vec<char> = part.text.to_lowercase().chars().collect();
         let mut covered = vec![false; lower.len()];
         for word in &words {
             let word: Vec<char> = word.chars().collect();
@@ -742,12 +726,10 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
                 }
             }
         }
-        for (at, ch) in shown.chars().enumerate() {
+        for (at, ch) in part.text.chars().enumerate() {
             let style = if covered.get(at) == Some(&true) { hit } else { plain };
             spans.push(Span::styled(ch.to_string(), style));
         }
-        spans.push(Span::raw("   "));
-        used += shown.chars().count() + 3;
     }
     Line::from(spans)
 }

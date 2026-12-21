@@ -1270,14 +1270,21 @@ names, per repository, and offers it again.
 |---|---|---|
 | a popup that asks for a branch or tag name (new, rename) | `↑` / `↓` | the name you typed before that, newest first; `↓` past the newest: what you were typing |
 | | typing, then `↑` / `↓` | only the names that have every word typed; those that start with it first |
-| | `Tab` | completes what is typed to the first name that starts with it; nothing to complete: the next option of the popup |
+| | `Tab` | completes what is typed to the first name shown that starts with it (the shortest); nothing to complete: the next option of the popup |
+| | a click on a suggestion | that name into the input. A click on `...`: the next suggestions; on `...` before them: the ones before. The options take no click |
 | | `Ctrl+X` | forgets the name that is shown |
 | | `Esc` | first your own text back, then closes |
 | | `Ctrl+↑` / `Ctrl+↓`, `Tab` | the popup's options (create and switch / create only / …): the plain arrows walk the names now |
 | a message editor (commit, edit, squash) | `Alt+p` / `Alt+n` | the older / newer message, whole; with text typed, only messages that have the words of the cursor's line; the title says `history 2 / 14` |
 | | `↑` / `↓` | the same, starting from an empty message and for as long as they are the only keys pressed (like a shell's history). Any other key — a letter, `→`, `End` — keeps the message that is shown; from then on the arrows move the cursor in it, as in every message you are writing |
 | | `Tab` in edit mode, cursor at the end of the first line | completes to an earlier message whose subject starts with what is typed: the whole message, subject and body (the suggestions row says `(+3 lines)` for one that brings a body). A body you already wrote stays — then only the subject is completed. `Tab` again: the next one, around. Nothing starts with it: `Tab` switches Save / Cancel, as always |
+| | a click on a suggestion | as `Tab` on that one. A click on `...`: the next suggestions; on `...` before them: the ones before |
 
+- Suggestions stand from the shortest match to the longest: what starts
+  with the typed text first (`abc`: `abcd`, `abcdef`, `abcd and more`),
+  then what only has it (`x-abc`); of equal length, the newer one first.
+  So in the search popup and the add popup of Repositories. The walk
+  with `↑` / `↓` stays newest first.
 - A suggestion longer than 40 characters is shown cut, with `...`
   (`suggestion_width`, 10–200); completing it brings the whole text.
 - The row under an input says what there is, as the search popup does:
@@ -1539,7 +1546,8 @@ last on top, and opens another one without leaving ghh:
   stand the folders the path could go on with, git repositories among
   them in green, and `Tab` completes as a shell does: to the one folder
   that matches, with `/`, or as far as all that match share; with
-  nothing to complete it moves to the answers, as `↓` does. Names match
+  nothing to complete it moves to the answers, as `↓` does. A click on a
+  folder puts it into the path. Names match
   as typed, and without regard to case when nothing does; folders that
   start with `.` are offered after a `.`. The same row says what is at
   the path while it is typed: `Repository: <root>` (green; the root is

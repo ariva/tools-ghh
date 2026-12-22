@@ -231,6 +231,14 @@ jobs:
           brew test "$FORMULA"
           ghh --version
           ghh --version | grep -qF "Version: $VERSION"
+          # The binary of this run and no other: the candidates of a version
+          # all say X.Y.Z and share `ghh-rc`, and a later tag can have
+          # written the tap in between. The hash is that of the commit built.
+          hash=$(ghh --version | sed -n 's/^Build hash: \([0-9a-f]*\).*/\1/p')
+          case "$GITHUB_SHA" in
+            "${hash:-none}"*) ;;
+            *) echo "::error::installed build $hash, this run built $GITHUB_SHA"; exit 1 ;;
+          esac
 
   # The pre-release becomes the latest release: install.sh gives it from
   # here on. Not for a candidate. Without the token nothing reached the tap
@@ -242,6 +250,8 @@ jobs:
       && needs.homebrew.result == 'success'
       && (needs.brew-install.result == 'success' || needs.brew-install.result == 'skipped') }}
     runs-on: ubuntu-latest
+    # One at a time: two releases must not both read the same "latest".
+    concurrency: release-promote
     permissions:
       contents: write
     env:
@@ -249,4 +259,15 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
-      - run: gh release edit "$TAG" --prerelease=false --latest
+      - run: |
+          # "Latest" only moves forward: the failed jobs of an older release,
+          # run again after a newer one is out, must not put the older one
+          # in front of install.sh again.
+          latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          newest=$(printf '%s\n' "$latest" "$TAG" | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then
+            gh release edit "$TAG" --prerelease=false --latest
+          else
+            echo "::notice::$latest is newer and stays the latest release"
+            gh release edit "$TAG" --prerelease=false --latest=false
+          fi

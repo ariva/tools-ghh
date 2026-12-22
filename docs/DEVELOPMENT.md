@@ -261,8 +261,8 @@ Its jobs, each only when the one before passed:
 | `build` | ghh for Linux (x86_64 and arm64, static: musl) and macOS (Apple silicon and Intel) |
 | `publish` | the tarballs with `SHA256SUMS` on the GitHub release of the tag, made as a **pre-release** with the section of `CHANGES.md` as its text |
 | `homebrew` | the formula written, checked, pushed to the tap (below) |
-| `brew-install` | `brew install` from the tap on macOS (Apple silicon and Intel) and Linux |
-| `promote` | the pre-release becomes the latest release |
+| `brew-install` | `brew install` from the tap on macOS (Apple silicon and Intel) and Linux; the binary must say the version and the commit of this run |
+| `promote` | the pre-release becomes the latest release, unless a newer one is the latest already (an old run started again) |
 
 The files of a pre-release are public, but `releases/latest`, which
 `install.sh` reads, gives the release before it until `promote` ran. So a

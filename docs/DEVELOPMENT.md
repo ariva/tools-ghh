@@ -283,6 +283,15 @@ musl's own allocator a large repository loads half again as slowly.
 macOS, for every push to `main`, every pull request and every push to a
 branch named `ci-…`.
 
+It does not run when nothing but documents changed: `docs/`, `README.md`,
+`CHANGES.md`, `LICENSE`, the pull request template. `docs/FAQ.md` is the
+exception: it is compiled into the binary. One other file in the push is
+enough for a full run. Tests read documents too (the headings the features
+list links to, `docs/SETTINGS.md`, `docs/FEATURES.md`, the pictures of
+`docs/assets/features/`), so a heading renamed or a picture removed in a
+push of documents alone turns CI red only at the next change of code: run
+`just check` before such a push.
+
 When CI fails and `just check` does not:
 
 - `gh run view --log-failed` shows the step that failed.

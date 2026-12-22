@@ -200,7 +200,26 @@ jobs:
           # The branch brew reads; made here when the tap has no commit yet.
           git switch -q main 2>/dev/null || git switch -q -c main
           mkdir -p Formula
-          cp ../formulas/*.rb Formula/
+          # A formula in the tap only moves forward: the failed jobs of an
+          # older tag, run again after a newer one is out, must not put the
+          # older binaries back. The version in the tap is in its addresses.
+          # For `sort -V` a `~` comes before the end: X.Y.Z~rc.N before X.Y.Z.
+          full=${TAG#release-v}
+          tested=ghh.rb
+          [ "$CANDIDATE" = true ] && tested=ghh-rc.rb
+          in_tap=true
+          for new in ../formulas/*.rb; do
+            name=$(basename "$new")
+            have=$(sed -n 's|.*/releases/download/release-v\([^/]*\)/.*|\1|p' "Formula/$name" 2>/dev/null | head -n 1)
+            newest=$(printf '%s\n' "${have/-rc./~rc.}" "${full/-rc./~rc.}" | sort -V | tail -n 1)
+            if [ "$newest" != "${full/-rc./~rc.}" ]; then
+              echo "::notice::$name of the tap is $have, newer than $full: left as it is"
+              # `brew-install` would test binaries that are not of this run.
+              [ "$name" = "$tested" ] && in_tap=false
+              continue
+            fi
+            cp "$new" "Formula/$name"
+          done
           git add Formula
           # The same release run again changes nothing.
           if ! git diff --cached --quiet; then
@@ -208,7 +227,7 @@ jobs:
               commit -q -m "ghh ${TAG#release-v}"
             git push -q origin main
           fi
-          echo "in_tap=true" >> "$GITHUB_OUTPUT"
+          echo "in_tap=$in_tap" >> "$GITHUB_OUTPUT"
 
   # What a user does, on the machines Homebrew runs on.
   brew-install:
@@ -241,8 +260,9 @@ jobs:
           esac
 
   # The pre-release becomes the latest release: install.sh gives it from
-  # here on. Not for a candidate. Without the token nothing reached the tap
-  # and `brew-install` was skipped: the release is good all the same.
+  # here on. Not for a candidate. Without the token, or when the tap has a
+  # newer formula already, `brew-install` was skipped: the release is good
+  # all the same.
   promote:
     needs: [verify, homebrew, brew-install]
     if: >-
@@ -263,7 +283,16 @@ jobs:
           # "Latest" only moves forward: the failed jobs of an older release,
           # run again after a newer one is out, must not put the older one
           # in front of install.sh again.
-          latest=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          # No latest release at all is an answer (404); any other failure
+          # is not, and must not be read as "nothing newer is out".
+          if answer=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name 2>&1); then
+            latest=$answer
+          elif grep -q 'HTTP 404' <<<"$answer"; then
+            latest=
+          else
+            echo "::error::latest release not read: $answer"
+            exit 1
+          fi
           newest=$(printf '%s\n' "$latest" "$TAG" | sort -V | tail -n 1)
           if [ "$newest" = "$TAG" ]; then
             gh release edit "$TAG" --prerelease=false --latest

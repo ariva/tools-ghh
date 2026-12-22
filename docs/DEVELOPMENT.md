@@ -274,6 +274,9 @@ is left: the tap has the new formula before `promote`, because
 `brew-install` must read the real tap; when that job fails, users of
 Homebrew have the new version already. A release that exists when
 `publish` runs (made by hand) is left as it is, pre-release or not.
+The failed jobs of an older tag, run again after a newer one is out, move
+nothing back: a formula of the tap that is newer is left as it is
+(`brew-install` is skipped then), and the newer release stays the latest.
 
 **Release candidates.** A tag `release-vX.Y.Z-rc.N` runs all of it to try a
 release, most of all after a change of `release.yml`. The version of

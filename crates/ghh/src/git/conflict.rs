@@ -329,7 +329,7 @@ fn rebase_base(repo_path: &Path) -> String {
     let points_at = format!("--points-at={onto}");
     let named = checked(
         repo_path,
-        &["for-each-ref", "--count=1", "--format=%(refname:short)", &points_at, "refs/heads", "refs/remotes"],
+        &["for-each-ref", "--count=1", "--format=%(refname:lstrip=2)", &points_at, "refs/heads", "refs/remotes"],
     );
     match named.ok().and_then(|out| out.lines().next().map(String::from)) {
         Some(branch) => branch,

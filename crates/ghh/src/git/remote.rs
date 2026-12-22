@@ -417,6 +417,25 @@ mod tests {
 
     /// A fetch from a remote that does not exist comes back with git's
     /// reason; it does not wait for input.
+    /// git writes the short name of such a ref as `tags/topic` and
+    /// `heads/topic`. The list must not: every action is given the name.
+    #[test]
+    fn a_tag_named_like_a_branch_keeps_its_name_and_is_pushed() {
+        let dir = repo("same-name");
+        let origin = dir.parent().unwrap().join("origin.git");
+        run(&dir, &["tag", "topic", "main"]);
+
+        let refs = list_refs(&dir).unwrap();
+        let name = |full: &str| refs.iter().find(|entry| entry.full_name == full).unwrap().name.as_str();
+        assert_eq!(name("refs/tags/topic"), "topic");
+        assert_eq!(name("refs/heads/topic"), "topic");
+        assert_eq!(name("refs/remotes/origin/topic"), "origin/topic");
+
+        assert!(push_tag(&dir, "origin", name("refs/tags/topic")).unwrap());
+        assert_eq!(tag_object(&origin, "topic"), ref_hash(&dir, "refs/heads/main"));
+        cleanup(&dir);
+    }
+
     #[test]
     fn a_remote_that_is_not_there_is_an_error_not_a_prompt() {
         let dir = repo("remote-gone");

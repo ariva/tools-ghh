@@ -111,7 +111,10 @@ pub fn list_refs(repo_path: &Path) -> Result<Vec<RefEntry>> {
     // are empty for branches and lightweight tags.
     let format = [
         "%(refname)",
-        "%(refname:short)",
+        // Not `:short`: git writes that as `tags/v1` and `heads/v1` when
+        // a tag and a branch share the name, and no action knows the ref
+        // by such a name. The same for the upstream below.
+        "%(refname:lstrip=2)",
         "%(objecttype)",
         "%(objectname)",
         "%(*objectname)",
@@ -120,7 +123,7 @@ pub fn list_refs(repo_path: &Path) -> Result<Vec<RefEntry>> {
         "%(authorname)",
         "%(taggername)",
         "%(subject)",
-        "%(upstream:short)",
+        "%(upstream:lstrip=2)",
         "%(upstream:track,nobracket)",
         "%(HEAD)",
         "%(worktreepath)",

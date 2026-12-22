@@ -14,6 +14,8 @@ mod recent;
 mod settings;
 mod settings_list;
 mod stats;
+#[cfg(test)]
+mod test_env;
 mod tracer;
 mod ui;
 

@@ -1,9 +1,114 @@
 # CHANGES
 
+## v0.4.2 — 2026-12-21
+
+### Summary
+Compare, reflog and repositories views, reworked branches views, a conflict editor, cherry-pick, and ready binaries with Homebrew
+
+- ` 7` Breaking Changes
+- `41` New Features
+- `14` Fixes
+- ` 3` Performance
+- `13` Other
+
+### Breaking Changes
+- Drop the Remote item from the strip and show the remote branches inside the branches view (361f5e9)
+- Swap `b` / `B` and `t` / `T` so new branch and new tag need Shift in every view (1dd6eef)
+- Move reflog next ref to `N` (1dd6eef)
+- Move add repository to `A` (1dd6eef)
+- Add a reflog view with the diff of an entry; Options, Undo and Repositories move to `o`, `u` and `i` (21671cd)
+- Move the debugger to `Ctrl+J` / `Ctrl+Shift+J` (92cc83d)
+- Forget one undo entry with `x` instead of `d` (db04ed1)
+
+### New Features
+- Add an extra confirmation dialog on adding files to staging (b63c07b)
+- Ask where to push a branch that tracks a remote branch of another name, own name preselected (G-0089) (69aaeb3)
+- Add a legend to the branches view (85fc312)
+- Open a commit, branch, tag or pull request in the browser from context menus (bdde00e)
+- Add a conflict editor to staging (7871372)
+- Add a debug log screen on `F12` (285aad0)
+- Add a search to the help popups (07fac6c)
+- Compare two commits, branches or tags (1a3a01b)
+- Add initial version of `install.sh` and a release workflow (f01c97c)
+- Search commits by the code (7b279f3)
+- Put staged changes into an older commit (4bde61f)
+- Show where a line comes from, in commits, uncommitted changes and staging (aba8b06)
+- Highlight changed words in diffs (dce5e08)
+- Pin and unpin branches and tags with `Space` (edb8f2d)
+- Add merge and rebase to the branches and tags views (751ada1)
+- Pick lines with `Shift+↑` / `Shift+↓` in staging, discard a hunk or lines with `x` (b7d3655)
+- Mark hunks with `J` / `K` in the staging view, as `git add -p` does (b7d3655)
+- Add `advanced_git_user` setting that preselects Yes on every confirm question (3c09c70)
+- Preserve the open shell upon repository switch (ca4656d)
+- Add `!` shell popup running the user's shell on a pseudo terminal (fc2cafc)
+- Suggest folders, complete the path with `Tab` and check it while typed in the add repository popup (G-0050) (9d3412d)
+- Add repositories view to switch repository without leaving ghh (G-0048) (d37c158)
+- Add delete of untracked files in the staging view (6ee5f12)
+- Extend stash in the staging view with untracked files and a single file (4415cc3)
+- Show hints based on the focused pane (9b2b446)
+- Add `D` to delete a commit (92cc83d)
+- Add revert of a commit (57073bf)
+- Close some undo gaps: new commit, stashes, new branch or tag on the remote, detached `HEAD` (e4bfc73)
+- Cherry-pick a commit (0fb0228)
+- Add `X` to forget all undo entries (db04ed1)
+- Add discard of unstaged changes in the staging view (db0d5a5)
+- Add `watch_reload` to track changes made outside ghh (8bf9aef)
+- Add `:` keyboard shortcut for some quick actions (753130a)
+- Fold untracked folders in staging; `\` changes that in the staging view (4746beb)
+- Make folded folders the default (4746beb)
+- Show file sizes in diffs (f94b15e)
+- Add find-in-diff and find-in-files search bars with match highlight (44702d1)
+- Add submodule support to staging (67c2319)
+- Restore the file picked in a Files column on the next start (G-0034) (98027b5)
+- Add a Remote column to the tags list (8de8eb0)
+- Add setting `cherry_pick_committer` (a3e7bc0)
+
+### Fixes
+- Add possibility to copy/paste text in the message editor (30e2195)
+- Make suggestions mouse clickable (0844d6b)
+- Fix input held by crossterm, and a main thread that stood still after half an escape sequence (#2) (d89e9df)
+- Keep the committer and committer date of the source commit on cherry-pick (a3e7bc0)
+- Fix ghh spinning on a closed terminal on macOS (flaky terminal_gone test) (#1) (86e9f2e)
+- Display and commit non UTF-8 commit messages correctly: ąčęėįšųūž, 日本語, 🎉 Žygis Ąžuolas / Україна (2f2d593)
+- List files with non-ASCII names in the files (c9cb2be)
+- Correct stale view keys (d1c0a4a)
+- Stop Save from rewriting commits when the edited message has no changes (ca5accc)
+- Handle folders without a repository and repositories without a commit (e752808)
+- Show context menus in views based on the view's context (a1e85b2)
+- Block switching repositories while a push runs or its question is open (1ac7cd5)
+- Add extra space before the repository name in the status line (cf2b54a)
+- Return intermediate results of a slow search by file to the user for better UI/UX (5dd4738)
+
+### Performance
+- Replace the blocking list reload after a rewrite (6c750a0)
+- Take the commits to rewrite in edit and squash from `git rev-list` instead of a full history walk (460574c)
+- Improve the speed of actions on staging (b658ff5)
+
+### Other
+- Add homebrew and brew-install jobs to the release workflow (364b792)
+- Rebuild demo images and features (b63c07b)
+- Add new and changed demo scenes (85fc312)
+- Make four tests pass on macOS (f01c97c)
+- Make the tests pass on CI runners and add local CI checks (f01c97c)
+- Retake feature pictures and demo film for the Branches view, describe it in the features list (8d3106c)
+- Update dependencies ratatui 0.30.2 + crossterm 0.29 + ratatui-image 11.1.0 (05a0cc7)
+- Add reflog to the features (5d8e6f7)
+- Update install texts in the readme (e66239b)
+- Update stats section links in the readme (522195c)
+- Update features and regenerate the demo (36ceeb5)
+- Store repository settings per file named by directory and path hash (e489fff)
+- Refactor groups of settings in the Options view (8de8eb0)
+
 ## v0.4.1 — 2026-11-30
 
 ### Summary
 Views for branches, tags, stashes, undo and options, pull and push from inside ghh, undo for history rewrites, a simpler staging flow with amend and stash, diff panes with line numbers, wrapping and pictures of changed images, earlier messages and names offered again as you type, and large repositories loading improvements
+
+- ` 7` Breaking Changes
+- `41` New Features
+- `17` Fixes
+- ` 4` Performance
+- `11` Other
 
 ### Breaking Changes
 - Replace the staging commit message functionality: `Enter` opens the message editor and commits; the inline message field, `c` and `Alt+Enter` are gone (3a590a1)
@@ -99,6 +204,9 @@ Views for branches, tags, stashes, undo and options, pull and push from inside g
 
 ### Summary
 First release as ghh: a terminal UI for browsing, searching and rewriting Git history
+
+- `14` New Features
+- ` 1` Other
 
 ### About
 `ghh` (git handy helper) is a keyboard-driven terminal program for one Git repository at a time. It shows history as a commit graph, answers "what changed here and which pull request brought it in", and makes the common rewrites — a message, an author, a squash, moving a commit — a matter of a few keys, each asked about first. It was developed as `git-handy-helper` and is published under the name `ghh` from this version on. Install: `cargo install --git https://github.com/ariva/tools-ghh tool-ghh --locked`; run `ghh` in a repository, or `ghh <path>`.

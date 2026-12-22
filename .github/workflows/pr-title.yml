@@ -1,0 +1,35 @@
+# The title of a pull request must start with a Conventional Commit type.
+# A pull request is merged as one commit that takes the title as its
+# subject, and the release notes (CHANGES.md) are sorted by that type.
+# Runs again when the title is edited; ci.yml does not, and need not.
+#
+# The types are those of .claude/skills/release-notes/SKILL.md and of
+# docs/DEVELOPMENT.md ("Pull requests"): change all three together.
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      # Through the environment, never pasted into the script: a title is
+      # text of the author and could hold shell code.
+      TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - name: Title starts with a type
+        run: |
+          types='feat|fix|perf|chore|build|docs|refactor|test|ci|style'
+          if printf '%s\n' "$TITLE" | grep -Eq "^($types)(\([a-z0-9-]+\))?!?: [^ ]"; then
+            echo "ok: $TITLE"
+            exit 0
+          fi
+          echo "::error::The title must be '<type>: <description>', type one of: ${types//|/, }. Optional: a scope 'fix(stash): …', '!' for a breaking change 'feat!: …'."
+          echo "Title: $TITLE"
+          echo "Example: fix: keep the selection when the list reloads"
+          exit 1

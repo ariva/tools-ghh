@@ -217,6 +217,32 @@ A feature is one file per layer.
 4. `docs/SETTINGS.md`: the row in the fields table. A test fails when
    the list, the example file and the document disagree.
 
+## Pull requests
+
+The title of a pull request is `<type>: <description>`, as a commit
+subject is. A pull request is merged as one commit (squash) with the title
+as its subject, and the release notes in `CHANGES.md` are sorted by the
+type. `.github/workflows/pr-title.yml` fails a pull request whose title
+does not fit, and checks again when the title is edited.
+
+| Type | For | Section of the release notes |
+|---|---|---|
+| `feat` | a new command, key, setting or behaviour | New Features |
+| `fix` | a bug fix | Fixes |
+| `perf` | the same result, faster or with less memory | Performance |
+| `chore`, `build`, `docs`, `refactor`, `test`, `ci`, `style` | everything else | Other |
+
+- `!` after the type marks a breaking change (`feat!: move the debugger
+  to Ctrl+J`): a key, setting, flag or file format that no longer works
+  as before. It goes to Breaking Changes.
+- A scope is allowed and names an area, lower case: `fix(stash): …`.
+- One space after the colon, then the description.
+
+The check counts only when it is required: in the settings of the
+repository on GitHub, branch protection of `main`, required status check
+`pr-title / check`. Squash merging there must take the title of the pull
+request as the subject of the commit.
+
 ## Releasing
 
 Bump `version` once, in `[workspace.package]` of the root `Cargo.toml`.

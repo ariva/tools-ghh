@@ -3,9 +3,9 @@
 #
 # macOS runs only when asked for, it takes twice the time of Linux and is
 # billed tenfold in a private repository: by hand (Actions, "Run workflow",
-# any branch, tick "all"), and from release.yml before anything is built.
-# A fault that shows on macOS alone is therefore found there, not at the
-# pull request.
+# any branch, tick "all"), from release.yml before anything is built, and
+# every Sunday on `main`. A fault that shows on macOS alone is therefore
+# found there, not at the pull request.
 #
 # Not for a push or a pull request that changes nothing but documents: the
 # lists of `paths` below. `docs/FAQ.md` is the exception, it is compiled into
@@ -36,6 +36,11 @@ on:
       - "!LICENSE"
       - "!.github/pull_request_template.md"
       - "docs/FAQ.md"
+  # Linux and macOS once a week, changes or not: what the week merged, and
+  # what a new image of the runners broke. Only on `main`; GitHub switches a
+  # schedule off after 60 days without activity in a public repository.
+  schedule:
+    - cron: "0 3 * * 0" # Sundays 03:00 UTC
   workflow_dispatch:
     inputs:
       all:
@@ -50,10 +55,12 @@ on:
         default: false
 
 # A new push to a pull request or a branch stops the run of the push before
-# it. Never on `main`: every commit there keeps its own result.
+# it. Never on `main`: every commit there keeps its own result, so each run
+# is a group of its own (in a shared group a waiting run is dropped for the
+# next one, also without `cancel-in-progress`).
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -63,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.all && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((inputs.all || github.event_name == 'schedule') && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

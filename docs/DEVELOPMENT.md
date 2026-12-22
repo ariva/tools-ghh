@@ -320,7 +320,11 @@ repository pays ten Linux minutes for one of macOS. It runs:
 
 - by hand, on any branch: Actions, `ci`, "Run workflow", tick `all`
   (`gh workflow run ci -f all=true --ref <branch>`);
-- in every release and release candidate, before anything is built.
+- in every release and release candidate, before anything is built;
+- every Sunday (03:00 UTC) on `main`, changes or not: it also shows what a
+  new image of the runners broke. A failure is mailed to whoever changed
+  the `schedule` of `ci.yml` last. GitHub switches the schedule off after
+  60 days without activity in the repository; Actions shows a button then.
 
 So a fault that shows on macOS alone is found there, not at the pull
 request: start the run by hand for a change that touches paths, temp

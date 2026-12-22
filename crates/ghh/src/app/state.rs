@@ -593,7 +593,7 @@ impl App {
             last_left_click: None,
             editor_clicks: 0,
             input_anchor: None,
-            clipboard: Clipboard::new().ok(),
+            clipboard: crate::app::input::clipboard::open_clipboard(),
             search: SearchState::default(),
             file_status_cache: HashMap::new(),
             searched_file_picked: None,

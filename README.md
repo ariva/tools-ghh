@@ -62,19 +62,63 @@ repositories: [docs/STATS-FOR-NERDS.md](docs/STATS-FOR-NERDS.md).
 
 ## Install
 
+There are ready binaries for Linux (x86_64, arm64) and macOS (Apple
+silicon, Intel); nothing is built on your machine. `git` must be
+installed: ghh calls it. On another system, build
+[from the source](#from-the-source).
+
+### Homebrew (macOS, Linux)
+
+```sh
+brew install ariva/tap/ghh
+```
+
+#### Upgrade:
+
+```sh
+brew upgrade ariva/tap/ghh
+```
+
+Write the whole name, `ariva/tap/ghh`: Homebrew loads a formula of a tap
+that is not its own only when it is trusted, and installing by the whole
+name trusts this one formula. Later: `brew upgrade ariva/tap/ghh` for a
+new version, `brew uninstall ghh` to remove it.
+
+### Install script (Linux, macOS, no root)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ariva/tools-ghh/main/install.sh | sh
+```
+
+It takes the binary of the latest release for your machine, checks its
+SHA-256 sum and puts it at `~/.local/bin/ghh`. When that folder is not on
+your `PATH` it prints the line to add. The same command again brings a
+new version. Another folder:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ariva/tools-ghh/main/install.sh | GHH_INSTALL_DIR=~/bin sh
+```
+
+To remove it, delete the file.
+
+### By hand
+
+The [latest release](https://github.com/ariva/tools-ghh/releases/latest)
+holds a `ghh-<version>-<target>.tar.gz` per machine and `SHA256SUMS`.
+Unpack yours and put the `ghh` in it on your `PATH`.
+
+### From the source
+
 Rust 1.100.0 or newer is needed (with `cargo`): [how to install Rust](https://www.rust-lang.org/tools/install). Check yours with `rustc --version`; `rustup update` brings it up to date.
 
 It builds the binary from the source and installs it to `~/.cargo/bin/ghh` (or `$CARGO_HOME/bin` if set).
-
-### Latest:
 
 ```sh
 cargo install --git https://github.com/ariva/tools-ghh tool-ghh --locked   # from GitHub, no checkout
 ```
 
-### In a checkout, for development:
+In a checkout, for development, use `just install` (requires `just` to be installed):
 
-Inside codebase checkouts, use `just install` (requires `just` to be installed).
 ```sh
 just install                # from a checkout: cargo install --path crates/ghh --force --locked
 ```

@@ -60,11 +60,21 @@ cache warm, git's commit-graph in place. Your numbers will differ; the
 shape will not. Every number, memory and binary size included, on four
 repositories: [docs/STATS-FOR-NERDS.md](docs/STATS-FOR-NERDS.md).
 
+## Buy me Pizza/Coffee/Tea
+* Like what I do? GHH is free and stays free. If it saved you time or allowed you to be more productive, you can support the next release: **[Buy me a coffee ☕](https://buymeacoffee.com/ariva)** — or scan the code.
+
+<p align="center"><a href="https://buymeacoffee.com/ariva"><img src="docs/assets/bmc_qr.png" alt="Buy me a coffee — QR code" width="140"></a></p>
+
+## Support
+* Have a question, found a bug, or want to suggest a feature? Send me a message: **arunas.work.hg [ AT ] [g] [m] [a] [i] [l] [.] [c] [o] [m]**.
+
 ## Install
 
 There are ready binaries for Linux (x86_64, arm64) and macOS (Apple
 silicon, Intel); nothing is built on your machine. `git` must be
-installed: ghh calls it. On another system, build
+installed: ghh calls it. 
+
+On another system or if you want **the latest** changes: build
 [from the source](#from-the-source).
 
 ### Homebrew (macOS, Linux)
@@ -124,14 +134,6 @@ just install                # from a checkout: cargo install --path crates/ghh -
 ```
 
 The Cargo package is `tool-ghh`; the binary is `ghh`.
-
-## Buy me Pizza/Coffee/Tea
-* Like what I do? GHH is free and stays free. If it saved you time or allowed you to be more productive, you can support the next release: **[Buy me a coffee ☕](https://buymeacoffee.com/ariva)** — or scan the code.
-
-<p align="center"><a href="https://buymeacoffee.com/ariva"><img src="docs/assets/bmc_qr.png" alt="Buy me a coffee — QR code" width="140"></a></p>
-
-## Support
-* Have a question, found a bug, or want to suggest a feature? Send me a message: **arunas.work.hg [ AT ] [g] [m] [a] [i] [l] [.] [c] [o] [m]**.
 
 ## Repository path
 

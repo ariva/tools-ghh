@@ -51,7 +51,7 @@ impl EditState {
     }
 
     /// Text of the focused field.
-    fn current_value(&self) -> &str {
+    pub(crate) fn current_value(&self) -> &str {
         match self.field {
             EditField::Message => &self.message,
             EditField::AuthorName => &self.author_name,
@@ -299,6 +299,24 @@ impl App {
             return false;
         };
         let on_message = edit.field == EditField::Message;
+        // The one-line fields: Shift with the arrows selects, Ctrl+C
+        // copies, Ctrl+X cuts, typing replaces what is selected.
+        if !on_message {
+            use crate::app::editor::line::{LineEdit, copy_key, select_key};
+            let mut cursor = edit.cursor;
+            let taken = copy_key(edit.current_value_mut(), &mut cursor, &mut self.input_anchor, key);
+            let done = match taken {
+                Some(_) => LineEdit::Moved,
+                None => select_key(edit.current_value_mut(), &mut cursor, &mut self.input_anchor, key),
+            };
+            edit.cursor = cursor;
+            if done != LineEdit::Unhandled {
+                if let Some(Some(text)) = taken {
+                    self.report_copy(&text, false);
+                }
+                return false;
+            }
+        }
 
         match key.code {
             KeyCode::Esc => self.cancel_edit(),
@@ -344,6 +362,10 @@ impl App {
         if let Some(edit) = self.edit.as_mut()
             && edit.field != EditField::Message
         {
+            // What is selected is replaced.
+            let mut cursor = edit.cursor;
+            crate::app::editor::line::cut_selection(edit.current_value_mut(), &mut cursor, &mut self.input_anchor);
+            edit.cursor = cursor;
             edit.insert_text(text);
         }
     }
@@ -407,7 +429,6 @@ impl App {
         }
         match handle_editor_key(editor, key) {
             EditorKeyOutcome::Handled => {}
-            EditorKeyOutcome::Quit => return true,
             EditorKeyOutcome::Escape => {
                 if self.commit_field_editor_has_changes() {
                     self.nav.push(Mode::Confirm(

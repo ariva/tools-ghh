@@ -294,6 +294,13 @@ pub struct App {
     /// Time and cell (column, row) of the last left click, to tell a
     /// double-click.
     pub(crate) last_left_click: Option<(Instant, u16, u16)>,
+    /// How many clicks in a row hit the same cell of a message editor's
+    /// text: 2 selects the word, 3 the line, 4 all of it.
+    pub(crate) editor_clicks: u8,
+    /// Where the selection of the one-line input that has the focus
+    /// starts, in characters; it ends at the input's cursor. One for all
+    /// of them: only one is typed in at a time.
+    pub(crate) input_anchor: Option<usize>,
     /// The system clipboard; `None` when it could not be opened at start.
     pub(crate) clipboard: Option<Clipboard>,
     pub search: SearchState,
@@ -584,6 +591,8 @@ impl App {
             text_selection: None,
             text_selection_drag_start: None,
             last_left_click: None,
+            editor_clicks: 0,
+            input_anchor: None,
             clipboard: Clipboard::new().ok(),
             search: SearchState::default(),
             file_status_cache: HashMap::new(),
@@ -1180,6 +1189,72 @@ impl App {
             Mode::SquashMessage => self.squash_msg.as_mut().map(|state| &mut state.editor),
             _ => self.commit_msg_editor.as_mut(),
         }
+    }
+
+    /// The message editor that is typed in, to read.
+    pub(crate) fn typed_editor(&self) -> Option<&MultilineEditor> {
+        match self.mode() {
+            Mode::SquashMessage => self.squash_msg.as_ref().map(|state| &state.editor),
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict => self.commit_msg_editor.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The text selected where text is typed: in a message editor, or in
+    /// the one-line input of a choice popup, of the search popup or of
+    /// the Edit popup. What the "Copy selection" of the menu copies there.
+    pub(crate) fn typed_selection(&self) -> Option<String> {
+        use crate::app::editor::line::selected_text;
+        if let Some(editor) = self.typed_editor() {
+            return editor.selected_text();
+        }
+        match self.mode() {
+            Mode::RefChoice => {
+                let choice = self.ref_choice.as_ref()?;
+                selected_text(&choice.input.as_ref()?.1, choice.cursor, self.input_anchor)
+            }
+            Mode::Search => {
+                let field = self.search.field;
+                let value = self.search.value(field);
+                // The dates are typed through a mask and have no selection.
+                if matches!(field, crate::app::SearchField::DateFrom | crate::app::SearchField::DateTo) {
+                    None
+                } else if self.search.select_all {
+                    (!value.is_empty()).then(|| value.to_string())
+                } else {
+                    selected_text(value, self.search.cursor, self.input_anchor)
+                }
+            }
+            Mode::Edit => {
+                let edit = self.edit.as_ref().filter(|edit| edit.field != crate::app::EditField::Message)?;
+                selected_text(edit.current_value(), edit.cursor, self.input_anchor)
+            }
+            _ => None,
+        }
+    }
+
+    /// What a key of the message editor copied or cut goes to the system
+    /// clipboard, and the status line says how it went.
+    pub(crate) fn flush_editor_copy(&mut self) {
+        let Some((text, whole)) = self.multiline_editor_mut().and_then(|editor| editor.copied.take()) else {
+            return;
+        };
+        self.report_copy(&text, whole);
+    }
+
+    /// Write `text` to the clipboard and say on the status line what
+    /// happened; `whole`: it is all of the text, nothing was selected.
+    pub(crate) fn report_copy(&mut self, text: &str, whole: bool) {
+        let count = text.chars().count();
+        self.status_message = Some(if text.is_empty() {
+            "Nothing to copy.".into()
+        } else if !self.write_clipboard_text(text) {
+            "Clipboard copy unavailable.".into()
+        } else if whole {
+            format!("Copied the whole text, {count} characters, to clipboard.")
+        } else {
+            format!("Copied {count} characters to clipboard.")
+        });
     }
 
     /// A click outside the popup = Esc: insert mode to view mode first,

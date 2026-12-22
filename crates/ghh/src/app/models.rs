@@ -491,6 +491,8 @@ pub enum ContextMenuAction {
     GotoMergeCommit,
     /// Drill into that merge with this commit selected (`\` / Shift+Enter).
     DrillIntoMerge,
+    /// A message editor: all of its text, selected or not.
+    CopyWholeText,
     /// Paste the clipboard text; reads "No clipboard" when there is none.
     PasteClipboard,
     /// Open the branches / tags screen on a ref at this commit.
@@ -695,7 +697,7 @@ impl ContextMenuAction {
     /// "" is a section without a name (the dynamic entries).
     pub fn section(self) -> &'static str {
         match self {
-            Self::CopySelection | Self::PasteClipboard => "",
+            Self::CopySelection | Self::CopyWholeText | Self::PasteClipboard => "",
             Self::CopyHash
             | Self::CopyAuthor
             | Self::CopyCommitMessage
@@ -894,6 +896,7 @@ impl ContextMenuAction {
             Self::RevertCommit => "Revert commit\u{2026}  R",
             Self::DeleteCommit => "Delete commit\u{2026}  D",
             Self::ResetSoftHere => "Reset branch to here, keep changes staged\u{2026} (soft)",
+            Self::CopyWholeText => "Copy whole text",
             Self::PasteClipboard if clipboard_available => "Paste from clipboard",
             Self::PasteClipboard => "No clipboard",
         }
@@ -1326,6 +1329,7 @@ mod menu_and_view_tests {
             CopyDiffPatch,
             GotoMergeCommit,
             DrillIntoMerge,
+            CopyWholeText,
             PasteClipboard,
             ShowRefsHere,
             NewBranchHere,

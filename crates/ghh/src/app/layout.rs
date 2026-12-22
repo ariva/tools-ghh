@@ -1664,6 +1664,36 @@ pub fn offer_hit_in(
 }
 
 impl App {
+    /// Where the text of the open message editor is drawn: inside the
+    /// borders, above the six rows of suggestions, keys and buttons.
+    pub(crate) fn editor_text_area(&self) -> Option<Rect> {
+        let popup = self.multiline_editor_popup_rect()?;
+        let height = popup.height.saturating_sub(8);
+        (height > 0).then(|| Rect::new(popup.x + 1, popup.y + 1, popup.width.saturating_sub(2), height))
+    }
+
+    /// The (line, column) of the open message editor's text under a
+    /// cell. A cell beside the text counts as the nearest one of it (a
+    /// drag goes on outside), a cell after the end of a line as its end.
+    pub(crate) fn editor_position_at(&self, column: u16, row: u16) -> Option<(usize, usize)> {
+        let area = self.editor_text_area()?;
+        let editor = match self.mode() {
+            Mode::SquashMessage => &self.squash_msg.as_ref()?.editor,
+            _ => self.commit_msg_editor.as_ref()?,
+        };
+        let first = editor_first_line(editor.lines.len(), editor.cursor_line, usize::from(area.height));
+        let row = usize::from(row.clamp(area.y, area.bottom() - 1) - area.y);
+        let line = (first + row).min(editor.lines.len() - 1);
+        let cell = usize::from(column.clamp(area.x, area.right().saturating_sub(1)) - area.x);
+        let scrolled = match line == editor.cursor_line {
+            true => editor_first_column(editor.cursor_col, usize::from(area.width)),
+            false => 0,
+        };
+        // Below the last line: the end of the text.
+        let col = if first + row > line { usize::MAX } else { scrolled + cell };
+        Some((line, col.min(editor.lines[line].chars().count())))
+    }
+
     /// The row of suggestions of the popup that is open, and what it
     /// offers: under the text of a message editor, under the input of a
     /// choice popup. `None`: no such popup, or the row says something
@@ -1676,6 +1706,10 @@ impl App {
                     Mode::SquashMessage => &self.squash_msg.as_ref()?.editor,
                     _ => self.commit_msg_editor.as_ref()?,
                 };
+                // The row says how much is selected then.
+                if editor.selection().is_some() {
+                    return None;
+                }
                 // From the bottom: border, buttons, blank, hints, blank,
                 // suggestions (`render_multiline_editor_popup`).
                 let row = popup.bottom().checked_sub(6).filter(|row| *row > popup.y)?;
@@ -1830,6 +1864,24 @@ pub fn multiline_editor_popup_rect_in(lines: usize, code: bool, area: Rect) -> R
     // empty one, the keys, an empty one, the buttons.
     let height = (lines as u16 + 11).min(area.height.saturating_sub(2)).max(11);
     crate::ui::helpers::centered_rect(if code { 100 } else { 80 }, height, area)
+}
+
+/// The first line of the text a message editor shows in `height` rows.
+/// ONE source for the renderer and the mouse. A text that fits is shown
+/// from its start; a longer one with the cursor's line in the middle,
+/// and never past its end.
+pub fn editor_first_line(lines: usize, cursor_line: usize, height: usize) -> usize {
+    match lines.checked_sub(height) {
+        None | Some(0) => 0,
+        Some(most) => cursor_line.saturating_sub(height / 2).min(most),
+    }
+}
+
+/// The first character shown of the cursor's line of a message editor:
+/// 0 while the cursor fits in `width`, then just enough to keep the
+/// cursor in the last cell. Every other line shows its start.
+pub fn editor_first_column(cursor_col: usize, width: usize) -> usize {
+    cursor_col.saturating_sub(width.max(1) - 1)
 }
 
 /// Search popup height — ONE source for renderer and hit-testing; a mismatch

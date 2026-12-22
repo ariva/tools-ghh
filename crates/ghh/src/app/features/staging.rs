@@ -2711,7 +2711,6 @@ impl App {
         }
         match handle_editor_key(editor, key) {
             EditorKeyOutcome::Handled => {}
-            EditorKeyOutcome::Quit => return true,
             EditorKeyOutcome::Escape => {
                 if self.commit_message_editor_has_changes() {
                     self.nav.push(Mode::Confirm(

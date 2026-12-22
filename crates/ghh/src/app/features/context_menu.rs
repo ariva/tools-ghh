@@ -596,7 +596,17 @@ impl App {
         };
         self.log_menu_entry(action);
         match action {
-            ContextMenuAction::CopySelection => self.copy_selected_text(),
+            // Text selected with the mouse in a pane, or else what is
+            // selected where text is typed (as Ctrl+C there).
+            ContextMenuAction::CopySelection => match self.typed_selection() {
+                Some(text) if self.text_selection.is_none() => self.report_copy(&text, false),
+                _ => self.copy_selected_text(),
+            },
+            ContextMenuAction::CopyWholeText => {
+                if let Some(text) = self.typed_editor().map(|editor| editor.text()) {
+                    self.report_copy(&text, true);
+                }
+            }
             ContextMenuAction::FindInDiff => self.open_diff_find(),
             ContextMenuAction::GoToLine => self.open_go_to_line(),
             ContextMenuAction::ShowLineOrigin => {

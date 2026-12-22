@@ -242,7 +242,6 @@ impl App {
         }
         match handle_editor_key(&mut state.editor, key) {
             EditorKeyOutcome::Handled => {}
-            EditorKeyOutcome::Quit => return true,
             EditorKeyOutcome::Escape => self.cancel_multiline_editor(),
             EditorKeyOutcome::Submit => {
                 self.activate_multiline_editor_action();

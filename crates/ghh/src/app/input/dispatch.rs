@@ -25,7 +25,23 @@ impl App {
         self.offer_page.1 = 0;
         // This key answers "Quit ghh?": it must not be asked about again.
         let answering_quit = matches!(self.mode(), Mode::Confirm(ConfirmAction::Quit, _));
+        // These keys leave the input or put another text into it: what was
+        // selected there is not selected in what comes next. Not under the
+        // open menu: its keys are its own, and an entry copies the selection.
+        if self.context_menu.is_none()
+            && matches!(
+                key.code,
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down
+            )
+        {
+            self.input_anchor = None;
+        }
+        let mode_before = std::mem::discriminant(self.mode());
         let should_quit = self.handle_key(key) || std::mem::take(&mut self.quit_now);
+        if mode_before != std::mem::discriminant(self.mode()) {
+            self.input_anchor = None;
+        }
+        self.flush_editor_copy();
         // A file is being staged beside the UI: the first quit key is
         // held back and says so, the second stops the job and quits.
         let should_quit = should_quit && !self.staging_job_holds_quit();

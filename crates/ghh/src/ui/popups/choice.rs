@@ -21,6 +21,8 @@ pub fn render_choice_popup(
     refs: &crate::ui::helpers::RefKinds,
     // What the history of the input offers (`App::choice_offer`).
     offer: &crate::app::features::input_history::Offer,
+    // Where the selection in the input starts (`App::input_anchor`).
+    anchor: Option<usize>,
 ) {
     let popup = crate::app::layout::choice_popup_rect_in(choice, area);
     frame.render_widget(Clear, popup);
@@ -51,9 +53,10 @@ pub fn render_choice_popup(
         // Inside the borders, after the label; a long name scrolls there.
         let room = usize::from(popup.width).saturating_sub(2 + label.chars().count() + 1);
         let mut spans = vec![Span::styled(label, Style::default().fg(Color::Yellow))];
-        spans.extend(crate::ui::helpers::cursor_spans(
+        spans.extend(crate::ui::helpers::cursor_spans_selecting(
             text,
             choice.cursor,
+            anchor,
             room,
             Style::default()
                 .fg(Color::White)
@@ -223,7 +226,7 @@ mod tests {
         let area = Rect::new(0, 0, 100, 30);
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal
-            .draw(|frame| render_choice_popup(frame, &choice, area, &Default::default(), &Default::default()))
+            .draw(|frame| render_choice_popup(frame, &choice, area, &Default::default(), &Default::default(), None))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let screen: String = (0..30u16)
@@ -248,7 +251,7 @@ mod tests {
             ..choice.clone()
         };
         terminal
-            .draw(|frame| render_choice_popup(frame, &inside, area, &Default::default(), &Default::default()))
+            .draw(|frame| render_choice_popup(frame, &inside, area, &Default::default(), &Default::default(), None))
             .unwrap();
         assert_eq!(cursor_cell(terminal.backend().buffer()), "t");
         // Names in the question lines are coloured as in the confirm popup.
@@ -258,7 +261,7 @@ mod tests {
         };
         let refs: crate::ui::helpers::RefKinds = [("topic".to_string(), crate::git::RefKind::Branch)].into();
         terminal
-            .draw(|frame| render_choice_popup(frame, &named, area, &refs, &Default::default()))
+            .draw(|frame| render_choice_popup(frame, &named, area, &refs, &Default::default(), None))
             .unwrap();
         let blue: String = (terminal.backend().buffer().content().iter())
             .filter(|cell| cell.fg == ratatui::style::Color::Indexed(75))
@@ -310,7 +313,7 @@ mod tests {
         let draw = |choice: &RefChoice| -> (String, Vec<(Color, Color)>) {
             let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
             terminal
-                .draw(|frame| render_choice_popup(frame, choice, area, &Default::default(), &Default::default()))
+                .draw(|frame| render_choice_popup(frame, choice, area, &Default::default(), &Default::default(), None))
                 .unwrap();
             let buffer = terminal.backend().buffer().clone();
             let rows: Vec<String> = (0..30)
@@ -383,7 +386,7 @@ mod tests {
         let draw = |offer: &Offer, color: Color| -> (String, String) {
             let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
             terminal
-                .draw(|frame| render_choice_popup(frame, &choice, area, &Default::default(), offer))
+                .draw(|frame| render_choice_popup(frame, &choice, area, &Default::default(), offer, None))
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let text = |only: Option<Color>| -> String {

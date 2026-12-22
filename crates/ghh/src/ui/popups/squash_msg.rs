@@ -31,10 +31,11 @@ pub fn render_multiline_editor_popup(
     let popup = crate::app::layout::multiline_editor_popup_rect_in(editor.lines.len(), offer.code, area);
     frame.render_widget(Clear, popup);
 
-    let mode_label = if editor.insert_mode {
-        "INSERT"
-    } else {
-        "VIEW ONLY"
+    let selected = editor.selected_text();
+    let mode_label = match (editor.insert_mode, editor.anchor.is_some()) {
+        (true, _) => "INSERT",
+        (false, true) => "VIEW ONLY \u{2014} SELECT",
+        (false, false) => "VIEW ONLY",
     };
     let mode_color = if editor.insert_mode {
         Color::Green
@@ -60,7 +61,29 @@ pub fn render_multiline_editor_popup(
     // Names the button the key would execute, so the line is true whichever
     // one Tab left selected.
     let button = if save_selected { "Save" } else { "Cancel" };
-    let hint = if editor.insert_mode {
+    let key = |name: &'static str, does: &'static str| {
+        [Span::styled(name, Style::default().fg(Color::Cyan)), Span::raw(does)]
+    };
+    let hint = if selected.is_some() && editor.insert_mode {
+        // What the keys do to the selection, while there is one.
+        let keys = [
+            key(" Ctrl+C", ":copy  "),
+            key("Ctrl+X", ":cut  "),
+            key("type", ":replace  "),
+            key("Esc", ":drop selection  "),
+            key("F1", ":keys"),
+        ];
+        Paragraph::new(Line::from(keys.concat()))
+    } else if selected.is_some() {
+        let keys = [
+            key(" y", ":copy  "),
+            key("d", ":cut  "),
+            key("h j k l / arrows", ":grow  "),
+            key("Esc", ":drop selection  "),
+            key("?", ":keys"),
+        ];
+        Paragraph::new(Line::from(keys.concat()))
+    } else if editor.insert_mode {
         Paragraph::new(Line::from(vec![
             Span::styled(" Enter", Style::default().fg(Color::Green)),
             Span::raw(":new line  "),
@@ -107,8 +130,22 @@ pub fn render_multiline_editor_popup(
 
     // Under the text, set apart by an empty row above and under it: the
     // suggestions, as under the fields of the search popup.
+    // With a selection the row says how much of the text it is.
+    let under = match &selected {
+        Some(text) => {
+            let count = text.chars().count();
+            let lines = text.split('\n').count();
+            let said = match (lines, count) {
+                (1, 1) => "  1 character selected".to_string(),
+                (1, _) => format!("  {count} characters selected"),
+                _ => format!("  {lines} lines, {count} characters selected"),
+            };
+            Line::styled(said, Style::default().fg(Color::Gray))
+        }
+        None => crate::ui::helpers::offer_line(offer, usize::from(inner.width)),
+    };
     frame.render_widget(
-        Paragraph::new(crate::ui::helpers::offer_line(offer, usize::from(inner.width))),
+        Paragraph::new(under),
         Rect {
             x: inner.x,
             y: hint_y.saturating_sub(2),
@@ -118,12 +155,16 @@ pub fn render_multiline_editor_popup(
     );
 
     // ── The text ──
-    // The six rows under it are taken (see above). The window starts half
-    // its height above the cursor line, so the cursor stays in sight.
+    // The six rows under it are taken (see above). Which lines are shown
+    // is said by `editor_first_line`, which the mouse reads too.
     let content_height = inner.height.saturating_sub(6) as usize;
     let content_width = inner.width as usize;
-    let visible_start = editor.cursor_line.saturating_sub(content_height / 2);
+    let visible_start =
+        crate::app::layout::editor_first_line(editor.lines.len(), editor.cursor_line, content_height);
     let visible_end = (visible_start + content_height).min(editor.lines.len());
+    let selection = editor.selection();
+    // Selected text is drawn as a selection in a pane is.
+    let selected_style = crate::ui::helpers::selected_style();
 
     for (screen_row, line_idx) in (visible_start..visible_end).enumerate() {
         let y = inner.y + screen_row as u16;
@@ -134,76 +175,55 @@ pub fn render_multiline_editor_popup(
 
         // A tab is one character: one cell, and one that can be seen.
         let raw = &editor.lines[line_idx].replace('\t', "\u{2192}");
+        let chars: Vec<char> = raw.chars().collect();
         let is_current = line_idx == editor.cursor_line;
-
         // The cursor line scrolls sideways to keep the cursor in sight;
         // every other line shows its start. Lines that start with `#` are
         // drawn as comments.
-        if is_current {
-            let chars: Vec<char> = raw.chars().collect();
-            let col = editor.cursor_col.min(chars.len());
-            let view_start = horizontal_view_start(col, content_width);
-            let visible_chars = visible_chars(&chars, view_start, content_width.max(1));
-            let visible_col = col.saturating_sub(view_start).min(visible_chars.len());
-            let before: String = visible_chars[..visible_col].iter().collect();
-            let cursor_ch = if visible_col < visible_chars.len() {
-                visible_chars[visible_col]
-            } else {
-                ' '
-            };
-            let after: String = if visible_col < visible_chars.len() {
-                visible_chars[visible_col + 1..].iter().collect()
-            } else {
-                String::new()
-            };
-
-            let is_comment = !offer.code && raw.starts_with('#');
-            let text_style = if is_comment {
-                Style::default()
-                    .fg(crate::ui::helpers::MUTED)
-                    .add_modifier(Modifier::ITALIC)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            let spans = Line::from(vec![
-                Span::styled(before, text_style),
-                Span::styled(
-                    cursor_ch.to_string(),
-                    Style::default().fg(Color::Black).bg(mode_color),
-                ),
-                Span::styled(after, text_style),
-            ]);
-            frame.render_widget(
-                Paragraph::new(spans),
-                Rect {
-                    x: inner.x,
-                    y,
-                    width: inner.width,
-                    height: 1,
-                },
-            );
+        let cursor_col = editor.cursor_col.min(chars.len());
+        let view_start = match is_current {
+            true => crate::app::layout::editor_first_column(cursor_col, content_width),
+            false => 0,
+        };
+        let text_style = if !offer.code && raw.starts_with('#') {
+            Style::default()
+                .fg(crate::ui::helpers::MUTED)
+                .add_modifier(Modifier::ITALIC)
         } else {
-            let is_comment = !offer.code && raw.starts_with('#');
-            let style = if is_comment {
-                Style::default()
-                    .fg(crate::ui::helpers::MUTED)
-                    .add_modifier(Modifier::ITALIC)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            let visible: String = visible_chars(&raw.chars().collect::<Vec<_>>(), 0, content_width)
-                .into_iter()
-                .collect();
-            frame.render_widget(
-                Paragraph::new(Span::styled(visible, style)),
-                Rect {
-                    x: inner.x,
-                    y,
-                    width: inner.width,
-                    height: 1,
-                },
-            );
-        }
+            Style::default().fg(Color::White)
+        };
+        // The columns of this line that are selected; a line break inside
+        // the selection shows as one cell after the line's end.
+        let (from, to) = match selection {
+            Some(((first, from), (last, to))) if (first..=last).contains(&line_idx) => (
+                if line_idx == first { from } else { 0 },
+                if line_idx == last { to } else { chars.len() + 1 },
+            ),
+            _ => (0, 0),
+        };
+        // One cell after the end: for the cursor, or the line break.
+        let cells = (chars.len() + 1).min(view_start + content_width.max(1));
+        let spans: Vec<Span> = (view_start..cells)
+            .map(|col| {
+                let style = if is_current && col == cursor_col {
+                    Style::default().fg(Color::Black).bg(mode_color)
+                } else if (from..to).contains(&col) {
+                    selected_style
+                } else {
+                    text_style
+                };
+                Span::styled(chars.get(col).copied().unwrap_or(' ').to_string(), style)
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            },
+        );
     }
 
     // ── Buttons: the selected one filled ──
@@ -236,18 +256,6 @@ pub fn render_multiline_editor_popup(
             height: 1,
         },
     );
-}
-
-/// First character shown of the cursor line: 0 while the cursor fits in
-/// the width, then just enough to keep the cursor in the last cell.
-fn horizontal_view_start(cursor_col: usize, content_width: usize) -> usize {
-    let safe_width = content_width.max(1);
-    cursor_col.saturating_sub(safe_width.saturating_sub(1))
-}
-
-/// Up to `width` characters of a line, from character `start`.
-fn visible_chars(chars: &[char], start: usize, width: usize) -> Vec<char> {
-    chars.iter().skip(start).take(width).copied().collect()
 }
 
 #[cfg(test)]

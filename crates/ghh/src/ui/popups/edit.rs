@@ -15,7 +15,7 @@ use ratatui::{
 /// Draws the popup: border with the keys in its title, the message
 /// preview on top, the one-line fields under it. The active field is the
 /// one with the yellow label and the `>` mark.
-pub fn render_edit_popup(frame: &mut Frame, edit: &EditState, area: Rect) {
+pub fn render_edit_popup(frame: &mut Frame, edit: &EditState, area: Rect, anchor: Option<usize>) {
     let popup = crate::app::layout::edit_popup_rect_in(area);
     frame.render_widget(Clear, popup);
 
@@ -44,7 +44,7 @@ pub fn render_edit_popup(frame: &mut Frame, edit: &EditState, area: Rect) {
     ];
 
     render_message_block(frame, edit, inner);
-    render_single_fields(frame, edit, fields, inner);
+    render_single_fields(frame, edit, fields, inner, anchor);
 }
 
 /// Message preview: label, first two lines, hidden count, editor hint.
@@ -157,6 +157,7 @@ fn render_single_fields(
     edit: &EditState,
     fields: &[(EditField, &str, u16)],
     inner: Rect,
+    anchor: Option<usize>,
 ) {
     for (field, value, row_offset) in fields {
         let is_active = *field == edit.field;
@@ -201,18 +202,25 @@ fn render_single_fields(
         // and after the cursor (a cursor past the end stands at the end).
         let input_line = if is_active {
             let cursor = edit.cursor.min(value.chars().count());
-            let before: String = value.chars().take(cursor).collect();
-            let after: String = value.chars().skip(cursor).collect();
+            // What is selected, on either side of the bar.
+            let selected = crate::app::editor::line::selection(value, cursor, anchor).unwrap_or((cursor, cursor));
+            let part = |from: usize, to: usize, style: Style| {
+                Span::styled(value.chars().skip(from).take(to.saturating_sub(from)).collect::<String>(), style)
+            };
+            let (white, marked) = (Style::default().fg(Color::White), crate::ui::helpers::selected_style());
+            let end = value.chars().count();
             Line::from(vec![
                 Span::styled("> ", Style::default().fg(Color::Yellow)),
-                Span::styled(before, Style::default().fg(Color::White)),
+                part(0, selected.0.min(cursor), white),
+                part(selected.0.min(cursor), cursor, marked),
                 Span::styled(
                     "\u{2502}",
                     Style::default()
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(after, Style::default().fg(Color::White)),
+                part(cursor, selected.1.max(cursor), marked),
+                part(selected.1.max(cursor), end, white),
             ])
         } else {
             Line::from(vec![
@@ -237,7 +245,7 @@ mod tests {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_edit_popup(frame, edit, Rect::new(0, 0, 100, 30)))
+            .draw(|frame| render_edit_popup(frame, edit, Rect::new(0, 0, 100, 30), None))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         (0..30)
@@ -267,7 +275,7 @@ mod tests {
         let draw = |state: &EditState| {
             let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
             terminal
-                .draw(|frame| render_edit_popup(frame, state, frame.area()))
+                .draw(|frame| render_edit_popup(frame, state, frame.area(), None))
                 .unwrap();
             terminal.backend().buffer().clone()
         };
@@ -291,6 +299,40 @@ mod tests {
         for label in ["Message", "AuthorName", "Date"] {
             assert!(muted.contains(label), "{label} not in the quiet colour: {muted}");
         }
+    }
+
+    /// Only what is selected is drawn as selected: with nothing selected
+    /// no character of the field is, on either side of the cursor, in the
+    /// author, the email and the date.
+    #[test]
+    fn only_the_selection_is_drawn_selected() {
+        let marked = |field: EditField, cursor: usize, anchor: Option<usize>| -> String {
+            let edit = EditState {
+                field,
+                message: "fix".into(),
+                author_name: "Alice Wonder".into(),
+                author_email: "alice@example.com".into(),
+                date: "2020-12-25 18:31".into(),
+                offset_minutes: 0,
+                cursor,
+            };
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal.draw(|frame| render_edit_popup(frame, &edit, frame.area(), anchor)).unwrap();
+            let selected = crate::ui::helpers::selected_style();
+            (terminal.backend().buffer().content().iter())
+                .filter(|cell| Some(cell.bg) == selected.bg)
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        for field in [EditField::AuthorName, EditField::AuthorEmail, EditField::Date] {
+            for cursor in [0, 5, 99] {
+                assert_eq!(marked(field, cursor, None), "", "{field:?}, cursor {cursor}");
+            }
+        }
+        // Forwards and backwards: the same characters.
+        assert_eq!(marked(EditField::AuthorName, 5, Some(0)), "Alice");
+        assert_eq!(marked(EditField::AuthorName, 0, Some(5)), "Alice");
+        assert_eq!(marked(EditField::Date, 16, Some(11)), "18:31");
     }
 
     /// All fields and their values are drawn, the date label with its UTC

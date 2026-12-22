@@ -42,6 +42,8 @@ impl App {
                 if let Some(choice) = self.ref_choice.as_mut()
                     && let Some((_, name)) = choice.input.as_mut()
                 {
+                    // What is selected is replaced.
+                    crate::app::editor::line::cut_selection(name, &mut choice.cursor, &mut self.input_anchor);
                     crate::app::editor::line::insert_text(name, &mut choice.cursor, &text);
                     choice.error = None;
                 }

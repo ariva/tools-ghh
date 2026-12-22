@@ -234,6 +234,17 @@
           scene: "staging",
         },
         {
+          id: "editor-select",
+          title: "Select a part of what you type, copy it or type over it",
+          keys: "`Shift` + arrows, `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, mouse",
+          text: "In the message editor `Shift` with the arrows selects from the cursor, with `Ctrl` by word; a drag with the mouse does the same, a second click takes the word, a third the line. `Ctrl+C` copies the selection to the clipboard, or the whole message when nothing is selected; `Ctrl+X` cuts, typing replaces. A right click opens a menu with \"Copy selection\", \"Copy whole text\" and \"Paste from clipboard\". The one-line fields work the same way: a branch or tag name, a field of the search, the author, email and date of a commit.",
+          stills: [
+            { file: "editor-select.png", alt: "The message editor with the last words selected: how much, and the keys for it" },
+            { file: "input-select.png", alt: "Edit commit: a part of the author's name selected" },
+          ],
+          scene: "editor-select",
+        },
+        {
           id: "stash-changes",
           title: "Stash your changes without leaving ghh",
           keys: "`W` in staging",

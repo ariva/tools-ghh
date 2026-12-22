@@ -2,6 +2,10 @@
 //! on them. No keys here (`keys.rs` maps keys to these methods) and no
 //! drawing.
 
+/// One state of the text for undo: the lines, and the cursor's line and
+/// column.
+type Snapshot = (Vec<String>, usize, usize);
+
 /// Generic vim-like multi-line text editor state, shared by squash message
 /// and commit message editors.
 pub struct MultilineEditor {
@@ -21,6 +25,25 @@ pub struct MultilineEditor {
     /// The line cut (`cc`, `dd`) or copied (`yy`) last, for `p` / `P`.
     /// Lives as long as the editor; not the system clipboard.
     pub register: Option<String>,
+    /// The other end of the selection, as (line, column); the cursor is
+    /// the end that moves. `None`: nothing is selected.
+    pub anchor: Option<(usize, usize)>,
+    /// What a key has just copied or cut, for the system clipboard, and
+    /// whether it is the whole text. The editor writes no clipboard: the
+    /// app takes this after the key (`App::flush_editor_copy`).
+    pub copied: Option<(String, bool)>,
+    /// The text as the last key left it: what `record` compares with to
+    /// see an edit, also one made past the keys (a paste, the mouse, an
+    /// earlier message).
+    baseline: Snapshot,
+    /// The states to go back to, the newest last. As long as the editor;
+    /// not capped: a message is small.
+    undo: Vec<Snapshot>,
+    /// The states undone, for redo; a new edit empties it.
+    redo: Vec<Snapshot>,
+    /// The last edit was a typed letter: the next one belongs to the same
+    /// undo step.
+    typing: bool,
 }
 
 impl MultilineEditor {
@@ -44,13 +67,85 @@ impl MultilineEditor {
         };
         let cursor_col = lines[0].chars().count();
         Self {
+            baseline: (lines.clone(), 0, cursor_col),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
             lines,
             cursor_line: 0,
             cursor_col,
             insert_mode: false,
             pending: None,
             register: None,
+            anchor: None,
+            copied: None,
         }
+    }
+
+    /// Replace the whole text (an earlier message); the cursor goes to
+    /// the end of the first line. Undo brings the text before back.
+    pub fn set_text(&mut self, text: &str) {
+        self.lines = Self::new(text).lines;
+        self.cursor_line = 0;
+        self.cursor_col = self.line_len();
+        self.anchor = None;
+        self.pending = None;
+    }
+
+    // ── Undo ──
+
+    fn snapshot(&self) -> Snapshot {
+        (self.lines.clone(), self.cursor_line, self.cursor_col)
+    }
+
+    /// Note an edit as one undo step; called before and after every key
+    /// (`handle_editor_key`), so it sees what changed the text in between
+    /// as well. `typed`: the key typed a letter — a run of them is one
+    /// step, ended by a blank, a move of the cursor or any other edit.
+    pub fn record(&mut self, typed: bool) {
+        let cursor = (self.cursor_line, self.cursor_col);
+        if self.lines == self.baseline.0 {
+            // Only the cursor moved, at most: undo puts it back where the
+            // next edit starts.
+            if cursor != (self.baseline.1, self.baseline.2) {
+                self.typing = false;
+                (self.baseline.1, self.baseline.2) = cursor;
+            }
+            return;
+        }
+        let now = self.snapshot();
+        let before = std::mem::replace(&mut self.baseline, now);
+        if !(typed && self.typing) {
+            self.undo.push(before);
+        }
+        self.redo.clear();
+        self.typing = typed;
+    }
+
+    /// Back to the text before the last step. Nothing to undo: nothing
+    /// happens.
+    pub fn undo(&mut self) {
+        if let Some(step) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.restore(step);
+        }
+    }
+
+    /// Forward again to what the last undo took away.
+    pub fn redo(&mut self) {
+        if let Some(step) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.restore(step);
+        }
+    }
+
+    fn restore(&mut self, (lines, line, col): Snapshot) {
+        (self.lines, self.cursor_line, self.cursor_col) = (lines, line, col);
+        self.anchor = None;
+        self.pending = None;
+        self.typing = false;
+        self.clamp_col();
+        self.baseline = self.snapshot();
     }
 
     /// Return all lines joined with newlines, trimmed. Does **not** strip `#` comments.
@@ -77,6 +172,113 @@ impl MultilineEditor {
             len - 1
         };
         self.cursor_col = self.cursor_col.min(max);
+    }
+
+    // ── Selection ──
+
+    /// The selection in reading order: from (line, column) up to, not
+    /// including, (line, column). `None` when nothing is selected. In
+    /// view-only mode the cursor stands on a character, and that one
+    /// belongs to the selection.
+    pub fn selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let inside = |(line, col): (usize, usize)| {
+            let line = line.min(self.lines.len().saturating_sub(1));
+            (line, col.min(self.lines[line].chars().count()))
+        };
+        let (anchor, cursor) = (inside(self.anchor?), inside((self.cursor_line, self.cursor_col)));
+        let (from, mut to) = if anchor <= cursor { (anchor, cursor) } else { (cursor, anchor) };
+        if !self.insert_mode {
+            to.1 = (to.1 + 1).min(self.lines[to.0].chars().count());
+        }
+        (from != to).then_some((from, to))
+    }
+
+    /// The selected text, its lines joined with `\n`.
+    pub fn selected_text(&self) -> Option<String> {
+        let ((first, from), (last, to)) = self.selection()?;
+        let part = |line: usize, from: usize, to: usize| -> String {
+            self.lines[line].chars().skip(from).take(to.saturating_sub(from)).collect()
+        };
+        if first == last {
+            return Some(part(first, from, to));
+        }
+        let mut parts = vec![part(first, from, usize::MAX)];
+        parts.extend(self.lines[first + 1..last].iter().cloned());
+        parts.push(part(last, 0, to));
+        Some(parts.join("\n"))
+    }
+
+    /// Take the selected text out; the cursor goes to where it started.
+    /// Returns what was taken.
+    pub fn delete_selection(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        let ((first, from), (last, to)) = self.selection()?;
+        let mut joined: String = self.lines[first].chars().take(from).collect();
+        joined.extend(self.lines[last].chars().skip(to));
+        self.lines.splice(first..=last, [joined]);
+        (self.cursor_line, self.cursor_col) = (first, from);
+        self.anchor = None;
+        self.clamp_col();
+        Some(text)
+    }
+
+    /// Before an edit: what is selected goes, and so does a selection
+    /// that is empty. `true`: text was taken out.
+    fn replace_selection(&mut self) -> bool {
+        let had = self.delete_selection().is_some();
+        self.anchor = None;
+        had
+    }
+
+    /// Select the whole text.
+    pub fn select_all(&mut self) {
+        self.anchor = Some((0, 0));
+        self.move_doc_end();
+    }
+
+    /// Select the word at (line, column), or the one character there
+    /// when it is not in a word. Letters, digits and `_` make a word.
+    pub fn select_word_at(&mut self, line: usize, col: usize) {
+        let Some(chars) = self.lines.get(line).map(|text| text.chars().collect::<Vec<_>>()) else {
+            return;
+        };
+        if chars.is_empty() {
+            return;
+        }
+        let at = col.min(chars.len() - 1);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let (mut from, mut to) = (at, at + 1);
+        if word(chars[at]) {
+            while from > 0 && word(chars[from - 1]) {
+                from -= 1;
+            }
+            while to < chars.len() && word(chars[to]) {
+                to += 1;
+            }
+        }
+        self.select_range((line, from), (line, to));
+    }
+
+    /// Select the whole of `line`.
+    pub fn select_line(&mut self, line: usize) {
+        let len = self.lines.get(line).map_or(0, |text| text.chars().count());
+        self.select_range((line, 0), (line, len));
+    }
+
+    /// Select from `from` up to, not including, `to`: the cursor at the
+    /// end (in view-only mode on the last character).
+    fn select_range(&mut self, from: (usize, usize), to: (usize, usize)) {
+        self.anchor = Some(from);
+        self.cursor_line = to.0;
+        self.cursor_col = if self.insert_mode { to.1 } else { to.1.saturating_sub(1).max(from.1) };
+    }
+
+    /// The cursor to the start of the word before it, or the end of the
+    /// word after it, inside its line.
+    pub fn move_word(&mut self, forward: bool) {
+        let chars: Vec<char> = self.lines[self.cursor_line].chars().collect();
+        self.cursor_col = crate::app::editor::line::word_step(&chars, self.cursor_col.min(chars.len()), forward);
+        self.clamp_col();
     }
 
     /// Leave insert mode vim-style: cursor steps one column left and clamps
@@ -156,6 +358,7 @@ impl MultilineEditor {
 
     /// Put `c` in at the cursor; the cursor moves after it.
     pub fn insert_char(&mut self, c: char) {
+        self.replace_selection();
         if self.cursor_line >= self.lines.len() {
             return;
         }
@@ -183,8 +386,12 @@ impl MultilineEditor {
     }
 
     /// Remove the character before the cursor. At the start of a line the
-    /// line is joined to the one above, the cursor at the joint.
+    /// line is joined to the one above, the cursor at the joint. With a
+    /// selection: only that goes.
     pub fn backspace(&mut self) {
+        if self.replace_selection() {
+            return;
+        }
         if self.cursor_col > 0 {
             let cursor = self.cursor_col;
             let line = &mut self.lines[self.cursor_line];
@@ -206,7 +413,11 @@ impl MultilineEditor {
 
     /// Remove the character under the cursor. After the last character
     /// the next line is joined to this one. The cursor stays where it is.
+    /// With a selection: only that goes.
     pub fn delete_at(&mut self) {
+        if self.replace_selection() {
+            return;
+        }
         let len = self.line_len();
         if self.cursor_col < len {
             let cursor = self.cursor_col;
@@ -226,6 +437,7 @@ impl MultilineEditor {
     /// Enter: what is right of the cursor becomes a new line below; the
     /// cursor goes to its start.
     pub fn split_line(&mut self) {
+        self.replace_selection();
         if self.cursor_line >= self.lines.len() {
             self.lines.push(String::new());
             self.cursor_line += 1;

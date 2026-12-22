@@ -67,9 +67,10 @@ pub fn render_options(frame: &mut Frame, app: &mut App) {
                 // The value being typed is drawn with its cursor, in the
                 // selected row only.
                 match view.editing.as_ref().filter(|_| selected == Some(index)) {
-                    Some((text, cursor)) => spans.extend(crate::ui::helpers::cursor_spans(
+                    Some((text, cursor)) => spans.extend(crate::ui::helpers::cursor_spans_selecting(
                         text,
                         *cursor,
+                        app.input_anchor,
                         VALUE_WIDTH,
                         Style::default(),
                     )),

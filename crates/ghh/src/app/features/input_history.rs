@@ -465,12 +465,8 @@ pub(crate) fn message_history_key(
     if state.at.is_none() {
         *walk = None;
     }
-    let insert = editor.insert_mode;
-    *editor = MultilineEditor::new(&next);
-    editor.insert_mode = insert;
     // At the end of the first line: the next ↑ goes on walking.
-    editor.cursor_line = 0;
-    editor.cursor_col = editor.line_len();
+    editor.set_text(&next);
     true
 }
 
@@ -521,9 +517,7 @@ pub(crate) fn complete_subject(
     if own_body {
         editor.lines[0] = subject_of(&found[next]).to_string();
     } else {
-        let insert = editor.insert_mode;
-        *editor = MultilineEditor::new(&found[next]);
-        editor.insert_mode = insert;
+        editor.set_text(&found[next]);
     }
     // At the end of the first line: the next Tab goes on with the round.
     editor.cursor_line = 0;
@@ -756,6 +750,229 @@ mod tests {
         let (x, y) = find_on_screen(&mut app, "fix: cart");
         click(&mut app, x, y);
         assert_eq!(text(&app), "fix: cart");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// In the text of a message editor: a click puts the cursor where it
+    /// is drawn, a drag selects (the row under the text says how much,
+    /// and takes no click for a suggestion then), Shift with a click
+    /// selects up to there; a second click on a cell selects the word, a
+    /// third the line, a fourth everything.
+    #[test]
+    fn the_mouse_selects_text_in_a_message_editor() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let (mut app, dir) = app("inputs-select");
+        app.input_history.add(InputKind::Message, "fix: cart");
+        let mut editor = MultilineEditor::new("fix: rounding of totals\n\nTotals use Decimal.");
+        editor.insert_mode = true;
+        app.commit_msg_editor = Some(editor);
+        app.nav.push(Mode::EditCommitField);
+        let mouse = |app: &mut App, kind, column, row, modifiers| {
+            app.handle_mouse(MouseEvent { kind, column, row, modifiers });
+        };
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let selected = |app: &App| app.commit_msg_editor.as_ref().unwrap().selected_text();
+        let cursor = |app: &App| {
+            let editor = app.commit_msg_editor.as_ref().unwrap();
+            (editor.cursor_line, editor.cursor_col)
+        };
+
+        let (x, y) = find_on_screen(&mut app, "rounding");
+        click(&mut app, x, y);
+        assert_eq!((cursor(&app), selected(&app)), ((0, 5), None));
+        mouse(&mut app, drag, x + 8, y, KeyModifiers::NONE);
+        assert_eq!(selected(&app).as_deref(), Some("rounding"));
+        find_on_screen(&mut app, "8 characters selected");
+        assert!(app.offer_row().is_none(), "no suggestions under a selection");
+        // The drag goes on over the lines below, and beside the text.
+        mouse(&mut app, drag, 0, y + 2, KeyModifiers::NONE);
+        assert_eq!(selected(&app).as_deref(), Some("rounding of totals\n\n"));
+        find_on_screen(&mut app, "3 lines, 20 characters selected");
+        // A click drops it; Shift with a click selects from the cursor.
+        let (x, y) = find_on_screen(&mut app, "Decimal");
+        click(&mut app, x, y);
+        assert_eq!((cursor(&app), selected(&app)), ((2, 11), None));
+        mouse(&mut app, down, x - 4, y, KeyModifiers::SHIFT);
+        assert_eq!(selected(&app).as_deref(), Some("use "));
+        // After the end of a line: its end. The click is one, not a
+        // third one on the same cell.
+        click(&mut app, x + 30, y - 2);
+        assert_eq!(cursor(&app), (0, 23));
+        // Word, line, all: clicks on one cell.
+        let (x, y) = find_on_screen(&mut app, "totals");
+        click(&mut app, x + 2, y);
+        click(&mut app, x + 2, y);
+        assert_eq!(selected(&app).as_deref(), Some("totals"));
+        click(&mut app, x + 2, y);
+        assert_eq!(selected(&app).as_deref(), Some("fix: rounding of totals"));
+        click(&mut app, x + 2, y);
+        assert_eq!(selected(&app).as_deref(), Some("fix: rounding of totals\n\nTotals use Decimal."));
+        // Typed over: replaced; the editor is still open.
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.commit_msg_editor.as_ref().unwrap().text(), "x");
+        assert!(matches!(app.mode(), Mode::EditCommitField));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// The one-line inputs: Shift with the arrows selects (by word with
+    /// Ctrl), Ctrl+C copies and does not quit then, Ctrl+X cuts, typing
+    /// replaces; in the name of a choice popup the mouse does the same
+    /// (press, drag, a second press: all). The selection does not live on
+    /// in the next popup.
+    #[test]
+    fn a_part_of_a_one_line_input_is_selected_copied_and_cut() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let (mut app, dir) = app("inputs-line-select");
+        let shift = KeyModifiers::SHIFT;
+        // ── The name of a new branch ──
+        press(&mut app, KeyCode::Char('B'));
+        type_text(&mut app, "feature/search");
+        chord(&mut app, KeyCode::Left, shift | KeyModifiers::CONTROL);
+        assert_eq!(app.input_anchor, Some(14));
+        assert_eq!(app.ref_choice.as_ref().unwrap().cursor, 8);
+        chord(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(matches!(app.mode(), Mode::RefChoice), "copies, does not quit");
+        assert!(app.status_message.is_some());
+        assert_eq!(input(&app), "feature/search");
+        chord(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!((input(&app), app.input_anchor), ("feature/".to_string(), None));
+        type_text(&mut app, "find");
+        // The mouse: a press puts the cursor, a drag selects, typing replaces.
+        let (x, y) = find_on_screen(&mut app, "feature/find");
+        click(&mut app, x + 8, y);
+        assert_eq!((app.ref_choice.as_ref().unwrap().cursor, app.input_anchor), (8, None));
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: x + 40,
+            row: y + 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!((app.ref_choice.as_ref().unwrap().cursor, app.input_anchor), (12, Some(8)));
+        find_on_screen(&mut app, "feature/find");
+        type_text(&mut app, "x");
+        assert_eq!(input(&app), "feature/x");
+        // A second press on the cell: all of it; Backspace empties the input.
+        click(&mut app, x + 2, y);
+        click(&mut app, x + 2, y);
+        assert_eq!((app.ref_choice.as_ref().unwrap().cursor, app.input_anchor), (9, Some(0)));
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(input(&app), "");
+        // Selected, then the popup is closed: nothing is selected in the next one.
+        type_text(&mut app, "abc");
+        chord(&mut app, KeyCode::Home, shift);
+        assert_eq!(app.input_anchor, Some(3));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.input_anchor, None);
+
+        // ── A field of the search popup ──
+        app.open_search();
+        type_text(&mut app, "alice bob");
+        chord(&mut app, KeyCode::Left, shift | KeyModifiers::CONTROL);
+        chord(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!((app.search.value(app.search.field), app.search.cursor), ("alice ", 6));
+        chord(&mut app, KeyCode::Home, shift);
+        type_text(&mut app, "z");
+        assert_eq!(app.search.value(app.search.field), "z");
+        press(&mut app, KeyCode::Esc);
+
+        // ── The author of the Edit popup ──
+        app.edit = Some(crate::app::features::edit::EditState {
+            field: crate::app::EditField::AuthorName,
+            message: "fix".into(),
+            author_name: "Alice Smith".into(),
+            author_email: "a@example.com".into(),
+            date: "2020-12-25 18:31".into(),
+            offset_minutes: 0,
+            cursor: 11,
+        });
+        app.nav.push(Mode::Edit);
+        let author = |app: &App| app.edit.as_ref().unwrap().author_name.clone();
+        let before = author(&app);
+        chord(&mut app, KeyCode::Left, shift);
+        chord(&mut app, KeyCode::Left, shift);
+        chord(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(author(&app), before, "a copy changes nothing");
+        press(&mut app, KeyCode::Delete);
+        assert_eq!(author(&app), before[..before.len() - 2]);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A right click where text is typed: the menu copies what is selected
+    /// there and, in a message editor, the whole text. A press on an entry
+    /// and the keys of the menu leave the cursor and the selection of the
+    /// input behind it alone.
+    #[test]
+    fn the_menu_of_an_input_copies_the_selection_and_the_whole_text() {
+        use crate::app::models::ContextMenuAction::{CopySelection, CopyWholeText, PasteClipboard};
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let (mut app, dir) = app("inputs-menu-copy");
+        let right_click = |app: &mut App, column, row| {
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        let entries = |app: &App| app.context_menu.as_ref().map(|menu| menu.actions.clone()).unwrap_or_default();
+        // What the status line says after a copy (no clipboard on a
+        // machine without a display).
+        let said = |app: &App, copied: &str| {
+            let status = app.status_message.clone().unwrap_or_default();
+            assert!(status == copied || status == "Clipboard copy unavailable.", "{status:?}");
+        };
+
+        // ── A message editor ──
+        let mut editor = MultilineEditor::new("fix: rounding of totals\n\nTotals use Decimal.");
+        editor.insert_mode = true;
+        app.commit_msg_editor = Some(editor);
+        app.nav.push(Mode::EditCommitField);
+        let selected = |app: &App| app.commit_msg_editor.as_ref().unwrap().selected_text();
+        let (x, y) = find_on_screen(&mut app, "rounding");
+        // Nothing selected: the whole text and the paste.
+        right_click(&mut app, x, y);
+        assert_eq!(entries(&app), [CopyWholeText, PasteClipboard]);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.context_menu.is_none() && matches!(app.mode(), Mode::EditCommitField));
+        // A word selected: it is offered first.
+        click(&mut app, x, y);
+        click(&mut app, x, y);
+        assert_eq!(selected(&app).as_deref(), Some("rounding"));
+        right_click(&mut app, x + 2, y);
+        assert_eq!(entries(&app), [CopySelection, CopyWholeText, PasteClipboard]);
+        assert_eq!(selected(&app).as_deref(), Some("rounding"), "the right click keeps it");
+        // A press on the entry, which lies over the text: the entry runs,
+        // the text under it takes no click.
+        let menu = app.context_menu_rect().unwrap();
+        click(&mut app, menu.x + 3, menu.y + 1);
+        assert!(app.context_menu.is_none());
+        said(&app, "Copied 8 characters to clipboard.");
+        assert_eq!(selected(&app).as_deref(), Some("rounding"), "copied: still selected");
+        // The whole text, by its number.
+        right_click(&mut app, x + 2, y);
+        press(&mut app, KeyCode::Char('1'));
+        said(&app, "Copied the whole text, 44 characters, to clipboard.");
+        app.commit_msg_editor = None;
+        app.nav.pop();
+
+        // ── The name of a new branch ──
+        press(&mut app, KeyCode::Char('B'));
+        type_text(&mut app, "feature/search");
+        let (x, y) = find_on_screen(&mut app, "feature/search");
+        right_click(&mut app, x, y);
+        assert_eq!(entries(&app), [PasteClipboard], "nothing selected, one line");
+        press(&mut app, KeyCode::Esc);
+        chord(&mut app, KeyCode::Left, KeyModifiers::SHIFT | KeyModifiers::CONTROL);
+        right_click(&mut app, x, y);
+        assert_eq!(entries(&app), [CopySelection, PasteClipboard]);
+        // The keys of the menu are its own: the selection is still there
+        // when Enter runs the entry.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Enter);
+        said(&app, "Copied 6 characters to clipboard.");
+        assert_eq!((input(&app), app.input_anchor), ("feature/search".to_string(), Some(14)));
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

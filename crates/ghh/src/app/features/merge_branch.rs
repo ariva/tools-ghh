@@ -640,7 +640,7 @@ mod tests {
             terminal
                 .draw(|frame| {
                     let offer = Default::default();
-                    crate::ui::popups::render_choice_popup(frame, choice, area, &Default::default(), &offer)
+                    crate::ui::popups::render_choice_popup(frame, choice, area, &Default::default(), &offer, None)
                 })
                 .unwrap();
             let buffer = terminal.backend().buffer().clone();

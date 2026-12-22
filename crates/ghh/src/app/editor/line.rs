@@ -25,7 +25,7 @@ fn is_word(c: char) -> bool {
 
 /// Where Ctrl+Left / Ctrl+Right stop: the start of the word before, the
 /// end of the word after.
-fn word_step(chars: &[char], cursor: usize, forward: bool) -> usize {
+pub(crate) fn word_step(chars: &[char], cursor: usize, forward: bool) -> usize {
     let mut at = cursor;
     // First over what is between words, then over the word itself.
     if forward {
@@ -94,6 +94,91 @@ pub fn edit_line(text: &mut String, cursor: &mut usize, key: KeyEvent) -> LineEd
         LineEdit::Changed
     } else {
         LineEdit::Moved
+    }
+}
+
+/// The selected part of the line, in characters: from the anchor to the
+/// cursor, whichever is first. `None` when nothing is selected.
+pub fn selection(text: &str, cursor: usize, anchor: Option<usize>) -> Option<(usize, usize)> {
+    let len = text.chars().count();
+    let (from, to) = (anchor?.min(len), cursor.min(len));
+    (from != to).then_some((from.min(to), from.max(to)))
+}
+
+/// The selected text, for a copy.
+pub fn selected_text(text: &str, cursor: usize, anchor: Option<usize>) -> Option<String> {
+    let (from, to) = selection(text, cursor, anchor)?;
+    Some(text.chars().skip(from).take(to - from).collect())
+}
+
+/// Take the selected text out of the line; the cursor stands where it was.
+pub fn cut_selection(text: &mut String, cursor: &mut usize, anchor: &mut Option<usize>) -> Option<String> {
+    let (from, to) = selection(text, *cursor, *anchor)?;
+    let chars: Vec<char> = text.chars().collect();
+    *text = chars[..from].iter().chain(&chars[to..]).collect();
+    *cursor = from;
+    *anchor = None;
+    Some(chars[from..to].iter().collect())
+}
+
+/// Ctrl+C and Ctrl+X of an input: `None` for any other key; else the text
+/// that was selected (a cut takes it out of the line), `Some(None)` when
+/// nothing was.
+pub fn copy_key(
+    text: &mut String,
+    cursor: &mut usize,
+    anchor: &mut Option<usize>,
+    key: KeyEvent,
+) -> Option<Option<String>> {
+    if !key.modifiers.contains(KeyModifiers::CONTROL) {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('c') => Some(selected_text(text, *cursor, *anchor)),
+        KeyCode::Char('x') => Some(cut_selection(text, cursor, anchor)),
+        _ => None,
+    }
+}
+
+/// What a key means for the selection, asked before the keys of the input
+/// itself: Shift with an arrow, Home or End grows it (also by word, with
+/// Ctrl), Backspace and Delete remove it, a typed character takes its
+/// place (the selection goes here, the caller types the character), any
+/// other key drops it. `Unhandled`: the key is still the caller's.
+pub fn select_key(text: &mut String, cursor: &mut usize, anchor: &mut Option<usize>, key: KeyEvent) -> LineEdit {
+    let typed = key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT;
+    match key.code {
+        KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End
+            if key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            anchor.get_or_insert((*cursor).min(text.chars().count()));
+            let mut moving = key;
+            moving.modifiers.remove(KeyModifiers::SHIFT);
+            edit_line(text, cursor, moving);
+            LineEdit::Moved
+        }
+        KeyCode::Backspace | KeyCode::Delete if cut_selection(text, cursor, anchor).is_some() => LineEdit::Changed,
+        KeyCode::Char(_) if typed => {
+            cut_selection(text, cursor, anchor);
+            LineEdit::Unhandled
+        }
+        _ => {
+            *anchor = None;
+            LineEdit::Unhandled
+        }
+    }
+}
+
+/// `edit_line` for an input that has a selection.
+pub fn edit_line_selecting(
+    text: &mut String,
+    cursor: &mut usize,
+    anchor: &mut Option<usize>,
+    key: KeyEvent,
+) -> LineEdit {
+    match select_key(text, cursor, anchor, key) {
+        LineEdit::Unhandled => edit_line(text, cursor, key),
+        done => done,
     }
 }
 
@@ -190,6 +275,41 @@ mod tests {
             assert_eq!(press(&mut text, &mut cursor, key(code)), LineEdit::Unhandled);
         }
         assert_eq!(press(&mut text, &mut cursor, ctrl(KeyCode::Char('x'))), LineEdit::Unhandled);
+    }
+
+    /// Shift with the arrows selects, also backwards and by word; the
+    /// selection is copied, typed over, deleted, and dropped by a move.
+    #[test]
+    fn a_part_of_the_line_is_selected_and_replaced() {
+        let shift = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        let (mut text, mut cursor, mut anchor) = ("feature/search".to_string(), 14, None);
+        let press = |text: &mut String, cursor: &mut usize, anchor: &mut Option<usize>, event| {
+            edit_line_selecting(text, cursor, anchor, event)
+        };
+        // Backwards over the last word.
+        let word_back = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT | KeyModifiers::CONTROL);
+        assert_eq!(press(&mut text, &mut cursor, &mut anchor, word_back), LineEdit::Moved);
+        assert_eq!(selection(&text, cursor, anchor), Some((8, 14)));
+        assert_eq!(selected_text(&text, cursor, anchor).as_deref(), Some("search"));
+        // A typed character takes its place.
+        assert_eq!(press(&mut text, &mut cursor, &mut anchor, key(KeyCode::Char('x'))), LineEdit::Changed);
+        assert_eq!((text.as_str(), cursor, anchor), ("feature/x", 9, None));
+        // From the start, forwards; a move without Shift drops it.
+        press(&mut text, &mut cursor, &mut anchor, key(KeyCode::Home));
+        press(&mut text, &mut cursor, &mut anchor, shift(KeyCode::Right));
+        press(&mut text, &mut cursor, &mut anchor, shift(KeyCode::Right));
+        assert_eq!(selection(&text, cursor, anchor), Some((0, 2)));
+        press(&mut text, &mut cursor, &mut anchor, key(KeyCode::Right));
+        assert_eq!((selection(&text, cursor, anchor), cursor), (None, 3));
+        // Backspace removes all of it, not one character more.
+        press(&mut text, &mut cursor, &mut anchor, shift(KeyCode::End));
+        assert_eq!(press(&mut text, &mut cursor, &mut anchor, key(KeyCode::Backspace)), LineEdit::Changed);
+        assert_eq!((text.as_str(), cursor), ("fea", 3));
+        // A cut gives the text; nothing selected, nothing cut.
+        press(&mut text, &mut cursor, &mut anchor, shift(KeyCode::Home));
+        assert_eq!(cut_selection(&mut text, &mut cursor, &mut anchor).as_deref(), Some("fea"));
+        assert_eq!(cut_selection(&mut text, &mut cursor, &mut anchor), None);
+        assert_eq!(text, "");
     }
 
     /// A text longer than the field shows the part around the cursor;

@@ -18,8 +18,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum EditorKeyOutcome {
     /// The editor consumed the key; nothing else to do.
     Handled,
-    /// Ctrl+C — the app should quit.
-    Quit,
     /// Esc in command mode — the caller decides between discarding and
     /// asking for confirmation when there are unsaved changes.
     Escape,
@@ -32,19 +30,81 @@ pub enum EditorKeyOutcome {
 
 /// Apply one key press to `editor`, using the shared vim-like binding set.
 pub fn handle_editor_key(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyOutcome {
-    if editor.insert_mode {
-        handle_insert_mode(editor, key)
-    } else {
-        handle_command_mode(editor, key)
+    // What changed the text since the last key (a paste, the mouse, an
+    // earlier message) is an undo step of its own.
+    editor.record(false);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match key.code {
+        // Ctrl+Shift+Z is seen only where the terminal reports Shift with
+        // it (kitty keyboard protocol); elsewhere it arrives as Ctrl+Z and
+        // undoes, and Ctrl+Y is the way to redo.
+        KeyCode::Char('Z') if ctrl => editor.redo(),
+        KeyCode::Char('z') if ctrl && shift => editor.redo(),
+        KeyCode::Char('y') if ctrl => editor.redo(),
+        KeyCode::Char('z') if ctrl => editor.undo(),
+        // Vim's own, in view mode.
+        KeyCode::Char('r') if ctrl && !editor.insert_mode => editor.redo(),
+        KeyCode::Char('u') if key.modifiers.is_empty() && !editor.insert_mode => editor.undo(),
+        _ => {
+            // A letter typed with nothing selected goes on with the run of
+            // typing before it: one undo step for the word.
+            let typed = editor.insert_mode
+                && editor.anchor.is_none()
+                && matches!(key.code, KeyCode::Char(c) if !c.is_whitespace())
+                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT);
+            let outcome = if editor.insert_mode {
+                handle_insert_mode(editor, key)
+            } else {
+                handle_command_mode(editor, key)
+            };
+            editor.record(typed);
+            return outcome;
+        }
     }
+    EditorKeyOutcome::Handled
 }
 
-/// Insert mode: keys type. Only Esc (to command mode), the submit keys
-/// and Tab do something else. Ctrl+C is not looked at here.
+/// Ctrl+C: the selection for the clipboard, or the whole text when
+/// nothing is selected.
+fn copy(editor: &mut MultilineEditor) {
+    editor.copied = Some(match editor.selected_text() {
+        Some(text) => (text, false),
+        None => (editor.text(), true),
+    });
+}
+
+/// Insert mode: keys type. Esc (drops a selection, then to command
+/// mode), the submit keys and Tab do something else; Shift with a move
+/// selects, Ctrl+A is all of the text, Ctrl+C copies and Ctrl+X cuts.
 fn handle_insert_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyOutcome {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let moving = matches!(
+        key.code,
+        KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+    );
+    // Shift with a move grows the selection from where the cursor was;
+    // a move without it drops the selection.
+    if moving && key.modifiers.contains(KeyModifiers::SHIFT) {
+        editor.anchor.get_or_insert((editor.cursor_line, editor.cursor_col));
+    } else if moving {
+        editor.anchor = None;
+    }
     match key.code {
-        KeyCode::Esc => editor.exit_insert_mode(),
+        KeyCode::Esc if editor.selection().is_some() => editor.anchor = None,
+        KeyCode::Esc => {
+            editor.anchor = None;
+            editor.exit_insert_mode()
+        }
+        KeyCode::Char('a') if ctrl => editor.select_all(),
+        KeyCode::Char('c') if ctrl => copy(editor),
+        KeyCode::Char('x') if ctrl => {
+            if let Some(text) = editor.delete_selection() {
+                editor.copied = Some((text, false));
+            }
+        }
+        KeyCode::Left if ctrl => editor.move_word(false),
+        KeyCode::Right if ctrl => editor.move_word(true),
         // Seen as Ctrl+Shift+Enter only where the terminal reports it (kitty
         // keyboard protocol, turned on in main.rs); elsewhere it arrives as
         // a plain Enter and adds a line, and Ctrl+S is the way to submit.
@@ -56,7 +116,10 @@ fn handle_insert_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKeyO
             return EditorKeyOutcome::Submit;
         }
         KeyCode::Char('s') if ctrl => return EditorKeyOutcome::Submit,
-        KeyCode::Tab | KeyCode::BackTab => return EditorKeyOutcome::SwitchButton,
+        KeyCode::Tab | KeyCode::BackTab => {
+            editor.anchor = None;
+            return EditorKeyOutcome::SwitchButton;
+        }
         // Only plain and shifted characters are text; one typed with Ctrl
         // or Alt is dropped, not inserted.
         KeyCode::Char(c)
@@ -89,13 +152,52 @@ fn handle_command_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKey
     // Any key other than the second one of `dd`, `cc` or `yy` cancels the
     // pending first; cleared up front and set again in those arms below.
     let pending = editor.pending.take();
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let arrow = matches!(
+        key.code,
+        KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+    );
+    let moving = !alt && (arrow || matches!(key.code, KeyCode::Char('h' | 'j' | 'k' | 'l' | '0' | '$')));
+
+    // ── A selection (`v`, or Shift with an arrow): `y` copies it, `d` /
+    // `x` cut it, Esc or `v` drop it, a move grows it. Any other key
+    // drops it and does what it does.
+    if editor.anchor.is_some() && !alt && !ctrl {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('v') => {
+                editor.anchor = None;
+                return EditorKeyOutcome::Handled;
+            }
+            KeyCode::Char('y') => {
+                copy(editor);
+                editor.anchor = None;
+                return EditorKeyOutcome::Handled;
+            }
+            KeyCode::Char('d' | 'x') | KeyCode::Delete => {
+                if let Some(text) = editor.delete_selection() {
+                    editor.copied = Some((text, false));
+                }
+                editor.anchor = None;
+                return EditorKeyOutcome::Handled;
+            }
+            _ => {}
+        }
+    }
+    if arrow && shift {
+        editor.anchor.get_or_insert((editor.cursor_line, editor.cursor_col));
+    } else if !moving && !(ctrl && matches!(key.code, KeyCode::Char('a' | 'c'))) {
+        editor.anchor = None;
+    }
 
     match key.code {
         // Alt+Down / Alt+Up, or Alt+j / Alt+k where the terminal keeps the
         // arrows: the line moves, the cursor with it.
         KeyCode::Down | KeyCode::Char('j') if alt => editor.move_line(true),
         KeyCode::Up | KeyCode::Char('k') if alt => editor.move_line(false),
-        KeyCode::Char('c') if ctrl => return EditorKeyOutcome::Quit,
+        // Never quits ghh here: a message would be lost to a habit.
+        KeyCode::Char('c') if ctrl => copy(editor),
+        KeyCode::Char('a') if ctrl => editor.select_all(),
+        KeyCode::Char('v') => editor.anchor = Some((editor.cursor_line, editor.cursor_col)),
         KeyCode::Char('s') if ctrl => return EditorKeyOutcome::Submit,
         KeyCode::Enter => return EditorKeyOutcome::Submit,
         KeyCode::Esc => return EditorKeyOutcome::Escape,
@@ -127,8 +229,10 @@ fn handle_command_mode(editor: &mut MultilineEditor, key: KeyEvent) -> EditorKey
                 editor.pending = Some(first);
             } else if first == 'y' {
                 editor.yank_line();
+                editor.copied = editor.register.clone().map(|line| (line, false));
             } else {
                 editor.cut_line();
+                editor.copied = editor.register.clone().map(|line| (line, false));
             }
         }
         KeyCode::Char('p') => editor.paste_line(false),
@@ -164,6 +268,53 @@ mod tests {
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    /// Ctrl+Z goes back a step and Ctrl+Shift+Z (or Ctrl+Y) forward: a
+    /// run of letters is one step, a paste between two keys is one, and a
+    /// new edit after an undo leaves nothing to redo.
+    #[test]
+    fn undo_and_redo_walk_the_edits() {
+        let shifted = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+        let type_in = |editor: &mut MultilineEditor, text: &str| {
+            for c in text.chars() {
+                handle_editor_key(editor, key(KeyCode::Char(c)));
+            }
+        };
+        let mut editor = MultilineEditor::new("");
+        editor.insert_mode = true;
+        type_in(&mut editor, "fix bug");
+        editor.insert_text("\npasted");
+        handle_editor_key(&mut editor, key(KeyCode::Backspace));
+        assert_eq!(editor.lines, ["fix bug", "paste"]);
+
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            handle_editor_key(&mut editor, ctrl('z'));
+            seen.push(editor.lines.join("|"));
+        }
+        assert_eq!(seen, ["fix bug|pasted", "fix bug", "fix ", "fix", "", ""]);
+        assert_eq!((editor.cursor_line, editor.cursor_col), (0, 0));
+
+        handle_editor_key(&mut editor, shifted);
+        handle_editor_key(&mut editor, ctrl('y'));
+        assert_eq!(editor.lines, ["fix "]);
+        assert_eq!(editor.cursor_col, 4, "the cursor comes back with the text");
+        // A new edit: what was undone is gone.
+        type_in(&mut editor, "typo");
+        handle_editor_key(&mut editor, shifted);
+        assert_eq!(editor.lines, ["fix typo"]);
+
+        // View mode: u and Ctrl+R; in edit mode u is a letter.
+        handle_editor_key(&mut editor, key(KeyCode::Esc));
+        handle_editor_key(&mut editor, key(KeyCode::Char('u')));
+        assert_eq!(editor.lines, ["fix "]);
+        handle_editor_key(&mut editor, ctrl('r'));
+        assert_eq!(editor.lines, ["fix typo"]);
+        handle_editor_key(&mut editor, key(KeyCode::Char('d')));
+        handle_editor_key(&mut editor, key(KeyCode::Char('d')));
+        handle_editor_key(&mut editor, key(KeyCode::Char('u')));
+        assert_eq!(editor.lines, ["fix typo"], "dd is undone");
     }
 
     #[test]
@@ -304,10 +455,9 @@ mod tests {
             handle_editor_key(&mut editor, ctrl('s')),
             EditorKeyOutcome::Submit
         );
-        assert_eq!(
-            handle_editor_key(&mut editor, ctrl('c')),
-            EditorKeyOutcome::Quit
-        );
+        // Ctrl+C copies the whole text and never quits.
+        assert_eq!(handle_editor_key(&mut editor, ctrl('c')), EditorKeyOutcome::Handled);
+        assert_eq!(editor.copied.take().map(|(_, whole)| whole), Some(true));
         assert_eq!(
             handle_editor_key(&mut editor, key(KeyCode::Tab)),
             EditorKeyOutcome::SwitchButton
@@ -363,6 +513,143 @@ mod tests {
     }
 
     /// `o` adds an empty line under the cursor's and types there.
+    fn shift(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::SHIFT)
+    }
+
+    /// An editor in insert mode, the cursor at (line, col).
+    fn typing(text: &str, line: usize, col: usize) -> MultilineEditor {
+        let mut editor = MultilineEditor::new(text);
+        editor.insert_mode = true;
+        (editor.cursor_line, editor.cursor_col) = (line, col);
+        editor
+    }
+
+    /// Insert mode: Shift with a move selects, forth and back and over
+    /// lines; Ctrl+C hands the selection to the clipboard and keeps it;
+    /// a move without Shift drops it; Esc drops it before it leaves the
+    /// mode; with nothing selected Ctrl+C is the whole text.
+    #[test]
+    fn shift_selects_and_ctrl_c_copies() {
+        let mut editor = typing("fix: rounding of totals\n\nTotals use Decimal.", 0, 5);
+        for _ in 0..8 {
+            handle_editor_key(&mut editor, shift(KeyCode::Right));
+        }
+        assert_eq!(editor.selected_text().as_deref(), Some("rounding"));
+        handle_editor_key(&mut editor, ctrl('c'));
+        assert_eq!(editor.copied.take(), Some(("rounding".to_string(), false)));
+        assert!(editor.selection().is_some(), "copied: still selected");
+        // Back over the start: the selection turns around its anchor.
+        for _ in 0..10 {
+            handle_editor_key(&mut editor, shift(KeyCode::Left));
+        }
+        assert_eq!(editor.selected_text().as_deref(), Some(": "));
+        // Over lines, the empty one included.
+        handle_editor_key(&mut editor, key(KeyCode::End));
+        assert_eq!(editor.selection(), None, "a move without Shift drops it");
+        handle_editor_key(&mut editor, shift(KeyCode::Down));
+        handle_editor_key(&mut editor, shift(KeyCode::Down));
+        handle_editor_key(&mut editor, shift(KeyCode::Home));
+        for _ in 0..6 {
+            handle_editor_key(&mut editor, shift(KeyCode::Right));
+        }
+        assert_eq!(editor.selected_text().as_deref(), Some("\n\nTotals"));
+        // Esc: first the selection, then the mode.
+        handle_editor_key(&mut editor, key(KeyCode::Esc));
+        assert!(editor.selection().is_none() && editor.insert_mode);
+        handle_editor_key(&mut editor, ctrl('c'));
+        assert_eq!(editor.copied.take(), Some(("fix: rounding of totals\n\nTotals use Decimal.".to_string(), true)));
+        handle_editor_key(&mut editor, key(KeyCode::Esc));
+        assert!(!editor.insert_mode);
+        // By word, and all of it.
+        let mut editor = typing("one two_2 three", 0, 4);
+        handle_editor_key(&mut editor, KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL | KeyModifiers::SHIFT));
+        assert_eq!(editor.selected_text().as_deref(), Some("two_2"));
+        handle_editor_key(&mut editor, ctrl('a'));
+        assert_eq!(editor.selected_text().as_deref(), Some("one two_2 three"));
+    }
+
+    /// What is selected is replaced by what is typed or pasted, taken
+    /// out by Backspace and Delete alone, and cut by Ctrl+X; lines the
+    /// selection ran over are joined.
+    #[test]
+    fn a_selection_is_replaced_deleted_and_cut() {
+        let select = |text: &str| {
+            let mut editor = typing(text, 0, 2);
+            handle_editor_key(&mut editor, shift(KeyCode::Down));
+            handle_editor_key(&mut editor, shift(KeyCode::Right));
+            assert_eq!(editor.selected_text().as_deref(), Some("cd\nefg"));
+            editor
+        };
+        let mut editor = select("abcd\nefgh");
+        handle_editor_key(&mut editor, key(KeyCode::Char('X')));
+        assert_eq!((editor.text().as_str(), editor.cursor_col), ("abXh", 3));
+        assert_eq!(editor.anchor, None);
+        let mut editor = select("abcd\nefgh");
+        handle_editor_key(&mut editor, key(KeyCode::Backspace));
+        assert_eq!((editor.text().as_str(), editor.cursor_col), ("abh", 2), "the selection only");
+        let mut editor = select("abcd\nefgh");
+        handle_editor_key(&mut editor, key(KeyCode::Delete));
+        assert_eq!(editor.text(), "abh");
+        let mut editor = select("abcd\nefgh");
+        editor.insert_text("1\n2");
+        assert_eq!(editor.lines, ["ab1", "2h"]);
+        let mut editor = select("abcd\nefgh");
+        handle_editor_key(&mut editor, ctrl('x'));
+        assert_eq!(editor.text(), "abh");
+        assert_eq!(editor.copied.take(), Some(("cd\nefg".to_string(), false)));
+        // Nothing selected: Ctrl+X takes nothing.
+        handle_editor_key(&mut editor, ctrl('x'));
+        assert_eq!((editor.text().as_str(), editor.copied.take()), ("abh", None));
+    }
+
+    /// View-only mode: `v` starts a selection on the cursor's character,
+    /// the moves grow it, `y` copies and ends it, `d` cuts it, Esc drops
+    /// it without leaving the editor; `yy` and `dd` hand their line to
+    /// the clipboard too; another key drops the selection and acts.
+    #[test]
+    fn v_selects_in_view_mode() {
+        let mut editor = MultilineEditor::new("fix: cart\nbody");
+        editor.cursor_col = 0;
+        let press = |editor: &mut MultilineEditor, keys: &str| {
+            for c in keys.chars() {
+                assert_eq!(handle_editor_key(editor, key(KeyCode::Char(c))), EditorKeyOutcome::Handled);
+            }
+        };
+        press(&mut editor, "v");
+        assert_eq!(editor.selected_text().as_deref(), Some("f"), "the character under the cursor");
+        press(&mut editor, "ll");
+        assert_eq!(editor.selected_text().as_deref(), Some("fix"));
+        press(&mut editor, "y");
+        assert_eq!(editor.copied.take(), Some(("fix".to_string(), false)));
+        assert_eq!(editor.anchor, None);
+        // Esc drops the selection; the next one would leave the editor.
+        press(&mut editor, "vj");
+        assert_eq!(editor.selected_text().as_deref(), Some("x: cart\nbod"));
+        assert_eq!(handle_editor_key(&mut editor, key(KeyCode::Esc)), EditorKeyOutcome::Handled);
+        assert_eq!(editor.anchor, None);
+        assert_eq!(handle_editor_key(&mut editor, key(KeyCode::Esc)), EditorKeyOutcome::Escape);
+        // Cut.
+        press(&mut editor, "0vld");
+        assert_eq!(editor.text(), "fix: cart\ndy");
+        assert_eq!(editor.copied.take(), Some(("bo".to_string(), false)));
+        // Shift with an arrow selects here as well; `i` drops it and
+        // goes to insert mode.
+        handle_editor_key(&mut editor, shift(KeyCode::Right));
+        assert_eq!(editor.selected_text().as_deref(), Some("dy"));
+        press(&mut editor, "i");
+        assert!(editor.anchor.is_none() && editor.insert_mode);
+        handle_editor_key(&mut editor, key(KeyCode::Esc));
+        // Whole lines go to the clipboard as well as into the register.
+        press(&mut editor, "yy");
+        assert_eq!(editor.copied.take(), Some(("dy".to_string(), false)));
+        press(&mut editor, "dd");
+        assert_eq!(editor.copied.take(), Some(("dy".to_string(), false)));
+        assert_eq!(editor.text(), "fix: cart");
+        handle_editor_key(&mut editor, ctrl('a'));
+        assert_eq!(editor.selected_text().as_deref(), Some("fix: cart"));
+    }
+
     #[test]
     fn open_line_below_enters_insert_mode() {
         let mut editor = MultilineEditor::new("top");

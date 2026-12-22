@@ -521,6 +521,15 @@ impl App {
             self.nav.reset(Mode::Normal);
             return false;
         };
+        // In a value being typed Ctrl+C copies and Ctrl+X cuts what is
+        // selected; with nothing selected Ctrl+C quits, as everywhere.
+        if let Some((text, cursor)) = view.editing.as_mut()
+            && crate::app::editor::line::selection(text, *cursor, self.input_anchor).is_some()
+            && let Some(Some(taken)) = crate::app::editor::line::copy_key(text, cursor, &mut self.input_anchor, key)
+        {
+            self.report_copy(&taken, false);
+            return false;
+        }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return true;
         }
@@ -558,7 +567,7 @@ impl App {
                     self.status_message = None;
                 }
                 _ => {
-                    edit_line(text, cursor, key);
+                    crate::app::editor::line::edit_line_selecting(text, cursor, &mut self.input_anchor, key);
                 }
             }
             return false;

@@ -168,6 +168,16 @@ Commit, edit and squash messages are written in one editor. Type as usual; `Esc`
 
 <p><img src="assets/features/message-editor-help.png" alt="The keys of the message editor" width="860"></p>
 
+### Select a part of what you type, copy it or type over it
+
+Keys: `Shift` + arrows, `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, mouse
+
+In the message editor `Shift` with the arrows selects from the cursor, with `Ctrl` by word; a drag with the mouse does the same, a second click takes the word, a third the line. `Ctrl+C` copies the selection to the clipboard, or the whole message when nothing is selected; `Ctrl+X` cuts, typing replaces. A right click opens a menu with "Copy selection", "Copy whole text" and "Paste from clipboard". The one-line fields work the same way: a branch or tag name, a field of the search, the author, email and date of a commit.
+
+<p><img src="assets/features/editor-select.png" alt="The message editor with the last words selected: how much, and the keys for it" width="860"></p>
+
+<p><img src="assets/features/input-select.png" alt="Edit commit: a part of the author's name selected" width="860"></p>
+
 ### Stash your changes without leaving ghh
 
 Keys: `W` in staging

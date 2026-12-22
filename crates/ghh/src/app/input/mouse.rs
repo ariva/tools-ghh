@@ -41,7 +41,12 @@ impl App {
                 at: crate::events::EventTime::now(),
             });
         }
+        let mode_before = std::mem::discriminant(self.mode());
         let quit = self.route_mouse(mouse);
+        // Another popup or view: nothing is selected in its input.
+        if mode_before != std::mem::discriminant(self.mode()) {
+            self.input_anchor = None;
+        }
         // A click on the first line may have changed the view.
         self.follow_view_status();
         self.follow_hints_pane();
@@ -119,8 +124,24 @@ impl App {
                 return false;
             }
         }
+        // The open menu takes the mouse before the popup under it: a press
+        // on an entry must not move the cursor of the input behind it, nor
+        // drop what is selected there (the entry may be about to copy it).
+        if self.context_menu.is_some() {
+            return self.mouse_on_context_menu(mouse);
+        }
         // Popups: each takes its clicks itself, so none falls through to
         // the screen behind.
+        if matches!(
+            self.mode(),
+            Mode::EditCommitMessage | Mode::EditCommitField | Mode::EditConflict | Mode::SquashMessage
+        ) && self.mouse_in_editor_text(mouse)
+        {
+            return false;
+        }
+        if self.mouse_in_choice_input(mouse) || self.drag_in_search_field(mouse) {
+            return false;
+        }
         if left_click
             && matches!(
                 self.mode(),
@@ -143,9 +164,6 @@ impl App {
         }
         if left_click && matches!(self.mode(), Mode::Search) {
             return self.mouse_in_search(mouse);
-        }
-        if self.context_menu.is_some() {
-            return self.mouse_on_context_menu(mouse);
         }
         if right_click && let Some(handled) = self.mouse_right_click_menus(mouse) {
             return handled;
@@ -414,6 +432,158 @@ impl App {
         }
     }
 
+    /// The text of a message editor: a click puts the cursor there (with
+    /// Shift it selects up to there), a drag selects, a second click on
+    /// the same cell selects the word, a third the line, a fourth all.
+    /// `false`: the event is not for the text.
+    fn mouse_in_editor_text(&mut self, mouse: MouseEvent) -> bool {
+        let pressed = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        let dragged = mouse.kind == MouseEventKind::Drag(MouseButton::Left);
+        let inside = (self.editor_text_area())
+            .is_some_and(|area| Self::rect_contains(area, mouse.column, mouse.row));
+        // A drag goes on beside the text; a press must be on it.
+        if !(dragged || (pressed && inside)) {
+            return false;
+        }
+        let Some((line, col)) = self.editor_position_at(mouse.column, mouse.row) else {
+            return false;
+        };
+        let now = Instant::now();
+        let again = pressed
+            && self.last_left_click.is_some_and(|(last, column, row)| {
+                now.duration_since(last) <= DOUBLE_CLICK_INTERVAL && (column, row) == (mouse.column, mouse.row)
+            });
+        if pressed {
+            self.last_left_click = Some((now, mouse.column, mouse.row));
+            self.editor_clicks = if again { self.editor_clicks + 1 } else { 1 };
+        }
+        let clicks = self.editor_clicks;
+        let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let Some(editor) = self.multiline_editor_mut() else {
+            return false;
+        };
+        editor.pending = None;
+        match (pressed, clicks) {
+            (true, 2) => editor.select_word_at(line, col),
+            (true, 3) => editor.select_line(line),
+            (true, 4..) => editor.select_all(),
+            _ => {
+                // The press before a drag left the cursor where it starts.
+                if dragged || shift {
+                    editor.anchor.get_or_insert((editor.cursor_line, editor.cursor_col));
+                } else {
+                    editor.anchor = None;
+                }
+                (editor.cursor_line, editor.cursor_col) = (line, col);
+                editor.clamp_col();
+            }
+        }
+        true
+    }
+
+    /// The character of a field of the search popup at a screen column,
+    /// through the layout the field is drawn with.
+    fn search_char_pos_at(&self, field: crate::app::SearchField, column: u16) -> Option<usize> {
+        let popup = self.search_popup_rect()?;
+        let was_active = self.search.field == field;
+        let value_len = self.search.value(field).chars().count();
+        let multi = crate::app::features::search::SearchState::multi_value_separator(field).is_some();
+        let layout = crate::app::layout::layout_field_line(
+            popup.width.saturating_sub(4),
+            value_len,
+            was_active.then(|| self.search.cursor.min(value_len)),
+            multi && was_active,
+            true,
+            16,
+        );
+        Some(crate::app::layout::char_pos_at(layout, value_len, column.saturating_sub(popup.x + 2)))
+    }
+
+    /// Search popup: a drag over the field being typed in selects from
+    /// where it was pressed. The dates have no selection (a mask types
+    /// them). `false`: not such a drag.
+    fn drag_in_search_field(&mut self, mouse: MouseEvent) -> bool {
+        use crate::app::SearchField;
+        let field = self.search.field;
+        if mouse.kind != MouseEventKind::Drag(MouseButton::Left)
+            || !matches!(self.mode(), Mode::Search)
+            || matches!(field, SearchField::DateFrom | SearchField::DateTo)
+            || !matches!(
+                self.search_popup_hit(mouse.column, mouse.row),
+                Some(crate::app::layout::SearchPopupHit::Field(index)) if SearchField::ALL[index] == field
+            )
+        {
+            return false;
+        }
+        let Some(position) = self.search_char_pos_at(field, mouse.column) else {
+            return false;
+        };
+        self.search.select_all = false;
+        self.input_anchor.get_or_insert(self.search.cursor);
+        self.search.cursor = position;
+        true
+    }
+
+    /// Choice popup, the input: a press puts the cursor there (with Shift
+    /// it selects up to there), a drag selects, a second press on the same
+    /// cell selects all of it. `false`: the event is not for the input.
+    fn mouse_in_choice_input(&mut self, mouse: MouseEvent) -> bool {
+        let pressed = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        let dragged = mouse.kind == MouseEventKind::Drag(MouseButton::Left);
+        if !(pressed || dragged) || !matches!(self.mode(), Mode::RefChoice) {
+            return false;
+        }
+        let Some(area) = Self::screen_area() else {
+            return false;
+        };
+        let Some(choice) = self.ref_choice.as_mut() else {
+            return false;
+        };
+        let Some((label, text)) = choice.input.as_ref() else {
+            return false;
+        };
+        // As `render_choice_popup` draws it: border, blank, the question
+        // and its blank, then "  label: " and the text.
+        let popup = crate::app::layout::choice_popup_rect_in(choice, area);
+        let question = choice.lines.len() + usize::from(!choice.lines.is_empty());
+        let row = popup.y + 2 + question as u16;
+        let label_width = label.chars().count() + 4;
+        let text_x = popup.x + 1 + label_width as u16;
+        let room = usize::from(popup.width).saturating_sub(2 + label_width + 1);
+        let on_input = mouse.row == row && mouse.column >= text_x && mouse.column + 1 < popup.right();
+        // A drag goes on beside the input, when it was pressed on it.
+        let started_here = self.last_left_click.is_some_and(|(_, _, pressed_row)| pressed_row == row);
+        if !(pressed && on_input || dragged && started_here) {
+            if pressed {
+                self.last_left_click = None;
+            }
+            return false;
+        }
+        let length = text.chars().count();
+        let (_, at) = crate::app::editor::line::window(text, choice.cursor, room);
+        let start = choice.cursor.min(length) - at;
+        let position = (start + usize::from(mouse.column.saturating_sub(text_x))).min(length);
+        let now = Instant::now();
+        let again = pressed
+            && self.last_left_click.is_some_and(|(last, column, row)| {
+                now.duration_since(last) <= DOUBLE_CLICK_INTERVAL && (column, row) == (mouse.column, mouse.row)
+            });
+        if pressed {
+            self.last_left_click = Some((now, mouse.column, mouse.row));
+        }
+        if again {
+            (self.input_anchor, choice.cursor) = (Some(0), length);
+            return true;
+        }
+        if dragged || mouse.modifiers.contains(KeyModifiers::SHIFT) {
+            self.input_anchor.get_or_insert(choice.cursor.min(length));
+        } else {
+            self.input_anchor = None;
+        }
+        choice.cursor = position;
+        true
+    }
+
     /// Multiline editor popups: Save/Cancel buttons, outside = escape.
     fn mouse_in_editor_buttons(&mut self, mouse: MouseEvent) -> bool {
         let left_click = mouse.kind == MouseEventKind::Down(MouseButton::Left);
@@ -524,28 +694,15 @@ impl App {
                                 && column.abs_diff(mouse.column) <= 1
                         });
                     self.last_left_click = Some((now, mouse.column, mouse.row));
-                    clicked_char_pos = popup.map(|popup| {
-                        let was_active = self.search.field == field;
-                        let value_len = self.search.value(field).chars().count();
-                        let multi =
-                            crate::app::features::search::SearchState::multi_value_separator(field)
-                                .is_some();
-                        let layout = crate::app::layout::layout_field_line(
-                            popup.width.saturating_sub(4),
-                            value_len,
-                            was_active.then(|| self.search.cursor.min(value_len)),
-                            multi && was_active,
-                            true,
-                            16,
-                        );
-                        crate::app::layout::char_pos_at(
-                            layout,
-                            value_len,
-                            mouse.column.saturating_sub(popup.x + 2),
-                        )
-                    });
+                    clicked_char_pos = self.search_char_pos_at(field, mouse.column);
                 }
+                // Shift + click in the field being typed in selects from
+                // the cursor up to there; any other click selects nothing.
+                let extends = mouse.modifiers.contains(KeyModifiers::SHIFT)
+                    && matches!(hit, SearchPopupHit::Field(index) if crate::app::SearchField::ALL[index] == self.search.field);
+                let from = self.input_anchor.unwrap_or(self.search.cursor);
                 self.apply_search_popup_hit(hit, clicked_char_pos, double_click, inner_width);
+                self.input_anchor = extends.then_some(from);
             }
             return false;
         }
@@ -746,13 +903,18 @@ impl App {
             return Some(false);
         }
 
-        // Where text is typed: offer to paste.
+        // Where text is typed: offer to copy what is selected there, the
+        // whole text of a message editor, and to paste.
         if right_click && self.can_paste_here() {
-            self.open_context_menu(
-                mouse.column,
-                mouse.row,
-                vec![ContextMenuAction::PasteClipboard],
-            );
+            let mut actions = Vec::new();
+            if self.typed_selection().is_some() {
+                actions.push(ContextMenuAction::CopySelection);
+            }
+            if self.typed_editor().is_some_and(|editor| !editor.text().is_empty()) {
+                actions.push(ContextMenuAction::CopyWholeText);
+            }
+            actions.push(ContextMenuAction::PasteClipboard);
+            self.open_context_menu(mouse.column, mouse.row, actions);
             return Some(false);
         }
         None

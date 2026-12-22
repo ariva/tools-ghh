@@ -2619,6 +2619,11 @@ impl App {
     /// Insert pasted text at the cursor of the focused input; line breaks
     /// become spaces (an input is one line).
     pub(crate) fn paste_search_text(&mut self, text: &str) {
+        // What is selected is replaced.
+        let mut at = self.search.cursor;
+        if crate::app::editor::line::cut_selection(self.search.value_mut(), &mut at, &mut self.input_anchor).is_some() {
+            self.search.cursor = at;
+        }
         let mut chars: Vec<char> = self.search.value(self.search.field).chars().collect();
         let insert: Vec<char> = text.replace('\n', " ").chars().collect();
         let cursor = self.search.cursor.min(chars.len());
@@ -3059,6 +3064,46 @@ impl App {
                 // Back in the text, at its end.
                 (KeyCode::Left, _) => return false,
                 _ => {}
+            }
+        }
+        // A part of the text selected (Shift with the arrows, a drag):
+        // Ctrl+C copies it, Ctrl+X cuts it, Backspace / Delete remove it,
+        // typing replaces it. The dates are typed through a mask and have
+        // no selection. A whole field selected by a double click is copied
+        // and cut the same way.
+        if !matches!(self.search.field, SearchField::DateFrom | SearchField::DateTo) {
+            use crate::app::editor::line::{LineEdit, copy_key, select_key};
+            let mut cursor = self.search.cursor;
+            if self.search.select_all {
+                (self.input_anchor, cursor) = (Some(0), usize::MAX);
+            }
+            if let Some(taken) = copy_key(self.search.value_mut(), &mut cursor, &mut self.input_anchor, key) {
+                if key.code == KeyCode::Char('x') && taken.is_some() {
+                    self.search.select_all = false;
+                    self.search.cursor = cursor;
+                    self.search.reset_backup = None;
+                } else if self.search.select_all {
+                    self.input_anchor = None;
+                }
+                if let Some(text) = taken {
+                    self.report_copy(&text, false);
+                }
+                return false;
+            }
+            if self.search.select_all {
+                // The keys of a whole field selected are below.
+                self.input_anchor = None;
+            } else {
+                let done = select_key(self.search.value_mut(), &mut cursor, &mut self.input_anchor, key);
+                self.search.cursor = cursor;
+                match done {
+                    LineEdit::Unhandled => {}
+                    LineEdit::Moved => return false,
+                    LineEdit::Changed => {
+                        self.search.reset_backup = None;
+                        return false;
+                    }
+                }
             }
         }
         // Double-click selection: destructive keys clear, typing replaces,

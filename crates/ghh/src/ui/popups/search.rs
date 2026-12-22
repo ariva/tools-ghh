@@ -133,6 +133,7 @@ fn render_field_rows(frame: &mut Frame, app: &mut App, inner: Rect) {
                 active,
                 cursor: app.search.cursor,
                 select_all: app.search.select_all,
+                anchor: app.input_anchor,
                 color_or_separators: multi,
                 // [ OR ] only where alternatives can be joined, on the row
                 // being typed in, once there is something to join to.
@@ -178,6 +179,7 @@ fn render_date_row(frame: &mut Frame, app: &mut App, inner: Rect) {
                 active: app.search.field == SearchField::DateFrom,
                 cursor: app.search.cursor,
                 select_all: app.search.select_all,
+                anchor: app.input_anchor,
                 color_or_separators: false,
                 show_or_button: false,
                 show_clear_button: false,
@@ -212,6 +214,7 @@ fn render_date_row(frame: &mut Frame, app: &mut App, inner: Rect) {
                 active: app.search.field == SearchField::DateTo,
                 cursor: app.search.cursor,
                 select_all: app.search.select_all,
+                anchor: app.input_anchor,
                 color_or_separators: false,
                 show_or_button: false,
                 show_clear_button: false,

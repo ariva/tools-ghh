@@ -1231,11 +1231,19 @@ names the keys.
 | `Enter` | new line | execute the selected button |
 | `Ctrl+Shift+Enter`, `Ctrl+S` | execute the selected button | `Ctrl+S` does |
 | `Tab`, `Shift+Tab` | switch `[ SAVE ]` / `[ CANCEL ]` | same |
-| `Esc` | to view mode | cancel; asks first when the text changed |
+| `Esc` | drops a selection; else to view mode | drops a selection; else cancel, asks first when the text changed |
 | `Ctrl+V`, paste | insert, line breaks kept | same, switches to edit mode |
 | `i` `a` `A` `o` `O` `x` `h` `j` `k` `l` `0` `$` | typed as text | vim keys |
-| `cc`, `dd` | typed as text | cut the line: it is removed and kept for `p` |
-| `yy` | typed as text | copy the line |
+| `Shift` + `←` `→` `↑` `↓` `Home` `End` | select from the cursor (`Ctrl+Shift` + `←` `→`: by word) | same |
+| `v` | typed as text | start a selection on the cursor's character; the moves grow it, `v` or `Esc` drops it |
+| `Ctrl+A` | select the whole text | same |
+| `Ctrl+C` | copy the selection to the clipboard; nothing selected: the whole text | same (`y` copies the selection and ends it) |
+| `Ctrl+X` | cut the selection to the clipboard | `d`, `x` or `Delete` on a selection |
+| typing, `Ctrl+V`, `Backspace`, `Delete` on a selection | replace it / take it out | — |
+| `Ctrl+Z` | undo the last edit | same, `u` too |
+| `Ctrl+Shift+Z`, `Ctrl+Y` | redo what was undone | same, `Ctrl+R` too |
+| `cc`, `dd` | typed as text | cut the line: it is removed and kept for `p`, and copied to the clipboard |
+| `yy` | typed as text | copy the line, to the clipboard too |
 | `p` / `P` | typed as text | paste the kept line below / above the cursor's line |
 | `Alt+↓` / `Alt+↑` (`Alt+j` / `Alt+k`) | — | move the line down / up, the cursor with it |
 | `F1` | help: every key of the editor | same |
@@ -1249,17 +1257,58 @@ names the keys.
   (`F1` in either mode) opens the full list. It closes with `?`, `F1`,
   `Esc` or `Enter` and leaves the text, the cursor and the mode as they were.
 - `cc` here cuts and stays in view mode (vim's `cc` would start typing);
-  the kept line lives as long as the editor is open and is not the system
-  clipboard — `Ctrl+V` pastes that. Where the terminal keeps `Alt+↑`/`Alt+↓`
+  the kept line lives as long as the editor is open, so `p` works without
+  a clipboard; `Ctrl+V` pastes the system clipboard. Where the terminal keeps `Alt+↑`/`Alt+↓`
   for itself, `Alt+j`/`Alt+k` move the line.
-- A click on a button executes it; a click outside the popup is `Esc`; the
-  wheel moves the cursor a line.
+- Undo goes back one edit at a time: a word typed without a stop, a
+  paste, a cut line, an earlier message taken with `Alt+p` or `Tab`. It
+  reaches back to the text the editor opened with and is forgotten when
+  the editor closes. Most terminals send `Ctrl+Shift+Z` as `Ctrl+Z`:
+  there `Ctrl+Y` redoes.
+- Selected text is drawn as a selection in a pane is, and the row above
+  the keys says how much it is (`2 lines, 22 characters selected`); the
+  keys named under it are those of the selection then. `Ctrl+C` leaves it
+  selected and the status line says `Copied 8 characters to clipboard.`
+  It never quits ghh in the editor: `Esc` leaves. A selection goes on
+  outside the rows shown; what is copied is the text.
+- A terminal that keeps `Shift` with the arrows for itself: `Esc`, then
+  `v` in view mode, or the mouse.
+- Mouse: a click on a button executes it; a click outside the popup is
+  `Esc`; the wheel moves the cursor a line. In the text a click puts the
+  cursor there, a drag selects, `Shift` with a click selects up to there;
+  a second click on the same place selects the word, a third the line, a
+  fourth all of it. A right click opens a menu: "Copy selection" while
+  text is selected (it stays selected), "Copy whole text", "Paste from
+  clipboard". The numbers before the entries pick them, as in every menu.
 - `Ctrl+Shift+Enter` needs a terminal that tells it from `Enter`: one with the
   kitty keyboard protocol (kitty, Ghostty, foot, Alacritty, for example;
   WezTerm when enabled in its settings). ghh turns the protocol on when the
   terminal reports it. In a terminal without it (macOS Terminal.app, GNOME
   Terminal, tmux without `extended-keys`) `Ctrl+Shift+Enter` arrives as `Enter`
   and adds a line: use `Ctrl+S`, or `Esc` and then `Enter`.
+
+## Selecting text in a one-line input
+
+The name of a choice popup (new branch, new tag, rename, add repository),
+the text fields of the search popup, the author and date of the Edit popup
+and a value typed in Options:
+
+| Key | Does |
+|---|---|
+| `Shift` + `←` `→` `Home` `End` | select from the cursor (`Ctrl+Shift` + `←` `→`: by word) |
+| `Ctrl+C` | copy the selection to the clipboard. Nothing selected: what the key did before (in a choice popup and in Options it quits ghh) |
+| `Ctrl+X` | cut the selection (a name popup that shows an earlier name: forgets that name, as before) |
+| typing, `Ctrl+V` | replace the selection |
+| `Backspace`, `Delete` | remove the selection |
+| a move without `Shift`, `Tab`, `↑` / `↓` | drop the selection |
+
+Mouse, in a choice popup and in the search popup: a click puts the cursor
+there, a drag selects, `Shift` with a click selects up to there, a double
+click selects the whole text. A right click opens a menu, also in the Edit
+popup: "Copy selection" while text is selected, and "Paste from clipboard".
+The dates of the search popup are typed
+through a mask and have no selection. The filters and the find / go bars
+have none either: a few letters, typed to be thrown away.
 
 ## Earlier messages and names (`↑` / `↓`, `Alt+p` / `Alt+n`)
 

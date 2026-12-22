@@ -355,7 +355,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
         && matches!(app.mode(), Mode::Edit)
         && let Some(edit) = &app.edit
     {
-        popups::render_edit_popup(frame, edit, area);
+        popups::render_edit_popup(frame, edit, area, app.input_anchor);
     }
 
     if render_mode_popup
@@ -383,6 +383,7 @@ fn render_frame(frame: &mut Frame, app: &mut App) {
             area,
             &super::helpers::ref_kinds(app),
             &app.choice_offer(),
+            app.input_anchor,
         );
     }
 

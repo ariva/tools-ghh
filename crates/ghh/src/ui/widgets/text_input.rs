@@ -26,6 +26,9 @@ pub struct TextInput<'a> {
     /// The whole value is selected (drawn black on yellow). Only shown
     /// while the field is active.
     pub select_all: bool,
+    /// Where a selection of a part starts; it ends at the cursor. Drawn as
+    /// the whole value selected is.
+    pub anchor: Option<usize>,
     /// Color " OR " separators cyan (multi-value fields).
     pub color_or_separators: bool,
     /// Leave room for and draw the `[ OR ]` button.
@@ -92,7 +95,9 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
     } else {
         vec![false; chars.len()]
     };
-    let selected = input.active && input.select_all && !chars.is_empty();
+    let all_selected = input.active && input.select_all && !chars.is_empty();
+    let part = (input.active.then_some(input.anchor).flatten())
+        .and_then(|anchor| crate::app::editor::line::selection(input.value, input.cursor, Some(anchor)));
     let cursor = input.active.then(|| input.cursor.min(chars.len()));
 
     // ── The visible window of the value, with the cursor bar before
@@ -102,6 +107,7 @@ pub fn render_text_input(frame: &mut Frame, area: Rect, input: &TextInput) {
         if cursor == Some(i) {
             spans.push(Span::styled("│", Style::default().fg(Color::Yellow)));
         }
+        let selected = all_selected || part.is_some_and(|(from, to)| (from..to).contains(&i));
         let style = if selected {
             Style::default()
                 .fg(Color::Black)
@@ -245,6 +251,7 @@ mod tests {
                         active: true,
                         cursor,
                         select_all: false,
+                        anchor: None,
                         color_or_separators: false,
                         show_or_button: false,
                         show_clear_button: true,

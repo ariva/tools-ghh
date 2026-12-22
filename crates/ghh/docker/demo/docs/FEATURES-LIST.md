@@ -24,6 +24,7 @@ Each feature with its pictures: [docs/FEATURES.md](../../../../../docs/FEATURES.
 | [Put a forgotten change into the last commit](../../../../../docs/FEATURES.md#put-a-forgotten-change-into-the-last-commit) | `m` in staging | yes |
 | [Put a fix into the older commit it belongs to](../../../../../docs/FEATURES.md#put-a-fix-into-the-older-commit-it-belongs-to) | `A` in the commit list | yes |
 | [A message editor with vim keys and its own help](../../../../../docs/FEATURES.md#a-message-editor-with-vim-keys-and-its-own-help) | `Esc`, `i`, `cc` `yy` `p`, `Alt+↑` `Alt+↓`, `?` |  |
+| [Select a part of what you type, copy it or type over it](../../../../../docs/FEATURES.md#select-a-part-of-what-you-type-copy-it-or-type-over-it) | `Shift` + arrows, `Ctrl+A`, `Ctrl+C`, `Ctrl+X`, mouse |  |
 | [Stash your changes without leaving ghh](../../../../../docs/FEATURES.md#stash-your-changes-without-leaving-ghh) | `W` in staging | yes |
 | [Look into stashes, apply or drop them](../../../../../docs/FEATURES.md#look-into-stashes-apply-or-drop-them) | `S` or `5`, `a` `p` `d` | yes |
 | [Stage what you changed, without the new files](../../../../../docs/FEATURES.md#stage-what-you-changed-without-the-new-files) | `a` in staging, `Enter` |  |

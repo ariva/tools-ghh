@@ -739,14 +739,42 @@ pub fn offer_line(offer: &crate::app::features::input_history::Offer, width: usi
 /// after the last one), and a text longer than the field scrolls so the
 /// cursor stays in sight.
 pub fn cursor_spans(text: &str, cursor: usize, width: usize, style: Style) -> Vec<Span<'static>> {
+    cursor_spans_selecting(text, cursor, None, width, style)
+}
+
+/// Selected text of an input and of the message editor: as a selection in
+/// a pane, and not the yellow of the cursor.
+pub fn selected_style() -> Style {
+    Style::default().fg(Color::White).bg(MUTED)
+}
+
+/// `cursor_spans` for an input with a selection: the characters from
+/// `anchor` to the cursor are drawn selected.
+pub fn cursor_spans_selecting(
+    text: &str,
+    cursor: usize,
+    anchor: Option<usize>,
+    width: usize,
+    style: Style,
+) -> Vec<Span<'static>> {
     let (shown, at) = crate::app::editor::line::window(text, cursor, width);
-    let chars: Vec<char> = shown.chars().collect();
-    let before: String = chars[..at.min(chars.len())].iter().collect();
-    let under = chars.get(at).map_or(" ".to_string(), |c| c.to_string());
-    let after: String = chars.iter().skip(at + 1).collect();
-    vec![
-        Span::styled(before, style),
-        Span::styled(under, Style::default().fg(Color::Black).bg(Color::Yellow)),
-        Span::styled(after, style),
-    ]
+    // The window starts this many characters into the text.
+    let start = cursor.min(text.chars().count()) - at;
+    let selected = crate::app::editor::line::selection(text, cursor, anchor);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (index, ch) in shown.chars().chain([' ']).enumerate() {
+        let in_text = index < shown.chars().count();
+        let style = if index == at {
+            Style::default().fg(Color::Black).bg(Color::Yellow)
+        } else if selected.is_some_and(|(from, to)| (from..to).contains(&(start + index))) && in_text {
+            selected_style()
+        } else {
+            style
+        };
+        // After the last character: the cursor's own cell, when it is there.
+        if in_text || index == at {
+            spans.push(Span::styled(ch.to_string(), style));
+        }
+    }
+    spans
 }

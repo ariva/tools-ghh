@@ -9,7 +9,7 @@
 //! reset, the remote commands and the quit question use both.
 
 use crate::app::App;
-use crate::app::editor::line::{LineEdit, edit_line};
+use crate::app::editor::line::{LineEdit, edit_line_selecting};
 use crate::app::features::pins;
 use crate::app::features::undo::UndoAction;
 use crate::app::models::{ConfirmAction, Mode, StashWhat};
@@ -1103,6 +1103,30 @@ impl App {
         // The input has a history (a branch or tag name, a tag message).
         let history = crate::app::features::input_history::kind_of(choice).is_some();
         match key.code {
+            // Ctrl+C copies what is selected in the input and quits when
+            // nothing is; Ctrl+X cuts it (with a candidate of the history
+            // in the input it forgets that candidate, as before).
+            KeyCode::Char('c') | KeyCode::Char('x')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && (key.code == KeyCode::Char('c') || self.input_walk.is_none())
+                    && crate::app::editor::line::selection(
+                        choice.input.as_ref().map_or("", |(_, text)| text),
+                        choice.cursor,
+                        self.input_anchor,
+                    )
+                    .is_some() =>
+            {
+                let taken = choice.input.as_mut().and_then(|(_, text)| {
+                    crate::app::editor::line::copy_key(text, &mut choice.cursor, &mut self.input_anchor, key)
+                });
+                if key.code == KeyCode::Char('x') {
+                    choice.error = None;
+                    self.refresh_path_offer();
+                }
+                if let Some(Some(text)) = taken {
+                    self.report_copy(&text, false);
+                }
+            }
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return true,
             // A candidate of the history is in the input: back to what
             // was typed first.
@@ -1152,7 +1176,8 @@ impl App {
             // The rest edits the name: arrows, Home, End, Delete, typing.
             _ => {
                 if let Some((_, text)) = choice.input.as_mut()
-                    && edit_line(text, &mut choice.cursor, key) == LineEdit::Changed
+                    && edit_line_selecting(text, &mut choice.cursor, &mut self.input_anchor, key)
+                        == LineEdit::Changed
                 {
                     choice.error = None;
                     // Typed over a candidate: a draft of its own again.

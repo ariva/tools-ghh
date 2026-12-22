@@ -1,11 +1,121 @@
 //! Clipboard integration and paste routing. Uses `arboard` first and falls
 //! back to the common CLI tools (pbcopy/pbpaste, wl-clipboard, xclip, xsel).
+//! The tests get a clipboard of their own (`system`, the test half).
 
 use crate::app::App;
 use crate::app::models::Mode;
 use arboard::Clipboard;
-use std::io::Write;
-use std::process::{Command, Stdio};
+
+/// The clipboard of the machine.
+#[cfg(not(test))]
+mod system {
+    use arboard::Clipboard;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    /// `None` when the clipboard cannot be opened (no display).
+    pub(super) fn open() -> Option<Clipboard> {
+        Clipboard::new().ok()
+    }
+
+    pub(super) fn read() -> Option<String> {
+        if let Ok(mut clipboard) = Clipboard::new()
+            && let Ok(text) = clipboard.get_text()
+            && !text.is_empty()
+        {
+            return Some(text);
+        }
+
+        let commands: [(&str, &[&str]); 4] = [
+            ("pbpaste", &[]),
+            ("wl-paste", &["-n"]),
+            ("xclip", &["-selection", "clipboard", "-o"]),
+            ("xsel", &["--clipboard", "--output"]),
+        ];
+
+        for (program, args) in commands {
+            let output = match Command::new(program).args(args).output() {
+                Ok(output) => output,
+                Err(_) => continue,
+            };
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout).into_owned();
+                return Some(text);
+            }
+        }
+        None
+    }
+
+    /// `handle` is kept open for the next copy.
+    pub(super) fn write(handle: &mut Option<Clipboard>, text: &str) -> bool {
+        if handle.is_none() {
+            *handle = open();
+        }
+        if let Some(clipboard) = handle.as_mut()
+            && clipboard.set_text(text).is_ok()
+        {
+            return true;
+        }
+
+        let commands: [(&str, &[&str]); 4] = [
+            ("pbcopy", &[]),
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+        for (program, args) in commands {
+            let Ok(mut child) = Command::new(program)
+                .args(args)
+                .stdin(Stdio::piped())
+                .spawn()
+            else {
+                continue;
+            };
+            if child
+                .stdin
+                .as_mut()
+                .is_some_and(|stdin| stdin.write_all(text.as_bytes()).is_ok())
+                && child.wait().is_ok_and(|status| status.success())
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// What the tests have in place of the clipboard of the machine: a text
+/// per thread, so per test. The real one is shared by every test that
+/// runs at the same moment, and it is the user's: a test run must not
+/// overwrite what they copied. On macOS it also ended the test run now
+/// and then (AppKit, used from many threads at once, crashes).
+#[cfg(test)]
+mod system {
+    use arboard::Clipboard;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn open() -> Option<Clipboard> {
+        None
+    }
+
+    pub(super) fn read() -> Option<String> {
+        TEXT.with(|text| text.borrow().clone())
+    }
+
+    pub(super) fn write(_handle: &mut Option<Clipboard>, text: &str) -> bool {
+        TEXT.with(|kept| *kept.borrow_mut() = Some(text.to_string()));
+        true
+    }
+}
+
+/// The clipboard handle an `App` starts with.
+pub(crate) fn open_clipboard() -> Option<Clipboard> {
+    system::open()
+}
 
 impl App {
     /// Puts pasted text into the text field of the current mode. Does
@@ -127,70 +237,14 @@ impl App {
     /// The clipboard text: `arboard` first, then the first CLI tool that
     /// runs successfully. `None` when nothing could be read.
     pub(crate) fn read_clipboard_text() -> Option<String> {
-        if let Ok(mut clipboard) = Clipboard::new()
-            && let Ok(text) = clipboard.get_text()
-            && !text.is_empty()
-        {
-            return Some(text);
-        }
-
-        let commands: [(&str, &[&str]); 4] = [
-            ("pbpaste", &[]),
-            ("wl-paste", &["-n"]),
-            ("xclip", &["-selection", "clipboard", "-o"]),
-            ("xsel", &["--clipboard", "--output"]),
-        ];
-
-        for (program, args) in commands {
-            let output = match Command::new(program).args(args).output() {
-                Ok(output) => output,
-                Err(_) => continue,
-            };
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout).into_owned();
-                return Some(text);
-            }
-        }
-        None
+        system::read()
     }
 
     /// Copies `text` to the clipboard: `arboard` first (the handle is kept
     /// in `self.clipboard` for the next copy), then the CLI tools.
     /// Returns `false` when every way failed.
     pub(crate) fn write_clipboard_text(&mut self, text: &str) -> bool {
-        if self.clipboard.is_none() {
-            self.clipboard = Clipboard::new().ok();
-        }
-        if let Some(clipboard) = self.clipboard.as_mut()
-            && clipboard.set_text(text).is_ok()
-        {
-            return true;
-        }
-
-        let commands: [(&str, &[&str]); 4] = [
-            ("pbcopy", &[]),
-            ("wl-copy", &[]),
-            ("xclip", &["-selection", "clipboard"]),
-            ("xsel", &["--clipboard", "--input"]),
-        ];
-        for (program, args) in commands {
-            let Ok(mut child) = Command::new(program)
-                .args(args)
-                .stdin(Stdio::piped())
-                .spawn()
-            else {
-                continue;
-            };
-            if child
-                .stdin
-                .as_mut()
-                .is_some_and(|stdin| stdin.write_all(text.as_bytes()).is_ok())
-                && child.wait().is_ok_and(|status| status.success())
-            {
-                return true;
-            }
-        }
-        false
+        system::write(&mut self.clipboard, text)
     }
 }
 
@@ -274,6 +328,23 @@ mod tests {
         assert!(editor.insert_mode);
         assert_eq!(editor.lines.len(), before + 1);
         assert!(editor.lines.join("\n").contains("first\nsecond"));
+    }
+
+    /// What is copied in a test stays in the test: it is read back there,
+    /// and another test (another thread) does not see it.
+    #[test]
+    fn tests_copy_and_paste_through_a_clipboard_of_their_own() {
+        let mut app = app_with(linear(3), "paste-own-clipboard");
+        assert!(app.clipboard.is_none(), "the clipboard of the machine is not opened");
+        assert_eq!(crate::app::App::read_clipboard_text(), None, "empty at the start");
+        assert!(app.write_clipboard_text("kept here"));
+        assert!(app.clipboard.is_none());
+        let elsewhere = std::thread::spawn(crate::app::App::read_clipboard_text).join().unwrap();
+        assert_eq!(elsewhere, None);
+
+        press(&mut app, KeyCode::Char('/'));
+        app.paste_from_clipboard();
+        assert_eq!(app.search.value(app.search.field), "kept here");
     }
 
     /// Ctrl+V in the commit list is no paste: there is nowhere to paste

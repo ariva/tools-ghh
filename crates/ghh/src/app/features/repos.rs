@@ -1108,7 +1108,7 @@ mod tests {
         press(&mut app, KeyCode::Char('2'));
         let said = status(&app).to_string();
         let full = format!("Copied: {}", two.join("two.txt").display());
-        assert!(said == full || said == "Clipboard copy unavailable.", "{said}");
+        assert_eq!(said, full);
 
         // `/` there and on the changes: the find bars of every view.
         press(&mut app, KeyCode::Char('/'));

@@ -76,6 +76,9 @@ cargo test -p tool-ghh -- --nocapture   # with output
 Tests that need a repository create one in a temp directory and remove
 it; none touches the repository you are working in. Tests that need a
 screen render into ratatui's test backend, so no terminal is required.
+No test reads or writes the clipboard of the machine: under `cfg(test)`
+`app/input/clipboard.rs` keeps the copied text per test thread. What you
+copied stays yours, and a copy in one test is not seen by another.
 
 `just coverage` prints the covered lines per file and writes
 `target/coverage/tarpaulin-report.html`. It needs a current
@@ -287,8 +290,7 @@ When CI fails and `just check` does not:
   gives the tests a temp folder as macOS has it: long, and behind a link
   (`/var` is `/private/var` there). A test that never calls `set_screen`
   gets 80 x 24 (`app/layout.rs`), never the terminal the tests run in; a
-  test of the clipboard must accept "unavailable"; a path that ghh made
-  real is compared with `canonicalize()` of the test's folder.
+  path that ghh made real is compared with `canonicalize()` of the test's folder.
 - `just check-ci` runs lint and tests in `crates/ghh/docker/ci/`: the
   Ubuntu of the runner with the newest git, which is newer than most
   desks have and has refused what older ones took.

@@ -916,11 +916,9 @@ mod tests {
             });
         };
         let entries = |app: &App| app.context_menu.as_ref().map(|menu| menu.actions.clone()).unwrap_or_default();
-        // What the status line says after a copy (no clipboard on a
-        // machine without a display).
+        // What the status line says after a copy.
         let said = |app: &App, copied: &str| {
-            let status = app.status_message.clone().unwrap_or_default();
-            assert!(status == copied || status == "Clipboard copy unavailable.", "{status:?}");
+            assert_eq!(app.status_message.as_deref(), Some(copied));
         };
 
         // ── A message editor ──

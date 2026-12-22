@@ -251,37 +251,80 @@ request as the subject of the commit.
 Bump `version` once, in `[workspace.package]` of the root `Cargo.toml`.
 `ghh --version` shows it together with the commit hash and build date.
 
-A pushed tag `release-vX.Y.Z` starts `.github/workflows/release.yml`. It
-builds ghh for Linux (x86_64 and arm64, static: musl) and macOS (Apple
-silicon and Intel), and puts the tarballs with `SHA256SUMS` on the GitHub
-release of that tag. The release is made there when it does not exist,
-with the section `## vX.Y.Z` of `CHANGES.md` as its text, so that section
-comes before the tag. The tag must name the version of `Cargo.toml`.
+A pushed tag `release-vX.Y.Z` starts `.github/workflows/release.yml`.
+Its jobs, each only when the one before passed:
+
+| Job | What |
+|---|---|
+| `verify` | the tag names the version of `Cargo.toml`, and `CHANGES.md` has the section `## vX.Y.Z`; seconds |
+| `check` | lint and tests as `ci.yml` runs them, on Linux and macOS |
+| `build` | ghh for Linux (x86_64 and arm64, static: musl) and macOS (Apple silicon and Intel) |
+| `publish` | the tarballs with `SHA256SUMS` on the GitHub release of the tag, made as a **pre-release** with the section of `CHANGES.md` as its text |
+| `homebrew` | the formula written, checked, pushed to the tap (below) |
+| `brew-install` | `brew install` from the tap on macOS (Apple silicon and Intel) and Linux |
+| `promote` | the pre-release becomes the latest release |
+
+The files of a pre-release are public, but `releases/latest`, which
+`install.sh` reads, gives the release before it until `promote` ran. So a
+run that failed has put nothing in front of the users of `install.sh`: mend
+the cause and choose "Re-run failed jobs" (`gh run rerun --failed`), or,
+when the fix is a commit, delete the pre-release with its tag
+(`gh release delete release-vX.Y.Z --cleanup-tag`) and tag again. One gap
+is left: the tap has the new formula before `promote`, because
+`brew-install` must read the real tap; when that job fails, users of
+Homebrew have the new version already. A release that exists when
+`publish` runs (made by hand) is left as it is, pre-release or not.
+
+**Release candidates.** A tag `release-vX.Y.Z-rc.N` runs all of it to try a
+release, most of all after a change of `release.yml`. The version of
+`Cargo.toml` stays `X.Y.Z` (`ghh --version` of a candidate says `X.Y.Z`,
+the commit hash tells it apart), and the tag of the release can sit on the
+commit of the last candidate. Two differences: the formula is `ghh-rc`
+(`brew install ariva/tap/ghh-rc`; it conflicts with `ghh`, both install the
+same binary), and there is no `promote`: a candidate stays a pre-release.
+A release writes `ghh-rc` too, with its own binaries, so nobody stays on a
+candidate. Candidates are removed by hand:
+`gh release delete release-vX.Y.Z-rc.N --cleanup-tag`.
 
 `install.sh` reads those files from the latest release
 (`crates/ghh/tests/install_script.rs` runs it against a made-up one).
 
 The same workflow then brings the Homebrew formula up to date:
 `.github/homebrew/render.sh` fills `.github/homebrew/ghh.rb.tmpl` with the
-version and the four sums of `SHA256SUMS`, `brew style` and `brew audit`
-check it (in a tap made for the check, which `brew trust` must name first:
-Homebrew loads no formula of a tap it does not trust), and it is pushed to
+version and the four sums of `SHA256SUMS` (`render.sh --rc` writes
+`ghh-rc`), `brew style` and `brew audit` check it (in a tap made for the
+check, which `brew trust` must name first: Homebrew loads no formula of a
+tap it does not trust), and it is pushed to
 [ariva/homebrew-tap](https://github.com/ariva/homebrew-tap) as
-`Formula/ghh.rb`; `brew install ariva/tap/ghh` is then run on macOS (Apple
-silicon and Intel) and on Linux. The push needs the repository secret
-`HOMEBREW_TAP_TOKEN`, a fine-grained token that may write the contents of
-`ariva/homebrew-tap` and nothing else; without it the formula is only
-checked. A formula is tried before a release with a third argument of
-`render.sh`: a `file://` folder that holds the tarballs.
+`Formula/ghh.rb` and `Formula/ghh-rc.rb`; `brew install ariva/tap/ghh` is
+then run on macOS (Apple silicon and Intel) and on Linux. The push needs
+the repository secret `HOMEBREW_TAP_TOKEN`, a fine-grained token that may
+write the contents of `ariva/homebrew-tap` and nothing else; without it
+the formula is only checked, and the release is promoted all the same. A
+formula is tried before a release with a third argument of `render.sh`: a
+`file://` folder that holds the tarballs.
 
-Started by hand under Actions, the workflow only builds: the tarballs are
-artifacts of that run, to try before a tag. `just release-static` builds
+Started by hand under Actions, the workflow only builds (no `check`, no
+release): the tarballs are artifacts of that run, to try before a tag. `just release-static` builds
 the Linux x86_64 one here. That binary uses mimalloc (`main.rs`): with
 musl's own allocator a large repository loads half again as slowly.
 
-`.github/workflows/ci.yml` runs what `just check` runs, on Linux and
-macOS, for every push to `main`, every pull request and every push to a
-branch named `ci-…`.
+`.github/workflows/ci.yml` runs what `just check` runs, on Linux, for
+every push to `main` and every pull request. A new push to a pull request
+stops the run of the push before it. The compiled dependencies are kept
+between runs (one cache for a `Cargo.lock` and a compiler; a pull request
+reads what `main` wrote).
+
+macOS is not part of that: it takes twice the time of Linux, and a private
+repository pays ten Linux minutes for one of macOS. It runs:
+
+- by hand, on any branch: Actions, `ci`, "Run workflow", tick `all`
+  (`gh workflow run ci -f all=true --ref <branch>`);
+- in every release and release candidate, before anything is built.
+
+So a fault that shows on macOS alone is found there, not at the pull
+request: start the run by hand for a change that touches paths, temp
+folders, the clipboard or the terminal.
 
 It does not run when nothing but documents changed: `docs/`, `README.md`,
 `CHANGES.md`, `LICENSE`, the pull request template. `docs/FAQ.md` is the
@@ -305,7 +348,8 @@ When CI fails and `just check` does not:
   desks have and has refused what older ones took.
 - The rest of macOS cannot be imitated on Linux: its file system does not
   tell `A.txt` from `a.txt`, its libc has other signatures. Push the fix
-  to a branch `ci-…` and read its run: `gh run watch`. `run` of the test
+  to a branch, start `ci` there with `all` (above) and read its run:
+  `gh run watch`. `run` of the test
   helpers (`git/refs.rs`) prints what git said, so the log has the reason.
 
 ## Troubleshooting

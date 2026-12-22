@@ -1,9 +1,10 @@
 # Written by .github/homebrew/render.sh at every release of ghh
 # (https://github.com/ariva/tools-ghh, workflow release.yml). Do not edit
 # here: the next release replaces the file.
-class Ghh < Formula
+class @CLASS@ < Formula
   desc "Terminal UI for browsing and rewriting Git history"
   homepage "https://github.com/ariva/tools-ghh"
+@RC_VERSION@
   license "MIT"
 
   on_macos do
@@ -27,6 +28,7 @@ class Ghh < Formula
       sha256 "@SHA_x86_64-unknown-linux-musl@"
     end
   end
+@RC_CONFLICT@
 
   # No dependency on git, which ghh needs at run time: who browses a
   # repository has one, and on Linux a dependency would make Homebrew
@@ -37,6 +39,7 @@ class Ghh < Formula
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/ghh --version")
+    # A release candidate (ghh-rc) is X.Y.Z-rc.N here; its binary says X.Y.Z.
+    assert_match version.to_s.sub(/-rc\.\d+\z/, ""), shell_output("#{bin}/ghh --version")
   end
 end

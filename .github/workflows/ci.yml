@@ -1,7 +1,11 @@
-# What `just check` runs, on Linux and macOS, for every push to `main`, every
-# pull request and every push to a branch named `ci-…` (to try a fix of this
-# file or of a test that fails only here). The Linux half can be run at a
-# desk: `just check-ci`.
+# What `just check` runs, on Linux, for every push to `main` and every pull
+# request. That can be run at a desk: `just check-ci`.
+#
+# macOS runs only when asked for, it takes twice the time of Linux and is
+# billed tenfold in a private repository: by hand (Actions, "Run workflow",
+# any branch, tick "all"), from release.yml before anything is built, and
+# every Sunday on `main`. A fault that shows on macOS alone is therefore
+# found there, not at the pull request.
 #
 # Not for a push or a pull request that changes nothing but documents: the
 # lists of `paths` below. `docs/FAQ.md` is the exception, it is compiled into
@@ -14,7 +18,7 @@ name: ci
 
 on:
   push:
-    branches: [main, "ci-*"]
+    branches: [main]
     paths:
       - "**"
       - "!docs/**"
@@ -32,6 +36,31 @@ on:
       - "!LICENSE"
       - "!.github/pull_request_template.md"
       - "docs/FAQ.md"
+  # Linux and macOS once a week, changes or not: what the week merged, and
+  # what a new image of the runners broke. Only on `main`; GitHub switches a
+  # schedule off after 60 days without activity in a public repository.
+  schedule:
+    - cron: "0 3 * * 0" # Sundays 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      all:
+        description: "all: macOS too"
+        type: boolean
+        default: false
+  # release.yml, with `all`.
+  workflow_call:
+    inputs:
+      all:
+        type: boolean
+        default: false
+
+# A new push to a pull request or a branch stops the run of the push before
+# it. Never on `main`: every commit there keeps its own result, so each run
+# is a group of its own (in a shared group a waiting run is dropped for the
+# next one, also without `cancel-in-progress`).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -41,10 +70,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((inputs.all || github.event_name == 'schedule') && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # The dependencies, downloaded and compiled: without them every run
+      # builds libgit2 and the rest from nothing. Written once for a
+      # Cargo.lock and a compiler; a pull request reads what `main` wrote.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: check-${{ runner.os }}-${{ runner.arch }}-
       # rust-toolchain.toml names the version; rustup fetches it on first use.
       - run: rustup component add clippy
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

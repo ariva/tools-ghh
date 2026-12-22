@@ -1,13 +1,27 @@
-# The binaries of a release. A pushed tag `release-vX.Y.Z` builds them and
-# puts them, with SHA256SUMS, on the GitHub release of that tag (made here
-# from the section of CHANGES.md when it does not exist yet). install.sh
-# reads these files.
+# The binaries of a release. A pushed tag `release-vX.Y.Z` is checked first
+# (`verify`: the tag names the version of Cargo.toml, CHANGES.md has its
+# section; `check`: ci.yml on Linux and macOS). Then the binaries are built
+# and put, with SHA256SUMS, on the GitHub release of that tag, made here
+# from the section of CHANGES.md as a PRE-RELEASE: its files are public, but
+# `releases/latest`, which install.sh reads, still gives the release before.
 #
 # Then the Homebrew formula: written from SHA256SUMS, checked, pushed to
 # ariva/homebrew-tap and installed from there on macOS and Linux. The push
 # needs the secret HOMEBREW_TAP_TOKEN (a fine-grained token, contents write
 # on ariva/homebrew-tap only); without it the formula is only checked, and
 # .github/homebrew/render.sh says how to push it by hand.
+#
+# Last, `promote` makes the pre-release the latest release: only when every
+# job before it passed. A run that failed leaves a pre-release; after
+# "Re-run failed jobs" passed it is promoted. Known gap: the tap has the
+# formula before `promote`, because `brew-install` must read the real tap.
+#
+# A release candidate is a tag `release-vX.Y.Z-rc.N`; the version of
+# Cargo.toml stays X.Y.Z. All of the above runs, with two differences: the
+# formula is `ghh-rc` (`brew install ariva/tap/ghh-rc`), and there is no
+# `promote`, it stays a pre-release. A release writes `ghh-rc` too, so that
+# nobody stays on a candidate. Candidates are removed by hand:
+# `gh release delete release-vX.Y.Z-rc.N --cleanup-tag`.
 #
 # Started by hand (Actions, "Run workflow") it only builds: the tarballs are
 # then artifacts of the run, to try before a tag is pushed.
@@ -22,7 +36,50 @@ permissions:
   contents: read
 
 jobs:
+  # Seconds, before the minutes of the jobs below are spent.
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      # X.Y.Z of Cargo.toml: in the names of the tarballs, in `ghh --version`.
+      version: ${{ steps.tag.outputs.version }}
+      # "true" for a tag release-vX.Y.Z-rc.N.
+      candidate: ${{ steps.tag.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag, version and release notes agree
+        id: tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          candidate=false
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [[ $GITHUB_REF_NAME =~ ^release-v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]] \
+              || { echo "::error::tag $GITHUB_REF_NAME is neither release-vX.Y.Z nor release-vX.Y.Z-rc.N"; exit 1; }
+            # A tag that names another version than Cargo.toml is a mistake.
+            [ "${BASH_REMATCH[1]}" = "$version" ] \
+              || { echo "::error::tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+            [ -z "${BASH_REMATCH[2]}" ] || candidate=true
+            # The text of the release is this section.
+            grep -q "^## v$version " CHANGES.md \
+              || { echo "::error::CHANGES.md has no section '## v$version '"; exit 1; }
+          fi
+          echo "version=$version candidate=$candidate"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+
+  # Lint and tests on Linux and macOS: ci.yml leaves macOS out for a pull
+  # request, a release is where it must pass. Not for a run by hand, which
+  # only builds.
+  check:
+    needs: verify
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+    with:
+      all: true
+
   build:
+    needs: [verify, check]
+    # `check` is skipped in a run by hand, and a skipped job would skip this one.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -42,12 +99,7 @@ jobs:
       - run: cargo build --release --locked -p tool-ghh --target ${{ matrix.target }}
       - name: Tarball
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          # A tag that names another version than Cargo.toml is a mistake.
-          case "$GITHUB_REF" in
-            refs/tags/*) [ "$GITHUB_REF_NAME" = "release-v$version" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version" >&2; exit 1; } ;;
-          esac
-          name=ghh-$version-${{ matrix.target }}
+          name=ghh-${{ needs.verify.outputs.version }}-${{ matrix.target }}
           mkdir -p dist/$name
           cp target/${{ matrix.target }}/release/ghh README.md LICENSE dist/$name/
           tar -C dist -czf dist/$name.tar.gz $name
@@ -58,14 +110,16 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    # `!cancelled()`: `check` is among the jobs before `build`, see there.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' }}
+    needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.verify.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -75,14 +129,17 @@ jobs:
       - run: cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
       - name: Release
         run: |
-          version=${TAG#release-v}
-          # The section of this version in CHANGES.md, without its heading.
-          awk -v v="## v$version " 'index($0, v) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGES.md > notes.md
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "release v$version" --notes-file notes.md
+          # The section of this version in CHANGES.md, without its heading;
+          # a candidate has the section of its release.
+          awk -v v="## v$VERSION " 'index($0, v) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGES.md > notes.md
+          # A pre-release until `promote`. One that exists (this run again,
+          # or made by hand) is left as it is.
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --verify-tag --prerelease --title "release v${TAG#release-v}" --notes-file notes.md
           gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber
 
   homebrew:
-    needs: publish
+    needs: [verify, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     # One push to the tap at a time.
     concurrency: homebrew-tap
@@ -90,15 +147,21 @@ jobs:
       in_tap: ${{ steps.push.outputs.in_tap }}
     env:
       TAG: ${{ github.ref_name }}
+      CANDIDATE: ${{ needs.verify.outputs.candidate }}
     steps:
       - uses: actions/checkout@v7
       - name: Formula
         run: |
-          version=${TAG#release-v}
+          # X.Y.Z, or X.Y.Z-rc.N for a candidate.
+          full=${TAG#release-v}
           # The sums as a user's brew gets the tarballs: from the public address.
           curl -fsSL --retry 3 -o SHA256SUMS "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
-          .github/homebrew/render.sh "$version" SHA256SUMS > ghh.rb
-          cat ghh.rb
+          # A candidate is `ghh-rc` alone; a release is `ghh`, and `ghh-rc`
+          # with the same binaries.
+          mkdir formulas
+          [ "$CANDIDATE" = true ] || .github/homebrew/render.sh "$full" SHA256SUMS > formulas/ghh.rb
+          .github/homebrew/render.sh --rc "$full" SHA256SUMS > formulas/ghh-rc.rb
+          tail -n +1 formulas/*.rb
       - name: Check the formula
         env:
           HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
@@ -108,21 +171,26 @@ jobs:
           # brew checks a formula only inside a tap, and a tap is a git repository.
           tap="$(brew --repository)/Library/Taps/local/homebrew-ghh-verify"
           mkdir -p "$tap/Formula"
-          cp ghh.rb "$tap/Formula/ghh.rb"
+          cp formulas/*.rb "$tap/Formula/"
           git -C "$tap" init -q
           git -C "$tap" add -A
           git -C "$tap" -c user.name=check -c user.email=check@example.com commit -q -m formula
           # Homebrew (6.0 and later) loads a formula of a tap that is not its
           # own only when the tap is trusted; the audit refuses without this.
           brew trust local/ghh-verify
+          # `ghh-rc` names ariva/tap/ghh as the formula it conflicts with,
+          # and the audit loads that one.
+          brew tap ariva/tap
+          brew trust ariva/tap
           brew style local/ghh-verify
-          brew audit --strict --online --formula local/ghh-verify/ghh
+          for formula in formulas/*.rb; do
+            brew audit --strict --online --formula "local/ghh-verify/$(basename "$formula" .rb)"
+          done
       - name: Push to the tap
         id: push
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          version=${TAG#release-v}
           if [ -z "$TAP_TOKEN" ]; then
             echo "::warning::no secret HOMEBREW_TAP_TOKEN: the formula is not pushed to ariva/homebrew-tap (by hand: .github/homebrew/render.sh)"
             exit 0
@@ -132,20 +200,39 @@ jobs:
           # The branch brew reads; made here when the tap has no commit yet.
           git switch -q main 2>/dev/null || git switch -q -c main
           mkdir -p Formula
-          cp ../ghh.rb Formula/ghh.rb
-          git add Formula/ghh.rb
+          # A formula in the tap only moves forward: the failed jobs of an
+          # older tag, run again after a newer one is out, must not put the
+          # older binaries back. The version in the tap is in its addresses.
+          # For `sort -V` a `~` comes before the end: X.Y.Z~rc.N before X.Y.Z.
+          full=${TAG#release-v}
+          tested=ghh.rb
+          [ "$CANDIDATE" = true ] && tested=ghh-rc.rb
+          in_tap=true
+          for new in ../formulas/*.rb; do
+            name=$(basename "$new")
+            have=$(sed -n 's|.*/releases/download/release-v\([^/]*\)/.*|\1|p' "Formula/$name" 2>/dev/null | head -n 1)
+            newest=$(printf '%s\n' "${have/-rc./~rc.}" "${full/-rc./~rc.}" | sort -V | tail -n 1)
+            if [ "$newest" != "${full/-rc./~rc.}" ]; then
+              echo "::notice::$name of the tap is $have, newer than $full: left as it is"
+              # `brew-install` would test binaries that are not of this run.
+              [ "$name" = "$tested" ] && in_tap=false
+              continue
+            fi
+            cp "$new" "Formula/$name"
+          done
+          git add Formula
           # The same release run again changes nothing.
           if ! git diff --cached --quiet; then
             git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -q -m "ghh $version"
+              commit -q -m "ghh ${TAG#release-v}"
             git push -q origin main
           fi
-          echo "in_tap=true" >> "$GITHUB_OUTPUT"
+          echo "in_tap=$in_tap" >> "$GITHUB_OUTPUT"
 
   # What a user does, on the machines Homebrew runs on.
   brew-install:
-    needs: homebrew
-    if: needs.homebrew.outputs.in_tap == 'true'
+    needs: [verify, homebrew]
+    if: ${{ !cancelled() && needs.homebrew.result == 'success' && needs.homebrew.outputs.in_tap == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,12 +240,63 @@ jobs:
         os: [macos-latest, macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     env:
-      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      FORMULA: ariva/tap/${{ needs.verify.outputs.candidate == 'true' && 'ghh-rc' || 'ghh' }}
     steps:
       - run: |
           # The Linux runner has Homebrew, but not on the PATH.
           [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          brew install ariva/tap/ghh
-          brew test ariva/tap/ghh
+          brew install "$FORMULA"
+          brew test "$FORMULA"
           ghh --version
-          ghh --version | grep -qF "Version: ${TAG#release-v}"
+          ghh --version | grep -qF "Version: $VERSION"
+          # The binary of this run and no other: the candidates of a version
+          # all say X.Y.Z and share `ghh-rc`, and a later tag can have
+          # written the tap in between. The hash is that of the commit built.
+          hash=$(ghh --version | sed -n 's/^Build hash: \([0-9a-f]*\).*/\1/p')
+          case "$GITHUB_SHA" in
+            "${hash:-none}"*) ;;
+            *) echo "::error::installed build $hash, this run built $GITHUB_SHA"; exit 1 ;;
+          esac
+
+  # The pre-release becomes the latest release: install.sh gives it from
+  # here on. Not for a candidate. Without the token, or when the tap has a
+  # newer formula already, `brew-install` was skipped: the release is good
+  # all the same.
+  promote:
+    needs: [verify, homebrew, brew-install]
+    if: >-
+      ${{ !cancelled() && needs.verify.outputs.candidate == 'false'
+      && needs.homebrew.result == 'success'
+      && (needs.brew-install.result == 'success' || needs.brew-install.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    # One at a time: two releases must not both read the same "latest".
+    concurrency: release-promote
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - run: |
+          # "Latest" only moves forward: the failed jobs of an older release,
+          # run again after a newer one is out, must not put the older one
+          # in front of install.sh again.
+          # No latest release at all is an answer (404); any other failure
+          # is not, and must not be read as "nothing newer is out".
+          if answer=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name 2>&1); then
+            latest=$answer
+          elif grep -q 'HTTP 404' <<<"$answer"; then
+            latest=
+          else
+            echo "::error::latest release not read: $answer"
+            exit 1
+          fi
+          newest=$(printf '%s\n' "$latest" "$TAG" | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then
+            gh release edit "$TAG" --prerelease=false --latest
+          else
+            echo "::notice::$latest is newer and stays the latest release"
+            gh release edit "$TAG" --prerelease=false --latest=false
+          fi

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # The Homebrew formula of a release, on standard output.
 #
-#   render.sh VERSION SHA256SUMS [BASE_URL]
+#   render.sh [--rc] VERSION SHA256SUMS [BASE_URL]
 #
-#   VERSION     X.Y.Z, as in Cargo.toml
+#   --rc        the formula `ghh-rc` (release candidates) and not `ghh`. It
+#               installs the same binary, so it conflicts with `ghh`.
+#   VERSION     X.Y.Z, as in Cargo.toml; with --rc also X.Y.Z-rc.N, the tag
+#               of a candidate without `release-v`. The tarballs carry
+#               X.Y.Z in their names either way.
 #   SHA256SUMS  the file the release workflow writes: `<sum>  <tarball>` a line
 #   BASE_URL    where the tarballs are; default: the GitHub release of that
 #               version. Another one (file:///…) is for trying a formula
@@ -12,16 +16,41 @@
 # By hand, when the workflow could not push (no token):
 #   curl -fsSLO https://github.com/ariva/tools-ghh/releases/download/release-vX.Y.Z/SHA256SUMS
 #   .github/homebrew/render.sh X.Y.Z SHA256SUMS > ../homebrew-tap/Formula/ghh.rb
+#   .github/homebrew/render.sh --rc X.Y.Z SHA256SUMS > ../homebrew-tap/Formula/ghh-rc.rb
 set -euo pipefail
 
-version=${1:?usage: render.sh VERSION SHA256SUMS [BASE_URL]}
-sums=${2:?usage: render.sh VERSION SHA256SUMS [BASE_URL]}
-base=${3:-https://github.com/ariva/tools-ghh/releases/download/release-v$version}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $version" >&2; exit 2; }
+usage='usage: render.sh [--rc] VERSION SHA256SUMS [BASE_URL]'
+rc=false
+if [ "${1:-}" = --rc ]; then
+    rc=true
+    shift
+fi
+full=${1:?$usage}
+sums=${2:?$usage}
+base=${3:-https://github.com/ariva/tools-ghh/releases/download/release-v$full}
+# The version of the binary and of the tarballs: without the candidate part.
+version=${full%-rc.*}
+if $rc; then
+    [[ $full =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "not a version: $full" >&2; exit 2; }
+else
+    [[ $full =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $full (a candidate needs --rc)" >&2; exit 2; }
+fi
 [ -f "$sums" ] || { echo "no file: $sums" >&2; exit 2; }
 
 here=$(cd "$(dirname "$0")" && pwd)
 formula=$(sed -e "s|@BASE@|$base|g" -e "s|@VERSION@|$version|g" "$here/ghh.rb.tmpl")
+class=Ghh rc_version='' rc_conflict=''
+if $rc; then
+    class=GhhRc
+    # brew reads X.Y.Z from the address; a candidate must say which one it
+    # is, or `brew upgrade` sees no difference between two of them. Not for
+    # a release: brew audit refuses a version the address gives already.
+    [ "$full" = "$version" ] || rc_version=$'\n'"  version \"$full\""
+    rc_conflict=$'\n\n'"  conflicts_with \"ariva/tap/ghh\", because: \"both install the ghh binary\""
+fi
+formula=${formula//@CLASS@/$class}
+formula=${formula//$'\n'@RC_VERSION@/$rc_version}
+formula=${formula//$'\n'@RC_CONFLICT@/$rc_conflict}
 for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
     # A tarball that is missing from the sums must stop the release, not
     # reach the tap as a formula that cannot install.

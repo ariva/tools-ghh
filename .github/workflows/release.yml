@@ -112,6 +112,9 @@ jobs:
           git -C "$tap" init -q
           git -C "$tap" add -A
           git -C "$tap" -c user.name=check -c user.email=check@example.com commit -q -m formula
+          # Homebrew (6.0 and later) loads a formula of a tap that is not its
+          # own only when the tap is trusted; the audit refuses without this.
+          brew trust local/ghh-verify
           brew style local/ghh-verify
           brew audit --strict --online --formula local/ghh-verify/ghh
       - name: Push to the tap

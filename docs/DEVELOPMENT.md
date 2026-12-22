@@ -261,7 +261,8 @@ comes before the tag. The tag must name the version of `Cargo.toml`.
 The same workflow then brings the Homebrew formula up to date:
 `.github/homebrew/render.sh` fills `.github/homebrew/ghh.rb.tmpl` with the
 version and the four sums of `SHA256SUMS`, `brew style` and `brew audit`
-check it, and it is pushed to
+check it (in a tap made for the check, which `brew trust` must name first:
+Homebrew loads no formula of a tap it does not trust), and it is pushed to
 [ariva/homebrew-tap](https://github.com/ariva/homebrew-tap) as
 `Formula/ghh.rb`; `brew install ariva/tap/ghh` is then run on macOS (Apple
 silicon and Intel) and on Linux. The push needs the repository secret

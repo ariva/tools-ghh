@@ -7,7 +7,7 @@ Compare, reflog and repositories views, reworked branches views, a conflict edit
 
 - ` 7` Breaking Changes
 - `41` New Features
-- `14` Fixes
+- `15` Fixes
 - ` 3` Performance
 - `13` Other
 
@@ -64,6 +64,7 @@ Compare, reflog and repositories views, reworked branches views, a conflict edit
 - Add setting `cherry_pick_committer` (a3e7bc0)
 
 ### Fixes
+- List a tag and a branch of the same name by their plain names so the tag can be pushed (b015ec7)
 - Add possibility to copy/paste text in the message editor (30e2195)
 - Make suggestions mouse clickable (0844d6b)
 - Fix input held by crossterm, and a main thread that stood still after half an escape sequence (#2) (d89e9df)

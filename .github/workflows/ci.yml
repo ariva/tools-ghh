@@ -2,12 +2,36 @@
 # pull request and every push to a branch named `ci-…` (to try a fix of this
 # file or of a test that fails only here). The Linux half can be run at a
 # desk: `just check-ci`.
+#
+# Not for a push or a pull request that changes nothing but documents: the
+# lists of `paths` below. `docs/FAQ.md` is the exception, it is compiled into
+# the binary. Tests read other documents too (`README.md` and `docs/*.md`
+# for the headings the features list links to, `docs/SETTINGS.md`,
+# `docs/FEATURES.md`, the pictures of `docs/assets/features/`): a fault
+# brought in by a change of documents alone shows at the next change of code.
+# The two lists must stay the same.
 name: ci
 
 on:
   push:
     branches: [main, "ci-*"]
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!README.md"
+      - "!CHANGES.md"
+      - "!LICENSE"
+      - "!.github/pull_request_template.md"
+      - "docs/FAQ.md"
   pull_request:
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!README.md"
+      - "!CHANGES.md"
+      - "!LICENSE"
+      - "!.github/pull_request_template.md"
+      - "docs/FAQ.md"
 
 permissions:
   contents: read

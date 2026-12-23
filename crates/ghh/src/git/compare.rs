@@ -289,6 +289,7 @@ mod tests {
     use super::*;
     use crate::git::ref_hash;
     use crate::git::refs::testing::{repo, run};
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     /// `main` got a file after `topic` left it; `topic` has two commits.

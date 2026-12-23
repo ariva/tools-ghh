@@ -148,7 +148,7 @@ impl App {
     /// The rows of the "More Information" group: label and value.
     fn option_infos(&self) -> Vec<(&'static str, String)> {
         let (global, repo, local) = self.settings.paths();
-        let canonical = (self.repo_path.canonicalize()).unwrap_or_else(|_| self.repo_path.clone());
+        let canonical = crate::git::real_path(&self.repo_path).unwrap_or_else(|_| self.repo_path.clone());
         vec![
             ("Settings file", global.display().to_string()),
             (

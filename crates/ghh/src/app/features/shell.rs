@@ -672,6 +672,7 @@ mod tests {
     use super::*;
     use crate::app::features::commit_list::testing::{app_with, linear};
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -682,6 +683,7 @@ mod tests {
         app.process_key(key(code, KeyModifiers::NONE))
     }
 
+    #[cfg(unix)]
     fn type_text(app: &mut App, text: &str) {
         for letter in text.chars() {
             press(app, KeyCode::Char(letter));
@@ -699,11 +701,13 @@ mod tests {
         (app, dir)
     }
 
+    #[cfg(unix)]
     fn text(app: &App) -> String {
         app.shell.shell.as_ref().map(|shell| shell.screen().contents()).unwrap_or_default()
     }
 
     /// Turn the loop until `done` holds.
+    #[cfg(unix)]
     fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
         let started = Instant::now();
         while !done(app) {
@@ -910,12 +914,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(unix)]
     fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
         app.handle_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
     }
 
+    #[cfg(unix)]
     const LEFT_DOWN: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+    #[cfg(unix)]
     const LEFT_DRAG: MouseEventKind = MouseEventKind::Drag(MouseButton::Left);
+    #[cfg(unix)]
     const LEFT_UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
 
     #[cfg(unix)]

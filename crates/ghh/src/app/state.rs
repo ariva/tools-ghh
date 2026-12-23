@@ -439,7 +439,7 @@ impl App {
         // switch). What is no repository keeps its path and its errors.
         let repo_path = git::repo_root(&repo_path).unwrap_or(repo_path);
         let repo_name = (git::repo_root(&repo_path).ok())
-            .or_else(|| repo_path.canonicalize().ok())
+            .or_else(|| git::real_path(&repo_path).ok())
             .and_then(|root| Some(root.file_name()?.to_string_lossy().into_owned()))
             .unwrap_or_else(|| repo_path.to_string_lossy().into_owned());
         let head_hash = git::head_commit_hash(&repo_path);
@@ -911,10 +911,7 @@ impl App {
         if crate::git::repo_root(&self.repo_path).is_err() {
             return;
         }
-        let canonical = self
-            .repo_path
-            .canonicalize()
-            .unwrap_or_else(|_| self.repo_path.clone());
+        let canonical = git::real_path(&self.repo_path).unwrap_or_else(|_| self.repo_path.clone());
         let origin = crate::settings::origin_url(&canonical);
         let short_name = origin
             .as_deref()

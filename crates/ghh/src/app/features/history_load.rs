@@ -235,7 +235,8 @@ impl App {
                     // Loading briefly doubles memory (loader buffers, libgit2
                     // caches); glibc keeps those freed arenas forever unless
                     // told otherwise. One trim returns them to the OS.
-                    #[cfg(target_env = "gnu")]
+                    // glibc only: MinGW on Windows is "gnu" too and has no such call.
+                    #[cfg(all(target_os = "linux", target_env = "gnu"))]
                     unsafe {
                         libc::malloc_trim(0);
                     }

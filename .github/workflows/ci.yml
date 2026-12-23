@@ -47,9 +47,9 @@ on:
         description: "all: macOS too"
         type: boolean
         default: false
-      # Ticket G-0086: Windows is not supported; this only asks what breaks.
+      # Not supported yet (ticket G-0094).
       windows:
-        description: "windows: try to compile and test on Windows (G-0086)"
+        description: "windows: lint and tests on Windows"
         type: boolean
         default: false
   # release.yml, with `all`.
@@ -96,17 +96,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # Ticket G-0086, by hand only: does ghh compile on Windows, and which tests
-  # fail there. Both steps may fail without the job failing: the log is the
-  # result, and a job that ends well writes the cache for the next try.
+  # Windows, by hand only (ticket G-0094): what `check` runs. Not yet in
+  # the matrix above: line ends with git's Windows default are not done.
   windows:
     if: ${{ inputs.windows }}
     runs-on: windows-latest
     steps:
-      # Git for Windows comes with `core.autocrlf = true`: every file of
-      # the checkout and of the tests' repositories gets CRLF. Off here, to
-      # tell the faults of line ends from the others; run 2 of the ticket
-      # was with it on.
+      # Git for Windows comes with `core.autocrlf = true`: the checkout
+      # would give every file CRLF, and tests compare `docs/` with what
+      # they generate. The tests' own repositories read no such setting
+      # (`test_env.rs`).
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -116,9 +115,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: windows-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: windows-${{ runner.os }}-${{ runner.arch }}-
-      - run: cargo check --workspace --all-targets --locked
-        continue-on-error: true
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: check-${{ runner.os }}-${{ runner.arch }}-
+      - run: rustup component add clippy
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
-        continue-on-error: true
+        continue-on-error: true # while step 3 of the ticket is worked on

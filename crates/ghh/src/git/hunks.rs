@@ -352,6 +352,15 @@ mod tests {
         out.stdout
     }
 
+    /// A file name git has to quote. Windows takes neither `"` nor `*` in
+    /// a name: there the space and the letter outside ASCII are left.
+    fn odd_name(name: &str) -> String {
+        match cfg!(windows) {
+            true => name.replace(['"', '*'], "'"),
+            false => name.to_string(),
+        }
+    }
+
     /// A repository with `before` committed as `path` and `after` in the
     /// working tree.
     fn changed(name: &str, path: &str, before: &[u8], after: &[u8]) -> PathBuf {
@@ -458,7 +467,7 @@ mod tests {
     #[test]
     fn odd_names_and_settings_of_the_user_do_not_matter() {
         let after = lines(&[(3, "line 3  \n"), (30, "\n")]);
-        let path = "a \"b\" * \u{e4}.txt";
+        let path = &odd_name("a \"b\" * \u{e4}.txt");
         let dir = changed("hunk-names", path, lines(&[]).as_bytes(), after.as_bytes());
         for (key, value) in [
             ("diff.noprefix", "true"),
@@ -602,7 +611,7 @@ mod tests {
     /// left is a changed file, also with a name git quotes.
     #[test]
     fn picked_lines_of_a_deleted_and_a_new_file() {
-        for (round, path) in ["d.txt", "d \"\u{e4}\" x.txt"].into_iter().enumerate() {
+        for (round, path) in ["d.txt", &odd_name("d \"\u{e4}\" x.txt")].into_iter().enumerate() {
             let dir = changed(&format!("lines-whole-{round}"), path, b"a\nb\nc\n", b"");
             std::fs::remove_file(dir.join(path)).unwrap();
             some(&dir, &entry(&dir, path, StageState::Unstaged), &["-b"]).unwrap();
@@ -779,7 +788,7 @@ mod tests {
         let dir = repo("new-lines");
         std::fs::write(dir.join(".gitattributes"), "*.dos text eol=crlf\n").unwrap();
         for (path, text, stored, rest) in [
-            ("n, \"1\" \u{e4}.txt", "a\nb\n\nc", "b\n\n", "a\nb\n\nc"),
+            (odd_name("n, \"1\" \u{e4}.txt").as_str(), "a\nb\n\nc", "b\n\n", "a\nb\n\nc"),
             ("n.dos", "a\r\nb\r\nc\r\nd\r\n", "b\nc\n", "a\nb\nc\nd\n"),
         ] {
             std::fs::write(dir.join(path), text).unwrap();

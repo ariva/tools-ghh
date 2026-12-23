@@ -169,6 +169,7 @@ impl EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::Read;
     use std::path::PathBuf;
 

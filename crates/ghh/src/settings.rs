@@ -1717,9 +1717,7 @@ impl Settings {
                 stamps: [None, None, None],
             };
         }
-        let canonical = repo_path
-            .canonicalize()
-            .unwrap_or_else(|_| repo_path.to_path_buf());
+        let canonical = crate::git::real_path(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
         let repo_key = canonical
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -1998,6 +1996,12 @@ mod tests {
         std::fs::write(file, text).unwrap();
     }
 
+    /// A path as a text in a settings file, quotes included: the `\` of a
+    /// Windows path would begin an escape there.
+    fn quoted(path: &Path) -> String {
+        serde_json::to_string(&path.to_string_lossy()).unwrap()
+    }
+
     fn entry_in(file: &Path) -> RepoSettings {
         read_json(file).unwrap_or_else(|| panic!("{} does not read", file.display()))
     }
@@ -2113,8 +2117,8 @@ mod tests {
         let dir = scratch("prune");
         std::fs::create_dir_all(dir.join("here")).unwrap();
         let (repos, lost) = (dir.join("repos"), dir.join("lost"));
-        put(&repos.join("gone-1.json"), &format!(r#"{{ path: "{}/gone", view: "simple" }}"#, dir.display()));
-        put(&repos.join("here-2.json"), &format!(r#"{{ path: "{}/here" }}"#, dir.display()));
+        put(&repos.join("gone-1.json"), &format!(r#"{{ path: {}, view: "simple" }}"#, quoted(&dir.join("gone"))));
+        put(&repos.join("here-2.json"), &format!(r#"{{ path: {} }}"#, quoted(&dir.join("here"))));
         put(&repos.join("relative-3.json"), r#"{ path: "faq" }"#);
         put(&repos.join("bare-4.json"), r#"{ view: "graph" }"#);
         prune_gone_repos_in(&dir.join("ghh-settings.json"));
@@ -2175,7 +2179,7 @@ mod tests {
         let dir = scratch("moved");
         std::fs::create_dir_all(dir.join("new")).unwrap();
         let old = dir.join("repos").join(name_of(&dir, "old"));
-        put(&old, &format!(r#"{{ path: "{}/old", view: "graph" }}"#, dir.display()));
+        put(&old, &format!(r#"{{ path: {}, view: "graph" }}"#, quoted(&dir.join("old"))));
         put(&dir.join("new.id"), &format!("{}\n", name_of(&dir, "old")));
         let found = find(&dir, "new", None);
         let own = dir.join("repos").join(name_of(&dir, "new"));
@@ -2192,7 +2196,7 @@ mod tests {
         // Its file was moved to `lost/` meanwhile: taken from there.
         let lost = dir.join("lost").join(name_of(&dir, "old"));
         std::fs::create_dir_all(dir.join("newer")).unwrap();
-        put(&lost, &format!(r#"{{ path: "{}/old", view: "simple" }}"#, dir.display()));
+        put(&lost, &format!(r#"{{ path: {}, view: "simple" }}"#, quoted(&dir.join("old"))));
         put(&dir.join("newer.id"), &format!("{}\n", name_of(&dir, "old")));
         let found = find(&dir, "newer", None);
         assert_eq!(entry_in(&found.file).view.as_deref(), Some("simple"));
@@ -2209,7 +2213,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("first")).unwrap();
         std::fs::create_dir_all(dir.join("copy")).unwrap();
         let first = dir.join("repos").join(name_of(&dir, "first"));
-        put(&first, &format!(r#"{{ path: "{}/first", view: "graph" }}"#, dir.display()));
+        put(&first, &format!(r#"{{ path: {}, view: "graph" }}"#, quoted(&dir.join("first"))));
         put(&dir.join("copy.id"), &format!("{}\n", name_of(&dir, "first")));
         let found = find(&dir, "copy", None);
         assert_eq!((found.file.clone(), found.taken_over), (dir.join("repos").join(name_of(&dir, "copy")), None));
@@ -2227,7 +2231,7 @@ mod tests {
     fn a_repository_that_is_back_gets_its_file_from_lost() {
         let dir = scratch("back");
         std::fs::create_dir_all(dir.join("r")).unwrap();
-        put(&dir.join("lost").join(name_of(&dir, "r")), &format!(r#"{{ path: "{}/r", view: "graph" }}"#, dir.display()));
+        put(&dir.join("lost").join(name_of(&dir, "r")), &format!(r#"{{ path: {}, view: "graph" }}"#, quoted(&dir.join("r"))));
         let found = find(&dir, "r", None);
         assert_eq!((found.file.clone(), found.taken_over), (dir.join("repos").join(name_of(&dir, "r")), None));
         assert_eq!(entry_in(&found.file).view.as_deref(), Some("graph"));
@@ -2245,15 +2249,17 @@ mod tests {
         for key in ["r", "s", "t", "u"] {
             std::fs::create_dir_all(dir.join(key)).unwrap();
         }
+        // Absolute on every system, and not there.
+        let away = dir.join("no-such");
         let gone = |file: &str, folder: &str, origin: &str, view: &str| {
             let origin = if origin.is_empty() { String::new() } else { format!(r#"origin: "{origin}", "#) };
-            put(&dir.join(file), &format!(r#"{{ path: "/no/such/ghh/{folder}", {origin}view: "{view}" }}"#));
+            put(&dir.join(file), &format!(r#"{{ path: {}, {origin}view: "{view}" }}"#, quoted(&away.join(folder))));
         };
         let own = |key: &str| dir.join("repos").join(name_of(&dir, key));
         // The only one of this origin, in `lost/`, under another name.
         gone("lost/one-1.json", "one", "git@host:one.git", "graph");
         let found = find(&dir, "r", Some("git@host:one.git"));
-        assert_eq!((found.file.clone(), found.taken_over.as_deref()), (own("r"), Some("/no/such/ghh/one")));
+        assert_eq!((found.file.clone(), found.taken_over), (own("r"), Some(away.join("one").to_string_lossy().into_owned())));
         assert_eq!(entry_in(&own("r")).view.as_deref(), Some("graph"));
         assert!(!dir.join("lost/one-1.json").exists());
         // Two of this origin, one with this folder name: that one. It

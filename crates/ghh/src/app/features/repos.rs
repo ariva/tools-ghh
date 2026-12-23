@@ -237,8 +237,8 @@ pub(crate) fn typed_path(text: &str, base: &Path) -> PathBuf {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     match text.strip_prefix('~') {
         Some("") => home().unwrap_or_else(|| base.to_path_buf()),
-        Some(rest) if rest.starts_with('/') => match home() {
-            Some(home) => home.join(rest.trim_start_matches('/')),
+        Some(rest) if rest.starts_with(std::path::is_separator) => match home() {
+            Some(home) => home.join(rest.trim_start_matches(std::path::is_separator)),
             None => base.join(text),
         },
         // `join` keeps an absolute path as it is.
@@ -250,10 +250,10 @@ pub(crate) fn typed_path(text: &str, base: &Path) -> PathBuf {
 /// tell the path input by it.
 pub(crate) const ADD_TITLE: &str = "Add repository";
 
-/// What is typed, cut after its last `/`: the folder to look in (as
-/// typed) and the start of a name in it.
+/// What is typed, cut after its last `/` (on Windows `\` as well): the
+/// folder to look in (as typed) and the start of a name in it.
 pub(crate) fn split_typed(text: &str) -> (&str, &str) {
-    text.split_at(text.rfind('/').map_or(0, |at| at + 1))
+    text.split_at(text.rfind(std::path::is_separator).map_or(0, |at| at + 1))
 }
 
 /// The folders the typed path could go on with, sorted (the shortest
@@ -804,7 +804,7 @@ mod tests {
     /// file that names both, the first on top.
     fn app(name: &str) -> (App, PathBuf, PathBuf) {
         let (one, two) = (repo(&format!("{name}-one")), repo(&format!("{name}-two")));
-        let (one, two) = (one.canonicalize().unwrap(), two.canonicalize().unwrap());
+        let (one, two) = (git::real_path(&one).unwrap(), git::real_path(&two).unwrap());
         let mut app = App::new(one.clone(), false);
         app.initial_history_loader_rx = None;
         app.history_loading = false;
@@ -1183,7 +1183,7 @@ mod tests {
     #[test]
     fn a_repository_is_added_by_a_path_inside_it() {
         let (mut app, one, two) = app("repos-add");
-        let three = repo("repos-add-three").canonicalize().unwrap();
+        let three = git::real_path(&repo("repos-add-three")).unwrap();
         std::fs::create_dir_all(three.join("src/deep")).unwrap();
         let error = |app: &App| app.ref_choice.as_ref().unwrap().error.clone().unwrap_or_default();
         let add = |app: &mut App, path: &str, answer: usize| {
@@ -1335,7 +1335,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("beta"), dir.join("allink")).unwrap();
         git2::Repository::init(dir.join("gitty")).unwrap();
-        dir.canonicalize().unwrap()
+        git::real_path(&dir).unwrap()
     }
 
     /// Folders only (a link to one too), by the start of the name: case
@@ -1370,7 +1370,7 @@ mod tests {
         assert_eq!(note(""), None, "nothing typed: suggestions only");
         // As the row shows it: the real path (the temp folder is behind a
         // link on macOS), cut when it is longer than the popup has room.
-        let root = dir.join("gitty").canonicalize().unwrap();
+        let root = git::real_path(&dir.join("gitty")).unwrap();
         let root = crate::ui::helpers::fit_path(&crate::ui::helpers::short_path(root.to_str().unwrap()), 52);
         assert_eq!(note("gitty"), Some((Note::Good, format!("Repository: {root}"))));
         assert_eq!(note("gitty/src/"), Some((Note::Good, format!("Repository: {root}"))), "inside: its root");

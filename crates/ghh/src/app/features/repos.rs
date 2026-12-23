@@ -1334,6 +1334,10 @@ mod tests {
         std::fs::write(dir.join("alfile"), "").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("beta"), dir.join("allink")).unwrap();
+        // A link needs a right on Windows that not every user has: a
+        // folder of that name, so the tests find the same names.
+        #[cfg(not(unix))]
+        std::fs::create_dir(dir.join("allink")).unwrap();
         git2::Repository::init(dir.join("gitty")).unwrap();
         git::real_path(&dir).unwrap()
     }
@@ -1344,9 +1348,7 @@ mod tests {
     fn folders_are_candidates_for_the_typed_path() {
         let dir = tree("path-candidates");
         let found = |text: &str| path_candidates(text, &dir);
-        #[cfg(unix)]
         assert_eq!(found(""), ["Alpha/", "allink/", "alpine/", "beta/", "gitty/"]);
-        #[cfg(unix)]
         assert_eq!(found("al"), ["allink/", "alpine/"], "the file alfile is none; Alpha is another case");
         assert_eq!(found("Al"), ["Alpha/"]);
         assert_eq!(found("ALP"), ["Alpha/", "alpine/"], "nothing as typed: case ignored");

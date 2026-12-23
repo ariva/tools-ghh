@@ -333,6 +333,13 @@ So a fault that shows on macOS alone is found there, not at the pull
 request: start the run by hand for a change that touches paths, temp
 folders, the clipboard or the terminal.
 
+Windows is not supported yet. A job for it runs only by hand: Actions,
+`ci`, "Run workflow", tick `windows` (`gh workflow run ci -f windows=true
+--ref <branch>`). It runs the lint and the tests on `windows-latest`,
+about 12 minutes. The checkout there is made with `core.autocrlf = false`;
+the tests read no git configuration of the machine on any system
+(`crates/ghh/src/test_env.rs`).
+
 It does not run when nothing but documents changed: `docs/`, `README.md`,
 `CHANGES.md`, `LICENSE`, the pull request template. `docs/FAQ.md` is the
 exception: it is compiled into the binary. One other file in the push is

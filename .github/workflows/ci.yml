@@ -7,6 +7,9 @@
 # every Sunday on `main`. A fault that shows on macOS alone is therefore
 # found there, not at the pull request.
 #
+# Windows runs only by hand (tick "windows"): ghh is not supported there
+# yet, the job says how far it is (ticket G-0094).
+#
 # Not for a push or a pull request that changes nothing but documents: the
 # lists of `paths` below. `docs/FAQ.md` is the exception, it is compiled into
 # the binary. Tests read other documents too (`README.md` and `docs/*.md`
@@ -120,4 +123,3 @@ jobs:
       - run: rustup component add clippy
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
-        continue-on-error: true # while step 3 of the ticket is worked on

@@ -31,7 +31,9 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
-use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+#[cfg(unix)]
+use signal_hook::consts::signal::{SIGHUP, SIGQUIT};
+use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use signal_hook::flag as signal_flag;
 use std::cell::Cell;
 use std::io::{self, Write};
@@ -544,7 +546,15 @@ fn run_tui(
     // through the normal restore; the watchdog acts on it when the loop
     // is stuck.
     let shutdown_requested = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM, SIGQUIT, SIGHUP] {
+    for signal in [
+        SIGINT,
+        SIGTERM,
+        // Windows has neither (ticket G-0086).
+        #[cfg(unix)]
+        SIGQUIT,
+        #[cfg(unix)]
+        SIGHUP,
+    ] {
         signal_flag::register(signal, shutdown_requested.clone())?;
     }
 

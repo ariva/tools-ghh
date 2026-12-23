@@ -103,6 +103,11 @@ jobs:
     if: ${{ inputs.windows }}
     runs-on: windows-latest
     steps:
+      # Git for Windows comes with `core.autocrlf = true`: every file of
+      # the checkout and of the tests' repositories gets CRLF. Off here, to
+      # tell the faults of line ends from the others; run 2 of the ticket
+      # was with it on.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
         with:

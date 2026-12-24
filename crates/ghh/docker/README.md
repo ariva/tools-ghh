@@ -7,7 +7,8 @@ it; none of them is needed to build or install ghh.
 | Folder | What it does | Recipe |
 |---|---|---|
 | `demo/` | records the feature pictures (`docs/assets/features/`) and the demo clip (`docs/assets/demo.gif`): ghh on a made-up repository, through [VHS](https://github.com/charmbracelet/vhs) | `just features`, `just demo`, `just media` |
-| `ci/` | lint and tests as the Linux runner of `.github/workflows/ci.yml` has them: its Ubuntu, the newest git, no terminal, no display; the repository is mounted, not copied | `just check-ci` |
+| `ci/` | lint and tests as the Linux runner of `.github/workflows/ci.yml` has them: its Ubuntu, the newest git, no terminal, no display; the repository is mounted, not copied. `windows.Dockerfile`: the same with the compiler for a Windows target, for the lint alone | `just check-ci`, `just check-windows` |
+| `windows/` | no image of its own: Windows 11 as a virtual machine in a container of [dockur/windows](https://github.com/dockur/windows), to use ghh there by hand. Its [README](windows/README.md) says what it may reach | `just windows-vm` |
 
 The build context is the repository root (`docker build -f
 crates/ghh/docker/<image>/Dockerfile .`), so an image can compile ghh

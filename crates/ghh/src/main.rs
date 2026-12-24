@@ -992,6 +992,10 @@ fn event_loop(
                     perf.record_read(read_started.elapsed());
                 }
                 match event {
+                    // Windows tells of the release of a key too, where the
+                    // other systems tell of it only when asked: one press
+                    // is one key.
+                    Event::Key(key) if key.kind == event::KeyEventKind::Release => {}
                     Event::Key(key) => {
                         let handle_started = Instant::now();
                         let should_quit = app.process_key(key);

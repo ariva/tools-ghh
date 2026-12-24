@@ -58,6 +58,30 @@ pub struct Shell {
     size: (u16, u16),
     /// Quick turns of the main loop still to come.
     quick: u8,
+    /// How much of the question for the cursor the output ended with.
+    asked: usize,
+}
+
+/// What a program prints to ask where the cursor is.
+const CURSOR_QUESTION: &[u8] = b"\x1b[6n";
+
+/// How often `piece` asks for the cursor. `seen`: how much of a question
+/// the output before it ended with, and after the call this one: reading
+/// may cut the question in two.
+fn cursor_questions(seen: &mut usize, piece: &[u8]) -> usize {
+    let mut asked = 0;
+    for byte in piece {
+        // No part of the question repeats inside it but its first byte.
+        *seen = match (*byte == CURSOR_QUESTION[*seen], *byte == CURSOR_QUESTION[0]) {
+            (true, _) => *seen + 1,
+            (false, true) => 1,
+            (false, false) => 0,
+        };
+        if *seen == CURSOR_QUESTION.len() {
+            (asked, *seen) = (asked + 1, 0);
+        }
+    }
+    asked
 }
 
 /// How large the popup is.
@@ -185,6 +209,7 @@ impl Shell {
             child,
             size: (rows, columns),
             quick: QUICK_TURNS,
+            asked: 0,
         })
     }
 
@@ -207,6 +232,13 @@ impl Shell {
                 Ok(piece) => {
                     self.parser.process(&piece);
                     self.quick = QUICK_TURNS;
+                    // A program that asks where the cursor is waits for
+                    // the answer. The console of Windows asks before it
+                    // prints anything at all.
+                    for _ in 0..cursor_questions(&mut self.asked, &piece) {
+                        let (row, column) = self.parser.screen().cursor_position();
+                        self.write(format!("\x1b[{};{}R", row + 1, column + 1).as_bytes());
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return true,
@@ -865,6 +897,38 @@ mod tests {
         for dir in [one, two] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn the_question_for_the_cursor_is_found_also_cut_in_pieces() {
+        let count = |pieces: &[&[u8]]| {
+            let mut seen = 0;
+            pieces.iter().map(|piece| cursor_questions(&mut seen, piece)).sum::<usize>()
+        };
+        assert_eq!(count(&[b"a\x1b[6nb"]), 1);
+        assert_eq!(count(&[b"\x1b[", b"6n"]), 1);
+        assert_eq!(count(&[b"\x1b", b"[", b"6", b"n"]), 1);
+        assert_eq!(count(&[b"\x1b[6n\x1b[6n", b"\x1b[6", b"n"]), 3);
+        // Another sequence, and one that starts inside a broken one.
+        assert_eq!(count(&[b"\x1b[6m", b"n", b"\x1b[2J"]), 0);
+        assert_eq!(count(&[b"\x1b[\x1b[6n"]), 1);
+    }
+
+    /// A program asks where the cursor is: it is answered, as a terminal
+    /// does. The console of Windows prints nothing before that.
+    #[cfg(unix)]
+    #[test]
+    fn the_question_for_the_cursor_is_answered() {
+        let (mut app, dir) = app("cursor");
+        press(&mut app, KeyCode::Char('!'));
+        // The answer has no line end: Enter gives `read` one.
+        type_text(&mut app, r#"printf '\033[6n'; read answer; echo "got ${#answer}""#);
+        press(&mut app, KeyCode::Enter);
+        wait(&mut app, "the answer", |app| text(app).contains("R"));
+        press(&mut app, KeyCode::Enter);
+        wait(&mut app, "its length", |app| text(app).contains("\ngot "));
+        assert!(!text(&app).contains("\ngot 0"), "{}", text(&app));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

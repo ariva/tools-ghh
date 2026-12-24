@@ -1,0 +1,66 @@
+#!/bin/sh
+# Windows 11 in a container, to use ghh there by hand: `just windows-vm`.
+# What it is, what it may reach and how it is removed: README.md beside
+# this file. The checklist: TESTING.md there too.
+#
+#   vm start    make or start the machine (the first start installs Windows)
+#   vm stop     shut Windows down
+#   vm remove   remove the container; the disk stays
+#   vm ssh ...  a command, or a shell, inside Windows
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+# The disk (up to 64 GB), the shared folder, the password and the ssh key.
+# Not in the repository and not under target/: `cargo clean` would take it.
+home=${GHH_WINDOWS_VM:-$HOME/vm/ghh-windows}
+name=ghh-windows
+# By digest: the image is run with rights over the network of the host.
+# Read src/ of github.com/dockur/windows again before this is changed.
+image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+
+case ${1:-} in
+start)
+    mkdir -p "$home/storage" "$home/shared" "$home/oem"
+    [ -s "$home/password" ] || (umask 077 && openssl rand -hex 12 > "$home/password")
+    [ -s "$home/key" ] || ssh-keygen -q -t ed25519 -N "" -C ghh-windows-vm -f "$home/key"
+    # What Windows runs once at the end of its installation, and the key
+    # that may log in.
+    cp "$here"/oem/* "$home/oem/"
+    cp "$home/key.pub" "$home/oem/authorized_keys"
+    if docker container inspect "$name" > /dev/null 2>&1; then
+        docker start "$name" > /dev/null
+    else
+        # Every port on 127.0.0.1: the screen on 8006 asks for no password.
+        # No `--restart`: it runs when it was started.
+        docker run -d --name "$name" \
+            --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN \
+            -e VERSION=11e -e USERNAME=ghh -e PASSWORD="$(cat "$home/password")" \
+            -e RAM_SIZE=8G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -p 127.0.0.1:8006:8006 -p 127.0.0.1:3389:3389 -p 127.0.0.1:2222:22 \
+            -v "$home/storage:/storage" -v "$home/shared:/shared" -v "$home/oem:/oem" \
+            --stop-timeout 120 "$image" > /dev/null
+    fi
+    echo "screen:   http://127.0.0.1:8006  (the first start installs Windows, 20 to 30 minutes)"
+    echo "remote:   127.0.0.1:3389, user ghh, password in $home/password"
+    echo "ssh:      $0 ssh  (when the installation is over)"
+    echo "shared:   $home/shared is drive Z: and the folder Shared on the desktop"
+    echo "progress: docker logs -f $name"
+    ;;
+stop)
+    docker stop -t 120 "$name" > /dev/null
+    ;;
+remove)
+    docker rm -f "$name" > /dev/null
+    echo "The disk and the keys stay in $home: remove that folder to be rid of all of it."
+    ;;
+ssh)
+    shift
+    exec ssh -p 2222 -i "$home/key" -o IdentitiesOnly=yes \
+        -o UserKnownHostsFile="$home/known_hosts" -o StrictHostKeyChecking=accept-new \
+        ghh@127.0.0.1 "$@"
+    ;;
+*)
+    sed -n '2,10p' "$0" | cut -c3-
+    exit 2
+    ;;
+esac

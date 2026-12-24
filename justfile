@@ -53,6 +53,16 @@ check-ci:
     docker build -q -t ghh-ci crates/ghh/docker/ci
     docker run --rm -v "$PWD:/src" -v ghh-ci-rust:/rust -e CARGO_TARGET_DIR=/src/target/ci ghh-ci bash -c 'rustup component add clippy && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo test --workspace --locked; done=$?; chown -R {{`id -u`}}:{{`id -g`}} target/ci; exit $done'
 
+# clippy for a Windows target, in the container of `check-ci` plus mingw -> target/wincheck. Finds what does not compile on Windows in seconds; the tests need the Windows job of ci.yml (Actions, "Run workflow", tick `windows`)
+check-windows:
+    docker build -q -t ghh-ci crates/ghh/docker/ci
+    docker build -q -t ghh-wincheck -f crates/ghh/docker/ci/windows.Dockerfile crates/ghh/docker/ci
+    docker run --rm -v "$PWD:/src" -v ghh-ci-rust:/rust -e CARGO_TARGET_DIR=/src/target/wincheck ghh-wincheck bash -c 'rustup target add x86_64-pc-windows-gnu && rustup component add clippy && cargo clippy --workspace --all-targets --all-features --locked --target x86_64-pc-windows-gnu -- -D warnings; done=$?; chown -R {{`id -u`}}:{{`id -g`}} target/wincheck; exit $done'
+
+# Windows 11 in a container, to use ghh there by hand: `just windows-vm start|stop|remove|ssh` (crates/ghh/docker/windows/README.md; the checklist is TESTING.md beside it)
+windows-vm *args:
+    crates/ghh/docker/windows/vm {{args}}
+
 # run the tool from source: just run ~/some/repo
 run *args:
     RUSTC_WRAPPER= cargo run -q -p tool-ghh -- {{args}}

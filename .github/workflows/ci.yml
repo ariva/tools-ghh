@@ -105,11 +105,9 @@ jobs:
     if: ${{ inputs.windows }}
     runs-on: windows-latest
     steps:
-      # Git for Windows comes with `core.autocrlf = true`: the checkout
-      # would give every file CRLF, and tests compare `docs/` with what
-      # they generate. The tests' own repositories read no such setting
-      # (`test_env.rs`).
-      - run: git config --global core.autocrlf false
+      # Git for Windows comes with `core.autocrlf = true`. `.gitattributes`
+      # keeps LF in the checkout all the same, and the tests' own
+      # repositories read no such setting (`test_env.rs`).
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
         with:

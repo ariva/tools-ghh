@@ -1280,6 +1280,30 @@ mod tests {
         cleanup(&dir);
     }
 
+    /// `core.autocrlf` on, as Git for Windows has it: git writes the file
+    /// with CRLF, a side taken and a typed text keep them, and the index
+    /// gets LF.
+    #[test]
+    fn with_autocrlf_the_result_keeps_crlf() {
+        let dir = diverged("conflict-autocrlf");
+        run(&dir, &["config", "core.autocrlf", "true"]);
+        stops(&dir, &["merge", "feature"]);
+        assert!(code(&dir).starts_with("1\r\n<<<<<<< HEAD\r\n2 ours\r\n"), "{:?}", code(&dir));
+        let mut app = open_staging(&dir);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Right);
+        keys(&mut app, " j");
+        press(&mut app, KeyCode::Enter);
+        keys(&mut app, "x");
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(code(&dir), "1\r\n2 theirs\r\n3\r\n4\r\n5\r\n6\r\n7\r\nx8 ours\r\n8 theirs\r\n9\r\n");
+        run(&dir, &["add", "code.txt"]);
+        let staged = std::process::Command::new("git").arg("-C").arg(&dir).args(["show", ":code.txt"]).output().unwrap().stdout;
+        assert_eq!(String::from_utf8_lossy(&staged), "1\n2 theirs\n3\n4\n5\n6\n7\nx8 ours\n8 theirs\n9\n");
+        cleanup(&dir);
+    }
+
     /// A file saved by something else meanwhile is read again: by the
     /// main loop, and by a choice that comes before it looked.
     #[test]

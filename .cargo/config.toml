@@ -1,0 +1,4 @@
+# ghh.exe carries the runtime of Visual C++ in itself. A new Windows has
+# no VCRUNTIME140.dll, and a program that needs it does not start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

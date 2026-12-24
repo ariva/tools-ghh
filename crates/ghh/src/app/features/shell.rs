@@ -207,6 +207,15 @@ impl Shell {
                 Ok(piece) => {
                     self.parser.process(&piece);
                     self.quick = QUICK_TURNS;
+                    // A program that asks where the cursor is waits for
+                    // the answer. The console of Windows asks before it
+                    // prints anything at all.
+                    // ponytail: not seen when the question comes cut in
+                    // two pieces; a parser of its own when that is met.
+                    if piece.windows(4).any(|part| part == b"\x1b[6n") {
+                        let (row, column) = self.parser.screen().cursor_position();
+                        self.write(format!("\x1b[{};{}R", row + 1, column + 1).as_bytes());
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return true,
@@ -865,6 +874,23 @@ mod tests {
         for dir in [one, two] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A program asks where the cursor is: it is answered, as a terminal
+    /// does. The console of Windows prints nothing before that.
+    #[cfg(unix)]
+    #[test]
+    fn the_question_for_the_cursor_is_answered() {
+        let (mut app, dir) = app("cursor");
+        press(&mut app, KeyCode::Char('!'));
+        // The answer has no line end: Enter gives `read` one.
+        type_text(&mut app, r#"printf '\033[6n'; read answer; echo "got ${#answer}""#);
+        press(&mut app, KeyCode::Enter);
+        wait(&mut app, "the answer", |app| text(app).contains("R"));
+        press(&mut app, KeyCode::Enter);
+        wait(&mut app, "its length", |app| text(app).contains("\ngot "));
+        assert!(!text(&app).contains("\ngot 0"), "{}", text(&app));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

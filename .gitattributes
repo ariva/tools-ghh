@@ -1,3 +1,5 @@
 # Sources have LF on every system, also in a clone made with
 # `core.autocrlf = true` (Git for Windows): tests compare bytes.
 * text=auto eol=lf
+# cmd.exe reads its own files with CRLF.
+*.bat text eol=crlf

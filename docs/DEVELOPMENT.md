@@ -321,8 +321,10 @@ reads what `main` wrote).
 macOS is not part of that: it takes twice the time of Linux, and a private
 repository pays ten Linux minutes for one of macOS. It runs:
 
-- by hand, on any branch: Actions, `ci`, "Run workflow", tick `all`
-  (`gh workflow run ci -f all=true --ref <branch>`);
+- by hand, on any branch: Actions, `ci`, "Run workflow", tick `macos`
+  (`gh workflow run ci -f macos=true --ref <branch>`). Each system has
+  its box there, `linux` ticked: untick it for macOS or Windows alone
+  (`-f linux=false`);
 - in every release and release candidate, before anything is built;
 - every Sunday (03:00 UTC) on `main`, changes or not: it also shows what a
   new image of the runners broke. A failure is mailed to whoever changed
@@ -375,7 +377,7 @@ When CI fails and `just check` does not:
   desks have and has refused what older ones took.
 - The rest of macOS cannot be imitated on Linux: its file system does not
   tell `A.txt` from `a.txt`, its libc has other signatures. Push the fix
-  to a branch, start `ci` there with `all` (above) and read its run:
+  to a branch, start `ci` there with `macos` (above) and read its run:
   `gh run watch`. `run` of the test
   helpers (`git/refs.rs`) prints what git said, so the log has the reason.
 

@@ -547,7 +547,7 @@ fn run_tui(
     for signal in [
         SIGINT,
         SIGTERM,
-        // Windows has neither (ticket G-0086).
+        // Windows has neither.
         #[cfg(unix)]
         SIGQUIT,
         #[cfg(unix)]

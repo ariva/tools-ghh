@@ -48,7 +48,7 @@ fn is_own_terminal(path: &str) -> bool {
         && drawn_on.is_ok_and(|drawn_on| drawn_on.file_type().is_char_device() && drawn_on.rdev() == target.rdev())
 }
 
-/// `path` is the terminal ghh draws on. Not unix (ticket G-0086): by its
+/// `path` is the terminal ghh draws on. Not unix: by its
 /// names only, nothing says there which device a file is.
 #[cfg(not(unix))]
 fn is_own_terminal(path: &str) -> bool {
@@ -71,7 +71,7 @@ fn begin(path: &str) -> io::Result<Option<File>> {
     })
 }
 
-/// The file to write to. Not unix (ticket G-0086): a new file, always;
+/// The file to write to. Not unix: a new file, always;
 /// pipes that have a name in the file system are a unix thing.
 #[cfg(not(unix))]
 fn begin(path: &str) -> io::Result<Option<File>> {

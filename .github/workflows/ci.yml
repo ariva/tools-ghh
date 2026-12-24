@@ -8,7 +8,7 @@
 # found there, not at the pull request.
 #
 # Windows runs only by hand (tick "windows"): ghh is not supported there
-# yet, the job says how far it is (ticket G-0094).
+# yet, the job says how far it is.
 #
 # Not for a push or a pull request that changes nothing but documents: the
 # lists of `paths` below. `docs/FAQ.md` is the exception, it is compiled into
@@ -50,7 +50,7 @@ on:
         description: "all: macOS too"
         type: boolean
         default: false
-      # Not supported yet (ticket G-0094).
+      # Not supported yet.
       windows:
         description: "windows: lint and tests on Windows"
         type: boolean
@@ -99,7 +99,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # Windows, by hand only (ticket G-0094): what `check` runs. Not yet in
+  # Windows, by hand only: what `check` runs. Not yet in
   # the matrix above: line ends with git's Windows default are not done.
   windows:
     if: ${{ inputs.windows }}

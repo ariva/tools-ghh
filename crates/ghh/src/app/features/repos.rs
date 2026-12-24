@@ -1401,7 +1401,7 @@ mod tests {
         press(&mut app, KeyCode::Char('i'));
         press(&mut app, KeyCode::Char('A'));
         let parent = crate::ui::helpers::short_path(one.parent().unwrap().to_str().unwrap());
-        assert_eq!(input(&app), format!("{parent}/"));
+        assert_eq!(input(&app), format!("{parent}{}", std::path::MAIN_SEPARATOR));
         let dir = tree("path-tab");
         let retype = |app: &mut App, text: &str| {
             app.process_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));

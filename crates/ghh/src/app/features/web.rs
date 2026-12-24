@@ -86,16 +86,23 @@ pub(crate) fn find_browser() -> Option<String> {
     if cfg!(test) {
         return None;
     }
-    browser_for(cfg!(target_os = "macos"), |name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    browser_for(std::env::consts::OS, |name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
-fn browser_for(mac: bool, is_set: impl Fn(&str) -> bool) -> Option<String> {
+/// On Windows: the program that opens an address with what the user set
+/// for it. `explorer` would do it too, but it ends as failed when it
+/// has opened the page.
+const WINDOWS_OPENER: &str = "rundll32";
+
+/// `system`: `std::env::consts::OS`.
+fn browser_for(system: &str, is_set: impl Fn(&str) -> bool) -> Option<String> {
     if is_set("SSH_CONNECTION") || is_set("SSH_TTY") {
         return None;
     }
-    match mac {
-        true => Some("open".into()),
-        false => (is_set("DISPLAY") || is_set("WAYLAND_DISPLAY")).then(|| "xdg-open".into()),
+    match system {
+        "macos" => Some("open".into()),
+        "windows" => Some(WINDOWS_OPENER.into()),
+        _ => (is_set("DISPLAY") || is_set("WAYLAND_DISPLAY")).then(|| "xdg-open".into()),
     }
 }
 
@@ -103,6 +110,9 @@ fn browser_for(mac: bool, is_set: impl Fn(&str) -> bool) -> Option<String> {
 /// or says within `WATCH_BROWSER` that it failed.
 fn open_page(program: &str, url: &str) -> Result<(), String> {
     let mut command = Command::new(program);
+    if cfg!(windows) && program == WINDOWS_OPENER {
+        command.arg("url.dll,FileProtocolHandler");
+    }
     command.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // A group of its own: Ctrl+C and the end of ghh do not reach it.
     #[cfg(unix)]
@@ -549,12 +559,14 @@ mod tests {
 
     #[test]
     fn a_browser_needs_a_screen_of_its_own() {
-        let with = |mac: bool, set: &[&str]| browser_for(mac, |name| set.contains(&name));
-        assert_eq!(with(false, &["DISPLAY"]).as_deref(), Some("xdg-open"));
-        assert_eq!(with(false, &["WAYLAND_DISPLAY"]).as_deref(), Some("xdg-open"));
-        assert_eq!(with(false, &[]), None);
-        assert_eq!(with(false, &["DISPLAY", "SSH_CONNECTION"]), None);
-        assert_eq!(with(true, &[]).as_deref(), Some("open"));
-        assert_eq!(with(true, &["SSH_TTY"]), None);
+        let with = |system: &str, set: &[&str]| browser_for(system, |name| set.contains(&name));
+        assert_eq!(with("linux", &["DISPLAY"]).as_deref(), Some("xdg-open"));
+        assert_eq!(with("linux", &["WAYLAND_DISPLAY"]).as_deref(), Some("xdg-open"));
+        assert_eq!(with("linux", &[]), None);
+        assert_eq!(with("linux", &["DISPLAY", "SSH_CONNECTION"]), None);
+        assert_eq!(with("macos", &[]).as_deref(), Some("open"));
+        assert_eq!(with("macos", &["SSH_TTY"]), None);
+        assert_eq!(with("windows", &[]).as_deref(), Some("rundll32"));
+        assert_eq!(with("windows", &["SSH_CONNECTION"]), None);
     }
 }

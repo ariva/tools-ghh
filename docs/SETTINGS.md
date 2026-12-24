@@ -24,6 +24,10 @@ of `repos/`, `lost/` and of `ghh-repos.json`. `ghh --config-dir <DIR>`
 names the folder of all of them for one run (`<DIR>/ghh-settings.json`,
 `<DIR>/repos/`, `<DIR>/lost/`, `<DIR>/ghh-repos.json`);
 `ghh --no-save` writes none of them, nor the session, and moves no file.
+
+On Windows (not supported yet) the folder is `%APPDATA%\ghh` in place of
+`~/.config/ghh`, `~` is `%USERPROFILE%`, and a log path that starts with
+`/tmp/`, as the default does, is under `%TEMP%`: `%TEMP%\ghh\logs.txt`.
 `ghh --version` prints the path of the global file this user's ghh reads
 (`Config: …`); the About popup (a click on `ghh` in the first line) shows it
 too.

@@ -180,7 +180,7 @@ force-push afterwards. Each asks before doing anything.
 |---|---|---|---|
 | 5.1 | Where are my settings kept? | `~/.config/ghh/repos/<name>-<hash>.json`, a file per repository; `~/.config/ghh/ghh-settings.json` holds `defaults` and `overrides` for all of them; a repository can override with `.ghh-settings.json` | [settings](SETTINGS.md#files) |
 | 5.2 | How do I keep settings for one repository only? | start once with `--save-local-settings`; the file then keeps updating by itself | [settings](SETTINGS.md) |
-| 5.3 | Where is the log? | `/tmp/ghh/logs.txt` unless `--logs <file>` or the `logs` setting says otherwise; `off` disables it | [README](../README.md#logging---logs) |
+| 5.3 | Where is the log? | `/tmp/ghh/logs.txt` (on Windows `%TEMP%\ghh\logs.txt`) unless `--logs <file>` or the `logs` setting says otherwise; `off` disables it | [README](../README.md#logging---logs) |
 | 5.4 | How do I get more detail in the log? | `RUST_LOG=debug ghh` | [README](../README.md#logging---logs) |
 | 5.5 | How do I see what the app is doing right now? | `F12` (or `Ctrl+J`) opens the debug log: what each key did, the messages of the status line, what was read and how long it took. `/` finds a word in it, `slow` what took 100 ms and more; `w` saves it to a file; `F12` or `Esc` closes it. `ghh --debug-log <file or pipe>` writes every event there while ghh runs | [Debug log](../README.md#debug-log-f12) |
 | 5.6 | How slow was that? | `ghh --stats` prints timings on exit | [README](../README.md#statistics---stats) |

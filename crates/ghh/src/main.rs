@@ -244,7 +244,8 @@ struct Cli {
     no_save: bool,
 
     /// Folder of the settings file and of the list of repositories, in
-    /// place of `~/.config/ghh` (`$XDG_CONFIG_HOME/ghh`). Created when
+    /// place of `~/.config/ghh` (`$XDG_CONFIG_HOME/ghh`; on Windows
+    /// `%APPDATA%\ghh`). Created when
     /// something is saved there.
     #[arg(long = "config-dir", value_name = "DIR")]
     config_dir: Option<PathBuf>,
@@ -501,7 +502,7 @@ fn run_tui(
             &settings::repo_hash(&canonical.to_string_lossy()),
         )
     };
-    let log_file = (enabled && !log_spec.is_empty() && log_spec != "off").then(|| expand(&log_spec));
+    let log_file = (enabled && !log_spec.is_empty() && log_spec != "off").then(|| settings::log_file_here(&expand(&log_spec)));
     // Asked for by name: that it cannot be written ends the start.
     let stream = match debug_log.as_deref().map(expand) {
         Some(path) => Some(

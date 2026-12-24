@@ -290,7 +290,9 @@ impl SessionLock {
                     let _ = writeln!(lock, "{}", std::process::id());
                     return Some(Self(file));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Windows refuses a name whose file is being deleted
+                // ("access denied") until the last program has let go of it.
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied) => {
                     // Held by another ghh, or left behind by one that died: an old
                     // lock is removed and taken on the next turn of the loop.
                     let stale = std::fs::metadata(&file)

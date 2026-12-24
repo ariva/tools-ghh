@@ -335,8 +335,9 @@ folders, the clipboard or the terminal.
 
 Windows is not supported yet. A job for it runs only by hand: Actions,
 `ci`, "Run workflow", tick `windows` (`gh workflow run ci -f windows=true
---ref <branch>`). It runs the lint and the tests on `windows-latest`,
-about 12 minutes. Git for Windows comes with `core.autocrlf = true`:
+--ref <branch>`). It builds `ghh.exe` (the run's page has it for 7 days
+under "Artifacts", `ghh-windows`), then runs the lint and the tests on
+`windows-latest`, about 15 minutes. Git for Windows comes with `core.autocrlf = true`:
 `.gitattributes` keeps LF in the sources all the same, and the tests read
 no git configuration of the machine on any system
 (`crates/ghh/src/test_env.rs`). What ghh does in a repository with that

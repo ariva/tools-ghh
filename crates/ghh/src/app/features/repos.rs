@@ -234,7 +234,7 @@ impl ReposState {
 /// A path as it was typed: `~` is the home folder, a relative one starts
 /// at `base`.
 pub(crate) fn typed_path(text: &str, base: &Path) -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::settings::home_dir;
     match text.strip_prefix('~') {
         Some("") => home().unwrap_or_else(|| base.to_path_buf()),
         Some(rest) if rest.starts_with(std::path::is_separator) => match home() {
@@ -687,7 +687,8 @@ impl App {
     /// neighbours are suggested at once.
     fn ask_add_repo(&mut self) {
         let parent = self.repo_path.parent().unwrap_or(Path::new("/")).to_string_lossy();
-        let start = format!("{}/", crate::ui::helpers::short_path(&parent).trim_end_matches('/'));
+        let start = crate::ui::helpers::short_path(&parent);
+        let start = format!("{}{}", start.trim_end_matches(std::path::is_separator), std::path::MAIN_SEPARATOR);
         self.open_choice(RefChoice {
             title: ADD_TITLE.into(),
             lines: vec![
@@ -1358,7 +1359,7 @@ mod tests {
         assert!(found("zz").is_empty());
         assert!(found("no-such-folder/").is_empty(), "cannot be read: none");
         assert!(found("alfile/").is_empty());
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_dir()) {
+        if let Some(home) = crate::settings::home_dir().filter(|home| home.is_dir()) {
             assert_eq!(path_candidates("~/", &dir), path_candidates(&format!("{}/", home.display()), &dir));
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1453,7 +1454,7 @@ mod tests {
         let base = Path::new("/work/repo");
         assert_eq!(typed_path("/abs/x", base), Path::new("/abs/x"));
         assert_eq!(typed_path("../other", base), Path::new("/work/repo/../other"));
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = crate::settings::home_dir() {
             assert_eq!(typed_path("~", base), home);
             assert_eq!(typed_path("~/dev/x", base), home.join("dev/x"));
         }

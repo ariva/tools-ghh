@@ -99,8 +99,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # Windows, by hand only: what `check` runs. Not yet in
-  # the matrix above: line ends with git's Windows default are not done.
+  # Windows, by hand only: what `check` runs, and `ghh.exe` to download.
+  # Not yet in the matrix above: nobody has used ghh on Windows by hand.
   windows:
     if: ${{ inputs.windows }}
     runs-on: windows-latest
@@ -118,6 +118,14 @@ jobs:
             target
           key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-${{ runner.arch }}-
+      # First, so that there is a program to try also when a test fails.
+      - run: cargo build --release --locked -p tool-ghh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ghh-windows
+          path: target/release/ghh.exe
+          if-no-files-found: error
+          retention-days: 7
       - run: rustup component add clippy
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast

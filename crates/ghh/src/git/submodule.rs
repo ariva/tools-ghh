@@ -503,7 +503,9 @@ mod tests {
     fn a_repository_is_found_and_glanced_at_from_its_root() {
         let dir = repo("glance");
         let root = real_path(&dir).unwrap();
-        assert!(!root.to_string_lossy().starts_with(r"\\?\"), "{}", root.display());
+        // A network share keeps its long form (see `real_path`).
+        let text = root.to_string_lossy();
+        assert!(!text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC\"), "{text}");
         std::fs::create_dir_all(dir.join("deep/er")).unwrap();
         assert_eq!(repo_root(&dir.join("deep/er")).unwrap(), root);
         let origin = dir.parent().unwrap().join("origin.git");

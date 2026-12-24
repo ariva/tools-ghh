@@ -254,7 +254,7 @@ mod tests {
         assert!(said(1).last().is_some_and(|line| line.starts_with("Last accessed  ")), "{:?}", said(1));
         assert!(!said(0).iter().any(|line| line.contains("Shells")));
         assert_eq!(super::short_path("/srv/x"), "/srv/x");
-        if let Ok(home) = std::env::var("HOME") {
+        if let Some(home) = crate::settings::home_dir().map(|home| home.to_string_lossy().into_owned()) {
             assert_eq!(super::short_path(&format!("{home}/dev/x")), "~/dev/x");
             assert_eq!(super::short_path(&format!("{home}-other/x")), format!("{home}-other/x"));
         }

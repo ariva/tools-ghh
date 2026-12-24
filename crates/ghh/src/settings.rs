@@ -791,17 +791,48 @@ pub fn saving() -> bool {
 }
 
 /// The settings file of this user: in the folder of `--config-dir`, else
-/// `$XDG_CONFIG_HOME/ghh/…`, else `~/.config/ghh/…`.
+/// `$XDG_CONFIG_HOME/ghh/…`, else `~/.config/ghh/…`; on Windows
+/// `%APPDATA%\ghh\…` before the last.
 pub fn global_settings_path() -> PathBuf {
     if let Some(dir) = CONFIG_DIR.get() {
         return dir.join("ghh-settings.json");
     }
-    std::env::var_os("XDG_CONFIG_HOME")
+    config_home(cfg!(windows), |name| std::env::var_os(name)).join("ghh").join("ghh-settings.json")
+}
+
+/// The folder the programs of this user keep their settings in. `var`:
+/// the value of an environment variable.
+fn config_home(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    var("XDG_CONFIG_HOME")
+        .or_else(|| windows.then(|| var("APPDATA")).flatten())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .or_else(|| home_of(windows, &var).map(|home| home.join(".config")))
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("ghh")
-        .join("ghh-settings.json")
+}
+
+/// The home folder of the user, `~` in a path typed or shown: `$HOME`,
+/// on Windows else `%USERPROFILE%`.
+pub fn home_dir() -> Option<PathBuf> {
+    home_of(cfg!(windows), |name| std::env::var_os(name))
+}
+
+fn home_of(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    // `HOME` first on Windows too: Git Bash sets it, and git reads it.
+    var("HOME").or_else(|| windows.then(|| var("USERPROFILE")).flatten()).map(PathBuf::from)
+}
+
+/// The file a log path names on this system. Windows has no `/tmp`: a
+/// path that starts there, as the default does, is under the folder for
+/// temporary files (`%TEMP%`).
+pub fn log_file_here(path: &str) -> String {
+    log_file_on(cfg!(windows), path, &std::env::temp_dir())
+}
+
+fn log_file_on(windows: bool, path: &str, temp: &Path) -> String {
+    match path.strip_prefix("/tmp/") {
+        Some(rest) if windows => temp.join(rest).to_string_lossy().into_owned(),
+        _ => path.to_string(),
+    }
 }
 
 /// The folder of the files of the repositories, and the one where the
@@ -2303,6 +2334,32 @@ mod tests {
     /// The commented reference file must stay a valid settings file and
     /// show EVERY setting — a new struct field without a template update
     /// fails here.
+    #[test]
+    fn the_folders_of_the_user_are_asked_of_the_system() {
+        let with = |set: &'static [(&'static str, &'static str)]| {
+            move |name: &str| set.iter().find(|(key, _)| *key == name).map(|(_, value)| std::ffi::OsString::from(value))
+        };
+        let unix: &[(&str, &str)] = &[("HOME", "/home/u"), ("APPDATA", "/roaming"), ("USERPROFILE", "/users/u")];
+        assert_eq!(config_home(false, with(unix)), Path::new("/home/u/.config"));
+        assert_eq!(home_of(false, with(unix)), Some("/home/u".into()));
+        assert_eq!(config_home(false, with(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/home/u")])), Path::new("/x"));
+        assert_eq!(config_home(false, with(&[])), Path::new("."));
+        assert_eq!(home_of(false, with(&[("USERPROFILE", "/users/u")])), None);
+
+        let windows: &[(&str, &str)] = &[("APPDATA", "/roaming"), ("USERPROFILE", "/users/u")];
+        assert_eq!(config_home(true, with(windows)), Path::new("/roaming"));
+        assert_eq!(home_of(true, with(windows)), Some("/users/u".into()));
+        assert_eq!(config_home(true, with(&[("USERPROFILE", "/users/u")])), Path::new("/users/u/.config"));
+        assert_eq!(home_of(true, with(unix)), Some("/home/u".into()), "as Git Bash sets it");
+        assert_eq!(config_home(true, with(&[("XDG_CONFIG_HOME", "/x"), ("APPDATA", "/roaming")])), Path::new("/x"));
+
+        let temp = Path::new("/users/u/temp");
+        assert_eq!(log_file_on(false, DEFAULT_LOG_PATH, temp), DEFAULT_LOG_PATH);
+        assert_eq!(PathBuf::from(log_file_on(true, DEFAULT_LOG_PATH, temp)), temp.join("ghh/logs.txt"));
+        assert_eq!(log_file_on(true, "logs/x.txt", temp), "logs/x.txt");
+        assert_eq!(log_file_on(true, "/tmpfiles/x", temp), "/tmpfiles/x");
+    }
+
     #[test]
     fn example_template_parses_and_covers_every_setting() {
         let parsed: SettingsFile = json5::from_str(EXAMPLE_BODY).unwrap();

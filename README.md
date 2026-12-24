@@ -152,8 +152,8 @@ test, a script, a look into somebody's repository):
   and `x` answer `The list cannot be written: ghh runs with --no-save`.
 - `--config-dir <DIR>`: the settings file, the settings files of the
   repositories (`<DIR>/repos/`) and the list of repositories are read
-  from and written to `<DIR>` instead of `~/.config/ghh`. The
-  session stays in the repository.
+  from and written to `<DIR>` instead of `~/.config/ghh` (on Windows
+  `%APPDATA%\ghh`). The session stays in the repository.
 Pass a path directly, like any editor:
 
 ```sh
@@ -1127,7 +1127,7 @@ the [settings](docs/SETTINGS.md#global-settings): `web_hosts`.
 - Without a browser (over ssh, no desktop) the address is copied, and shown
   on the status line.
 - The address is made from the remote without a user name or password in it,
-  and handed to `xdg-open` (macOS: `open`) without a shell.
+  and handed to `xdg-open` (macOS: `open`, Windows: `rundll32 url.dll,FileProtocolHandler`) without a shell.
 
 ## Compare two commits or branches
 

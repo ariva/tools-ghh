@@ -290,7 +290,14 @@ impl SessionLock {
                     let _ = writeln!(lock, "{}", std::process::id());
                     return Some(Self(file));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Windows refuses a name whose file is being deleted
+                // ("access denied") until the last program has let go of it.
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied) => {
+                    // Asked first on every turn: a lock that can be neither
+                    // taken nor removed must not keep ghh from quitting.
+                    if started.elapsed() > Self::WAIT {
+                        return None;
+                    }
                     // Held by another ghh, or left behind by one that died: an old
                     // lock is removed and taken on the next turn of the loop.
                     let stale = std::fs::metadata(&file)
@@ -298,11 +305,7 @@ impl SessionLock {
                         .ok()
                         .and_then(|at| at.elapsed().ok())
                         .is_some_and(|age| age > Self::STALE);
-                    if stale {
-                        let _ = std::fs::remove_file(&file);
-                    } else if started.elapsed() > Self::WAIT {
-                        return None;
-                    } else {
+                    if !(stale && std::fs::remove_file(&file).is_ok()) {
                         std::thread::sleep(std::time::Duration::from_millis(20));
                     }
                 }
@@ -2360,6 +2363,31 @@ mod tests {
         assert_eq!(written, 1, "{outcomes:?}");
         assert!(outcomes.iter().all(|o| matches!(o, SessionSave::Written | SessionSave::KeptOther)), "{outcomes:?}");
         assert!(Session::load(&dir).is_some() && !lock.exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// An old lock in a folder that lets nothing be removed: quitting
+    /// gives up after the wait and does not hang.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_cannot_be_removed_is_given_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, dir) = fixture("session-lock-stuck");
+        let mut app = started(&dir);
+        app.begin_session(true, false);
+        let lock = dir.join(".git/ghh/session.lock");
+        let folder = lock.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        let old = std::time::SystemTime::now() - SessionLock::STALE * 2;
+        std::fs::File::create(&lock).unwrap().set_modified(old).unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // root removes it all the same: nothing to see then.
+        if std::fs::File::create(folder.join("probe")).is_err() {
+            let waited = std::time::Instant::now();
+            assert_eq!(app.save_session_guarded(), SessionSave::LockBusy);
+            assert!(waited.elapsed() < SessionLock::WAIT * 3);
+        }
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

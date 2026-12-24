@@ -329,14 +329,18 @@ repository pays ten Linux minutes for one of macOS. It runs:
   the `schedule` of `ci.yml` last. GitHub switches the schedule off after
   60 days without activity in the repository; Actions shows a button then.
 
+A pull request lists the jobs `macos` and `windows` as skipped: they are
+there, and did not run.
+
 So a fault that shows on macOS alone is found there, not at the pull
 request: start the run by hand for a change that touches paths, temp
 folders, the clipboard or the terminal.
 
 Windows is not supported yet. A job for it runs only by hand: Actions,
 `ci`, "Run workflow", tick `windows` (`gh workflow run ci -f windows=true
---ref <branch>`). It runs the lint and the tests on `windows-latest`,
-about 12 minutes. Git for Windows comes with `core.autocrlf = true`:
+--ref <branch>`). It builds `ghh.exe` (the run's page has it for 7 days
+under "Artifacts", `ghh-windows`), then runs the lint and the tests on
+`windows-latest`, about 15 minutes. Git for Windows comes with `core.autocrlf = true`:
 `.gitattributes` keeps LF in the sources all the same, and the tests read
 no git configuration of the machine on any system
 (`crates/ghh/src/test_env.rs`). What ghh does in a repository with that

@@ -169,9 +169,9 @@ pub fn view_title(layout: &crate::app::layout::TitleLayout, current: usize) -> L
 /// A folder as the Repositories view and the "Repository switched"
 /// popup show it: the home folder is `~`.
 pub fn short_path(path: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::settings::home_dir().map(|home| home.to_string_lossy().into_owned()).unwrap_or_default();
     match path.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with(std::path::is_separator)) => format!("~{rest}"),
         _ => path.to_string(),
     }
 }
@@ -187,8 +187,9 @@ pub fn fit_path(path: &str, room: usize) -> String {
         return path.to_string();
     }
     // First `/` from the left whose remainder fits = the longest tail.
+    // On Windows a `\` too: the root of a repository has them.
     let tail = path
-        .match_indices('/')
+        .match_indices(std::path::is_separator)
         .map(|(at, _)| &path[at + 1..])
         .find(|tail| tail.chars().count() + MARK.len() <= room);
     if let Some(tail) = tail {

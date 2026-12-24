@@ -75,12 +75,12 @@ permissions:
 
 jobs:
   check:
+    # A matrix of one: the check keeps the name `check (ubuntu-latest)`.
     strategy:
-      fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.all || github.event_name == 'schedule') && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &check
       - uses: actions/checkout@v7
       # The dependencies, downloaded and compiled: without them every run
       # builds libgit2 and the rest from nothing. Written once for a
@@ -99,8 +99,15 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # Windows, by hand only: what `check` runs. Not yet in
-  # the matrix above: line ends with git's Windows default are not done.
+  # The same on macOS, when asked for (see the top). A job of its own: a
+  # pull request lists it as skipped, so that it is seen what did not run.
+  macos:
+    if: ${{ inputs.all || github.event_name == 'schedule' }}
+    runs-on: macos-latest
+    steps: *check
+
+  # Windows, by hand only: what `check` runs, and `ghh.exe` to download.
+  # Not with `all` yet: nobody has used ghh on Windows by hand.
   windows:
     if: ${{ inputs.windows }}
     runs-on: windows-latest
@@ -118,6 +125,14 @@ jobs:
             target
           key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-${{ runner.arch }}-
+      # First, so that there is a program to try also when a test fails.
+      - run: cargo build --release --locked -p tool-ghh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ghh-windows
+          path: target/release/ghh.exe
+          if-no-files-found: error
+          retention-days: 7
       - run: rustup component add clippy
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast

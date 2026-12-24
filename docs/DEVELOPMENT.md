@@ -329,6 +329,9 @@ repository pays ten Linux minutes for one of macOS. It runs:
   the `schedule` of `ci.yml` last. GitHub switches the schedule off after
   60 days without activity in the repository; Actions shows a button then.
 
+A pull request lists the jobs `macos` and `windows` as skipped: they are
+there, and did not run.
+
 So a fault that shows on macOS alone is found there, not at the pull
 request: start the run by hand for a change that touches paths, temp
 folders, the clipboard or the terminal.

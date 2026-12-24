@@ -12,6 +12,11 @@ Start-Service sshd
 # when nobody else may write it.
 Copy-Item C:\OEM\authorized_keys C:\ProgramData\ssh\administrators_authorized_keys
 icacls C:\ProgramData\ssh\administrators_authorized_keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
+# By the key alone: sshd takes the password of the user too until told
+# otherwise. First in the file, before the `Match` block it ends with.
+$config = 'C:\ProgramData\ssh\sshd_config'
+Set-Content $config (@('PasswordAuthentication no', 'KbdInteractiveAuthentication no') + (Get-Content $config))
+Restart-Service sshd
 if (-not (Get-NetFirewallRule -Name sshd -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22
 }

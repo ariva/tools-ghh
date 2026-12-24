@@ -336,9 +336,12 @@ folders, the clipboard or the terminal.
 Windows is not supported yet. A job for it runs only by hand: Actions,
 `ci`, "Run workflow", tick `windows` (`gh workflow run ci -f windows=true
 --ref <branch>`). It runs the lint and the tests on `windows-latest`,
-about 12 minutes. The checkout there is made with `core.autocrlf = false`;
-the tests read no git configuration of the machine on any system
-(`crates/ghh/src/test_env.rs`).
+about 12 minutes. Git for Windows comes with `core.autocrlf = true`:
+`.gitattributes` keeps LF in the sources all the same, and the tests read
+no git configuration of the machine on any system
+(`crates/ghh/src/test_env.rs`). What ghh does in a repository with that
+setting, two tests say that switch it on in their own repository
+(`with_autocrlf_…` in `git/hunks.rs` and `app/features/conflict.rs`).
 
 It does not run when nothing but documents changed: `docs/`, `README.md`,
 `CHANGES.md`, `LICENSE`, the pull request template. `docs/FAQ.md` is the

@@ -829,4 +829,44 @@ mod tests {
         assert!(!crate::git::has_staged_changes(&dir));
         gone(dir);
     }
+
+    /// `core.autocrlf` on, as Git for Windows has it: a part staged goes
+    /// into the index with LF, and the file keeps its CRLF through a
+    /// part staged and a part thrown away.
+    #[test]
+    fn with_autocrlf_the_index_gets_lf_and_the_file_keeps_crlf() {
+        let dir = repo("autocrlf");
+        run(&dir, &["config", "core.autocrlf", "true"]);
+        let crlf = |text: String| text.replace('\n', "\r\n");
+        let on_disk = || std::fs::read_to_string(dir.join("a.rs")).unwrap();
+        std::fs::write(dir.join("a.rs"), crlf(lines(&[]))).unwrap();
+        run(&dir, &["add", "a.rs"]);
+        run(&dir, &["commit", "-qm", "before"]);
+        let all = [(2, "line 2\nnew a\nnew b\n"), (20, ""), (39, "changed 39\n")];
+        std::fs::write(dir.join("a.rs"), crlf(lines(&all))).unwrap();
+
+        let unstaged = entry(&dir, "a.rs", StageState::Unstaged);
+        whole(&dir, &unstaged, &shown(&dir, &unstaged)[1]).unwrap();
+        assert_eq!(staged_bytes(&dir, "a.rs"), lines(&[all[1]]).as_bytes());
+        let hunk = shown(&dir, &unstaged).remove(0);
+        let at = hunk.iter().position(|line| line == "+new a").unwrap();
+        toggle(&dir, &unstaged, &hunk, Some(at..at + 1)).unwrap();
+        assert_eq!(staged_bytes(&dir, "a.rs"), lines(&[(2, "line 2\nnew a\n"), all[1]]).as_bytes());
+        assert_eq!(on_disk(), crlf(lines(&all)), "staging leaves the file alone");
+
+        let last = shown(&dir, &unstaged).pop().unwrap();
+        discard_hunk(&dir, &unstaged, &last, None).unwrap();
+        assert_eq!(on_disk(), crlf(lines(&[all[0], all[1]])));
+        let hunk = shown(&dir, &unstaged).remove(0);
+        let at = hunk.iter().position(|line| line == "+new b").unwrap();
+        discard_hunk(&dir, &unstaged, &hunk, Some(at..at + 1)).unwrap();
+        assert_eq!(on_disk(), crlf(lines(&[(2, "line 2\nnew a\n"), all[1]])));
+
+        // Lines of a new file: stored as `git add` would store them.
+        std::fs::write(dir.join("n.txt"), "a\r\nb\r\n").unwrap();
+        let new = entry(&dir, "n.txt", StageState::Untracked);
+        toggle(&dir, &new, &shown_new(&dir, &new), Some(1..2)).unwrap();
+        assert_eq!(staged_bytes(&dir, "n.txt"), b"a\n");
+        gone(dir);
+    }
 }

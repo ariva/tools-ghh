@@ -1,7 +1,7 @@
 #!/bin/sh
 # Windows 11 in a container, to use ghh there by hand: `just windows-vm`.
 # What it is, what it may reach and how it is removed: README.md beside
-# this file. The checklist: docs/WINDOWS-TESTING.md.
+# this file. The checklist: TESTING.md there too.
 #
 #   vm start    make or start the machine (the first start installs Windows)
 #   vm stop     shut Windows down

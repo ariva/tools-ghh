@@ -1,4 +1,4 @@
-# ghh on Windows, by hand
+# ghh on Windows, manual testing
 
 The tests of the Windows job (`ci.yml`) have no screen. This list is what
 a person tries on a real Windows before a release that says "Windows":
@@ -6,7 +6,7 @@ in Windows Terminal, with Git for Windows as it installs itself
 (`core.autocrlf = true`).
 
 A machine for it: `just windows-vm start`
-([crates/ghh/docker/windows](../crates/ghh/docker/windows/README.md)).
+([README.md](README.md)).
 `ghh.exe`: the artifact `ghh-windows` of a by-hand run of the job.
 
 Two parts. **A** needs no screen of Windows: ghh runs in the terminal of
@@ -67,5 +67,4 @@ or gets a ticket; its number goes into the notes of the run.
 
 ## Not tried here
 
-The old console (`conhost`, `cmd.exe` without Windows Terminal), Windows
-on arm64, an `.exe` with a signature.
+Windows on arm64, an `.exe` with a signature.

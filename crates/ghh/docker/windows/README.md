@@ -2,7 +2,7 @@
 
 To use ghh on a real Windows by hand, without a second computer:
 `just windows-vm start`. The list of what is tried there is
-[docs/WINDOWS-TESTING.md](../../../../docs/WINDOWS-TESTING.md).
+[TESTING.md](TESTING.md).
 
 It is [dockur/windows](https://github.com/dockur/windows): a container
 that runs QEMU, which runs Windows as a virtual machine. Needs Linux with
@@ -12,6 +12,7 @@ to 64 GB of disk and 8 GB of memory while it runs.
 | File | Role |
 |---|---|
 | `vm` | `start`, `stop`, `remove`, `ssh`: the one place that knows the image, the ports and the folders |
+| `TESTING.md` | the list of what is tried there by hand, and what must be seen |
 | `oem/install.bat`, `oem/setup.ps1` | run once inside Windows at the end of its installation: the OpenSSH server, open only to the key `vm start` made, and Git for Windows |
 
 ## Use

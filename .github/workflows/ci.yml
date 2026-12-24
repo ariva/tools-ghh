@@ -7,6 +7,9 @@
 # every Sunday on `main`. A fault that shows on macOS alone is therefore
 # found there, not at the pull request.
 #
+# Windows runs only by hand (tick "windows"): ghh is not supported there
+# yet, the job says how far it is.
+#
 # Not for a push or a pull request that changes nothing but documents: the
 # lists of `paths` below. `docs/FAQ.md` is the exception, it is compiled into
 # the binary. Tests read other documents too (`README.md` and `docs/*.md`
@@ -45,6 +48,11 @@ on:
     inputs:
       all:
         description: "all: macOS too"
+        type: boolean
+        default: false
+      # Not supported yet.
+      windows:
+        description: "windows: lint and tests on Windows"
         type: boolean
         default: false
   # release.yml, with `all`.
@@ -90,3 +98,28 @@ jobs:
       - run: rustup component add clippy
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  # Windows, by hand only: what `check` runs. Not yet in
+  # the matrix above: line ends with git's Windows default are not done.
+  windows:
+    if: ${{ inputs.windows }}
+    runs-on: windows-latest
+    steps:
+      # Git for Windows comes with `core.autocrlf = true`: the checkout
+      # would give every file CRLF, and tests compare `docs/` with what
+      # they generate. The tests' own repositories read no such setting
+      # (`test_env.rs`).
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: check-${{ runner.os }}-${{ runner.arch }}-
+      - run: rustup component add clippy
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast

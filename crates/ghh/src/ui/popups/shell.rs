@@ -50,7 +50,8 @@ pub fn render_shell_popup(
     }
 }
 
-#[cfg(test)]
+// The one test runs `sh` in the popup.
+#[cfg(all(test, unix))]
 mod tests {
     use crate::app::features::commit_list::testing::{app_with, linear};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

@@ -106,7 +106,9 @@ fn unescaped(quoted: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::git::refs::testing::{repo, run};
+    #[cfg(unix)]
     use crate::git::{ChangesOf, changes_text, get_commit_details, get_commit_diff, get_file_diff, load_status, working_tree_patch};
 
     #[test]

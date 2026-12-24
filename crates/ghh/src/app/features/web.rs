@@ -328,7 +328,9 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::refs::testing::{commit, repo, run};
+    #[cfg(unix)]
+    use crate::git::refs::testing::commit;
+    use crate::git::refs::testing::{repo, run};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::layout::Rect;
     use std::path::{Path, PathBuf};
@@ -382,6 +384,7 @@ mod tests {
     }
 
     /// The branches view (`b`) or the tags view with the cursor on `name`.
+    #[cfg(unix)]
     fn on_ref(app: &mut App, view: char, name: &str) {
         // Pressed in its own view, `b` goes to the other list of it.
         if app.refs.is_none() || view != 'b' {

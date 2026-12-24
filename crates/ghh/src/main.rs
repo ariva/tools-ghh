@@ -31,7 +31,9 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
-use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+#[cfg(unix)]
+use signal_hook::consts::signal::{SIGHUP, SIGQUIT};
+use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use signal_hook::flag as signal_flag;
 use std::cell::Cell;
 use std::io::{self, Write};
@@ -365,7 +367,7 @@ fn run() -> Result<()> {
     // Started in a folder inside the repository: the same as started at
     // its root (settings key, logs, every path). Not a repository: the
     // whole path of the folder, the error is said where it is opened.
-    let repo_path = git::repo_root(&given).unwrap_or_else(|_| given.canonicalize().unwrap_or(given));
+    let repo_path = git::repo_root(&given).unwrap_or_else(|_| git::real_path(&given).unwrap_or(given));
 
     if let Some(hash) = &cli.hash {
         // Non-interactive CLI mode
@@ -491,9 +493,7 @@ fn run_tui(
     // settings say `enabled: false`.
     let enabled = log_path.is_some() || logs_config.enabled.unwrap_or(true);
     let expand = |spec: &str| {
-        let canonical = repo_path
-            .canonicalize()
-            .unwrap_or_else(|_| repo_path.clone());
+        let canonical = git::real_path(&repo_path).unwrap_or_else(|_| repo_path.clone());
         settings::expand_log_pattern(
             spec,
             &chrono::Local::now().naive_local(),
@@ -544,7 +544,15 @@ fn run_tui(
     // through the normal restore; the watchdog acts on it when the loop
     // is stuck.
     let shutdown_requested = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM, SIGQUIT, SIGHUP] {
+    for signal in [
+        SIGINT,
+        SIGTERM,
+        // Windows has neither.
+        #[cfg(unix)]
+        SIGQUIT,
+        #[cfg(unix)]
+        SIGHUP,
+    ] {
         signal_flag::register(signal, shutdown_requested.clone())?;
     }
 
@@ -1147,6 +1155,9 @@ const INPUT_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What [`wait_on_terminal`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Where the terminal is not watched nothing makes `Input` and `There`; the
+// main loop is the same everywhere and names them.
+#[cfg_attr(not(unix), allow(dead_code))]
 enum TerminalWait {
     /// The terminal is gone.
     Gone,
@@ -1590,7 +1601,7 @@ mod switch_tests {
             interactive: false,
         };
         let app = open_app(inside, &opening, false, false);
-        assert_eq!(app.repo_path, root.canonicalize().unwrap());
+        assert_eq!(app.repo_path, crate::git::real_path(&root).unwrap());
         assert_eq!(app.repo_name, root.file_name().unwrap().to_string_lossy());
         let head = app.head_hash.clone().expect("a commit");
         let labels = app.ref_labels.get(&head).expect("labels on HEAD");
@@ -1604,7 +1615,7 @@ mod switch_tests {
     fn a_switch_forth_and_back_finds_both_sessions() {
         // The real paths, as ghh keeps them: the temp folder is behind a
         // link on macOS.
-        let (one, two) = (repo("switch-one").canonicalize().unwrap(), repo("switch-two").canonicalize().unwrap());
+        let (one, two) = (crate::git::real_path(&repo("switch-one")).unwrap(), crate::git::real_path(&repo("switch-two")).unwrap());
         let opening = Opening {
             yes: false,
             save_local_settings: false,

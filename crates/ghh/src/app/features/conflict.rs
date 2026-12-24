@@ -1180,7 +1180,9 @@ mod tests {
     }
 
     fn cleanup(dir: &Path) {
-        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        // Not checked, as in the other tests: the thread that loads the
+        // history may still have a file open, which Windows does not delete.
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     fn code(dir: &Path) -> String {

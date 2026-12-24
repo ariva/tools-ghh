@@ -43,7 +43,10 @@ fn file_copy_text(
 ) -> Option<String> {
     match action {
         ContextMenuAction::CopyFilePath => Some(path.to_string()),
-        ContextMenuAction::CopyFileFullPath => Some(root?.join(path).display().to_string()),
+        ContextMenuAction::CopyFileFullPath => {
+            // By its parts: git names a path with `/` on every system.
+            Some(root?.join(path).components().collect::<std::path::PathBuf>().display().to_string())
+        },
         ContextMenuAction::CopyFileName => path.rsplit('/').next().map(str::to_string),
         ContextMenuAction::CopyFilePathLine => Some(format!("{path}:{}", line?)),
         _ => None,
@@ -1077,7 +1080,11 @@ mod tests {
         let root = std::path::Path::new("/work/repo");
         let text = |action, root, line| super::file_copy_text(action, root, "src/app/a.rs", line);
         assert_eq!(text(CopyFilePath, None, None).as_deref(), Some("src/app/a.rs"));
-        assert_eq!(text(CopyFileFullPath, Some(root), None).as_deref(), Some("/work/repo/src/app/a.rs"));
+        // With the separator of the system all the way.
+        let full = std::path::Path::new("/work/repo/src/app/a.rs").components().collect::<std::path::PathBuf>();
+        assert_eq!(text(CopyFileFullPath, Some(root), None), Some(full.display().to_string()));
+        #[cfg(unix)]
+        assert_eq!(full.to_str(), Some("/work/repo/src/app/a.rs"));
         assert_eq!(text(CopyFileFullPath, None, None), None, "a bare repository has no full path");
         assert_eq!(text(CopyFileName, None, None).as_deref(), Some("a.rs"));
         assert_eq!(text(CopyFilePathLine, None, Some(12)).as_deref(), Some("src/app/a.rs:12"));

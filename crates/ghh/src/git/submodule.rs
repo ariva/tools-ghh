@@ -41,12 +41,26 @@ pub fn worktree_root(repo_path: &Path) -> Option<PathBuf> {
     root_of(repo_path).ok()
 }
 
+/// `path` with its links resolved, as `canonicalize` gives it, without
+/// the `\\?\` Windows puts before it. git, a `/` typed after it and the
+/// reader do not know that form. A network path (`\\?\UNC\…`) keeps it.
+// ponytail: by the prefix only. A path over 260 letters needs the long
+// form on an old Windows; the `dunce` crate when that is met.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(plain) = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|rest| !rest.starts_with("UNC")) {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(real)
+}
+
 /// The folder a repository is listed under: the root of its working
 /// tree, or its git directory when it is bare, with links resolved.
 /// `path` may be any folder inside it. An error when it is in none.
 pub fn repo_root(path: &Path) -> Result<PathBuf> {
     let repo = git2::Repository::discover(path)?;
-    Ok(repo.workdir().unwrap_or_else(|| repo.path()).canonicalize()?)
+    Ok(real_path(repo.workdir().unwrap_or_else(|| repo.path()))?)
 }
 
 /// What the list of repositories shows of the one at `root`: what is
@@ -133,7 +147,7 @@ pub fn linked_git_dir(root: &Path, path: &str) -> Option<LinkedGitDir> {
     // `gitdir: <path>`, counted from the folder when it is relative.
     let absolute = |from: &Path, to: &str| {
         let to = from.join(to.trim());
-        to.canonicalize().unwrap_or(to)
+        real_path(&to).unwrap_or(to)
     };
     let git_dir = std::fs::read_to_string(&dot_git)
         .ok()
@@ -488,11 +502,14 @@ mod tests {
     #[test]
     fn a_repository_is_found_and_glanced_at_from_its_root() {
         let dir = repo("glance");
-        let root = dir.canonicalize().unwrap();
+        let root = real_path(&dir).unwrap();
+        // A network share keeps its long form (see `real_path`).
+        let text = root.to_string_lossy();
+        assert!(!text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC\"), "{text}");
         std::fs::create_dir_all(dir.join("deep/er")).unwrap();
         assert_eq!(repo_root(&dir.join("deep/er")).unwrap(), root);
         let origin = dir.parent().unwrap().join("origin.git");
-        assert_eq!(repo_root(&origin).unwrap(), origin.canonicalize().unwrap());
+        assert_eq!(repo_root(&origin).unwrap(), real_path(&origin).unwrap());
         assert!(repo_root(dir.parent().unwrap()).is_err());
 
         let (head, url) = repo_glance(&root).unwrap();
@@ -751,7 +768,7 @@ mod tests {
         let dir = repo("sub-worktree");
         let other = repo("sub-worktree-other");
         run(&other, &["worktree", "add", "-q", dir.join("wt").to_str().unwrap(), "-b", "side"]);
-        let (root, other) = (dir.canonicalize().unwrap(), other.canonicalize().unwrap());
+        let (root, other) = (real_path(&dir).unwrap(), real_path(&other).unwrap());
 
         let link = linked_git_dir(&root, "wt/").expect("a .git file");
         assert_eq!(link.worktree_of.as_deref(), Some(other.as_path()));

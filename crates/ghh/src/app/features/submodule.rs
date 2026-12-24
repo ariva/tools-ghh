@@ -453,7 +453,10 @@ mod tests {
             [row(".gitmodules", Staged), row("inner", Staged), row("inner", git::StageState::Unstaged)]
         );
         let written = std::fs::read_to_string(dir.join(GITMODULES)).unwrap();
-        assert!(written.contains("url = /srv/git/inner.git\n"), "{written}");
+        // Git for Windows puts its own folder before a path that begins
+        // with `/`: the end of the line is the same everywhere.
+        let url = written.lines().find_map(|line| line.trim().strip_prefix("url = ")).unwrap_or_default();
+        assert!(url.ends_with("/srv/git/inner.git"), "{written}");
         assert!(dir.join("inner/y.txt").exists(), "the folder is not touched");
         done(&dir);
     }

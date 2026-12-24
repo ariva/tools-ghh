@@ -7,7 +7,9 @@
 use crate::ui::helpers::{fit_path, short_path};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
@@ -32,6 +34,7 @@ pub struct EventStream {
 }
 
 /// `path` is the terminal ghh draws on.
+#[cfg(unix)]
 fn is_own_terminal(path: &str) -> bool {
     if ["-", "/dev/tty"].contains(&path) {
         return true;
@@ -45,6 +48,36 @@ fn is_own_terminal(path: &str) -> bool {
         && drawn_on.is_ok_and(|drawn_on| drawn_on.file_type().is_char_device() && drawn_on.rdev() == target.rdev())
 }
 
+/// `path` is the terminal ghh draws on. Not unix: by its
+/// names only, nothing says there which device a file is.
+#[cfg(not(unix))]
+fn is_own_terminal(path: &str) -> bool {
+    ["-", "/dev/tty", "CON", "CONOUT$"].iter().any(|name| name.eq_ignore_ascii_case(path))
+}
+
+/// The file to write to: a new one, or the pipe that is there; `None` for a
+/// pipe nobody reads yet.
+#[cfg(unix)]
+fn begin(path: &str) -> io::Result<Option<File>> {
+    let is_pipe = std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo());
+    Ok(match is_pipe {
+        false => Some(File::create(path)?),
+        // A plain open of a pipe waits for its reader.
+        true => match OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(path) {
+            Ok(_) => Some(OpenOptions::new().write(true).open(path)?),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => None,
+            Err(error) => return Err(error),
+        },
+    })
+}
+
+/// The file to write to. Not unix: a new file, always;
+/// pipes that have a name in the file system are a unix thing.
+#[cfg(not(unix))]
+fn begin(path: &str) -> io::Result<Option<File>> {
+    File::create(path).map(Some)
+}
+
 impl EventStream {
     /// Begin a new file at `path`, or write into the pipe that is there. A
     /// pipe nobody reads yet is waited for, beside the program.
@@ -52,16 +85,7 @@ impl EventStream {
         if is_own_terminal(path) {
             return Err(io::Error::other("ghh draws its screen there: name a file, a pipe or another terminal"));
         }
-        let is_pipe = std::fs::metadata(path).is_ok_and(|meta| meta.file_type().is_fifo());
-        let file = match is_pipe {
-            false => Some(File::create(path)?),
-            // A plain open of a pipe waits for its reader.
-            true => match OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(path) {
-                Ok(_) => Some(OpenOptions::new().write(true).open(path)?),
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => None,
-                Err(error) => return Err(error),
-            },
-        };
+        let file = begin(path)?;
         let (lines, waiting) = sync_channel::<String>(MOST_WAITING);
         let (finished, done) = channel::<()>();
         let open = Arc::new(AtomicBool::new(file.is_some()));
@@ -145,6 +169,7 @@ impl EventStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::Read;
     use std::path::PathBuf;
 
@@ -154,6 +179,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn pipe(name: &str) -> PathBuf {
         let path = scratch(name);
         let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
@@ -186,6 +212,7 @@ mod tests {
 
     /// Nobody reads the pipe: that is said, nothing waits, and who comes
     /// later gets what was sent until then.
+    #[cfg(unix)]
     #[test]
     fn a_pipe_waits_for_its_reader_beside_the_program() {
         let path = pipe("late");
@@ -209,6 +236,7 @@ mod tests {
     }
 
     /// A reader that went away ends the writing, with one message.
+    #[cfg(unix)]
     #[test]
     fn a_reader_that_goes_away_is_told_once() {
         let path = pipe("gone");

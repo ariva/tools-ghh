@@ -350,7 +350,7 @@ setting, two tests say that switch it on in their own repository
 Before the job is waited for: `just check-windows` runs the lint for a
 Windows target in a container, in seconds. And what no job sees, ghh on
 the screen of a real Windows, is the list of
-[crates/ghh/docker/windows/TESTING.md](../crates/ghh/docker/windows/TESTING.md), with a Windows for it from
+[crates/ghh/docker/windows/WIN_TESTING.md](../crates/ghh/docker/windows/WIN_TESTING.md), with a Windows for it from
 `just windows-vm start`.
 
 It does not run when nothing but documents changed: `docs/`, `README.md`,
